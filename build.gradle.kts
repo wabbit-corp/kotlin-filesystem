@@ -4,8 +4,11 @@ import org.jetbrains.dokka.gradle.DokkaExtension
 import org.jetbrains.dokka.gradle.engine.plugins.DokkaHtmlPluginParameters
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+
 repositories {
     google()
+
     mavenCentral()
 
     maven("https://jitpack.io")
@@ -21,6 +24,7 @@ plugins {
     kotlin("multiplatform")
 
     id("one.wabbit.no-globals")
+
     id("one.wabbit.acyclic")
 
     id("org.jetbrains.dokka")
@@ -48,7 +52,9 @@ mavenPublishing {
             developer {
                 id.set("wabbit-corp")
                 name.set("Wabbit Consulting Corporation")
+
                 email.set("wabbit@wabbit.one")
+
             }
         }
         scm {
@@ -86,6 +92,7 @@ kotlin {
     jvmToolchain(21)
     compilerOptions {
         freeCompilerArgs.add("-Xcontext-parameters")
+
         freeCompilerArgs.add("-Xexpect-actual-classes")
 
         freeCompilerArgs.addAll(
@@ -97,6 +104,7 @@ kotlin {
             "-P",
             "plugin:one.wabbit.acyclic:declarations=enabled",
         )
+
     }
     applyDefaultHierarchyTemplate()
 
@@ -115,90 +123,129 @@ kotlin {
         minSdk = 26
     }
 
-    linuxX64 {
-        val statxInterop = compilations.getByName("main").cinterops.maybeCreate("statx")
-        statxInterop.defFile(project.file("src/nativeInterop/cinterop/statx.def"))
-        statxInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
-    }
+    linuxX64("linuxX64")
 
-    mingwX64 {
-        val ntdllInterop = compilations.getByName("main").cinterops.maybeCreate("ntdll")
-        ntdllInterop.defFile(project.file("src/nativeInterop/cinterop/ntdll.def"))
-        ntdllInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
-    }
+    mingwX64("mingwX64")
 
-    macosX64()
+    macosX64("macosX64")
 
-    macosArm64()
+    macosArm64("macosArm64")
 
     iosArm64()
 
     iosSimulatorArm64()
 
+    listOf(
+
+        targets.getByName("macosX64"),
+
+        targets.getByName("macosArm64"),
+
+        targets.getByName("iosArm64"),
+
+        targets.getByName("iosSimulatorArm64"),
+
+    ).forEach { target ->
+        (target as KotlinNativeTarget).binaries.framework {
+            baseName = "Filesystem"
+            isStatic = true
+        }
+    }
+
     sourceSets {
+        val nativeMain by getting
+
+        val nativeTest by getting
+
         val commonMain by getting {
             dependencies {
                 api("org.jetbrains.kotlinx:kotlinx-io-core:0.8.1")
+
             }
+
         }
 
         val commonTest by getting {
             dependencies {
                 implementation("org.jetbrains.kotlin:kotlin-test:2.3.10")
+
             }
+
         }
-
-        val nativeMain by getting
-        val nativeTest by getting
-
-        val jvmMain by getting
-        val androidMain by getting
 
         val jvmLikeMain by creating {
-            dependsOn(commonMain)
-            jvmMain.dependsOn(this)
-            androidMain.dependsOn(this)
+            dependsOn(sourceSets.getByName("commonMain"))
+
         }
 
-        val linuxX64Main by getting
-        val mingwX64Main by getting
-        val appleMain by getting
+        val jvmMain by getting {
+            dependsOn(sourceSets.getByName("jvmLikeMain"))
 
-        val windowsMain by creating {
-            dependsOn(nativeMain)
+        }
 
-            mingwX64Main.dependsOn(this)
+        val androidMain by getting {
+            dependsOn(sourceSets.getByName("jvmLikeMain"))
+
         }
 
         val posixMain by creating {
-            dependsOn(nativeMain)
+            dependsOn(sourceSets.getByName("nativeMain"))
 
-            linuxX64Main.dependsOn(this)
-            appleMain.dependsOn(this)
         }
 
-        val linuxX64Test by getting
-        val mingwX64Test by getting
-        val appleTest by getting
+        val linuxX64Main by getting {
+            dependsOn(sourceSets.getByName("posixMain"))
 
-        val windowsTest by creating {
-            dependsOn(nativeTest)
+        }
 
-            mingwX64Test.dependsOn(this)
+        val windowsMain by creating {
+            dependsOn(sourceSets.getByName("nativeMain"))
+
+        }
+
+        val mingwX64Main by getting {
+            dependsOn(sourceSets.getByName("windowsMain"))
+
+        }
+
+        val appleMain by getting {
+            dependsOn(sourceSets.getByName("posixMain"))
+
         }
 
         val posixTest by creating {
-            dependsOn(nativeTest)
+            dependsOn(sourceSets.getByName("nativeTest"))
 
-            linuxX64Test.dependsOn(this)
-            appleTest.dependsOn(this)
+        }
+
+        val linuxX64Test by getting {
+            dependsOn(sourceSets.getByName("posixTest"))
+
+        }
+
+        val windowsTest by creating {
+            dependsOn(sourceSets.getByName("nativeTest"))
+
+        }
+
+        val mingwX64Test by getting {
+            dependsOn(sourceSets.getByName("windowsTest"))
+
+        }
+
+        val appleTest by getting {
+            dependsOn(sourceSets.getByName("posixTest"))
+
         }
 
         val jvmTest by getting {
             dependencies {
                 implementation("org.jetbrains.kotlin:kotlin-test:2.3.10")
+
             }
+
         }
+
     }
 }
 
@@ -246,10 +293,6 @@ tasks.withType<Test>().configureEach {
     jvmArgs("-ea")
 }
 
-tasks.register("test") {
-    dependsOn("jvmTest")
-}
-
 plugins.withId("org.jetbrains.dokka") {
     afterEvaluate {
         extensions.findByType(DokkaExtension::class)?.apply {
@@ -272,6 +315,7 @@ plugins.withId("org.jetbrains.dokka") {
                     remoteUrl("https://github.com/wabbit-corp/kotlin-filesystem/tree/master/src")
                     remoteLineSuffix.set("#L")
                 }
+
             }
 
             pluginsConfiguration.named(DokkaHtmlPluginParameters.DOKKA_HTML_PARAMETERS_NAME).configure {
@@ -279,6 +323,18 @@ plugins.withId("org.jetbrains.dokka") {
             }
         }
     }
+}
+
+kotlin {
+    val linuxX64Target = targets.getByName("linuxX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+    val statxInterop = linuxX64Target.compilations.getByName("main").cinterops.maybeCreate("statx")
+    statxInterop.defFile(project.file("src/nativeInterop/cinterop/statx.def"))
+    statxInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
+
+    val mingwX64Target = targets.getByName("mingwX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+    val ntdllInterop = mingwX64Target.compilations.getByName("main").cinterops.maybeCreate("ntdll")
+    ntdllInterop.defFile(project.file("src/nativeInterop/cinterop/ntdll.def"))
+    ntdllInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
 }
 
 val extraBuildFile = file("build.extra.gradle.kts")
