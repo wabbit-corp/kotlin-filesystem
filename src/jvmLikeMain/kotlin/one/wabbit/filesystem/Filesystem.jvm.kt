@@ -23,6 +23,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.channels.ClosedChannelException
 import java.io.IOException
+import java.lang.reflect.InvocationTargetException
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 
@@ -180,6 +181,7 @@ internal class JvmFilesystemDelegate(
 private class JvmFileHandle(
     override val path: Path,
     internal val channel: FileChannel,
+    private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : FileHandle {
     override fun readAt(
         offset: Long,
@@ -231,12 +233,11 @@ private class JvmFileHandle(
 
     override fun preallocate(size: Long): PreallocationResult {
         requireOffset(size)
-        val current = channel.size()
-        if (size <= current) {
-            return PreallocationResult.UNCHANGED
-        }
-
         return jvmFilesystem(path, "preallocate") {
+            val current = channel.size()
+            if (size <= current) {
+                return@jvmFilesystem PreallocationResult.UNCHANGED
+            }
             val oneByte = ByteBuffer.wrap(byteArrayOf(0))
             channel.write(oneByte, size - 1)
             PreallocationResult.RESIZED_ONLY
@@ -268,7 +269,7 @@ private class JvmFileHandle(
             } catch (e: Exception) {
                 throw jvmFilesystemException("tryLock", path, e)
             } ?: return null
-        return JvmFileRangeLock(path, kind, offset, length, lock)
+        return JvmFileRangeLock(path, kind, offset, length, lock, lifecycle)
     }
 
     override fun lock(
@@ -293,24 +294,39 @@ private class JvmFileHandle(
             } catch (e: Exception) {
                 throw jvmFilesystemException("lock", path, e)
             }
-        return JvmFileRangeLock(path, kind, offset, length, lock)
+        return JvmFileRangeLock(path, kind, offset, length, lock, lifecycle)
     }
 
-    override fun map(
+    override fun mapReadOnly(
         offset: Long,
         length: Long,
-        mode: MemoryMapMode,
-    ): MemoryMappedRegion {
-        requireOffset(offset)
-        requirePositiveLength(length)
-        return jvmFilesystem(path, "mmap") {
-            buildJvmMemoryMappedRegion(path, channel, offset, length, mode)
-        }
-    }
+    ): ReadableMemoryMappedRegion = mapJvm(offset, length, MemoryMapMode.READ_ONLY)
+
+    override fun mapReadWrite(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapJvm(offset, length, MemoryMapMode.READ_WRITE)
+
+    override fun mapPrivate(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapJvm(offset, length, MemoryMapMode.PRIVATE)
 
     override fun close() {
         jvmFilesystem(path, "close") {
             channel.close()
+            lifecycle.close()
+        }
+    }
+
+    private fun mapJvm(
+        offset: Long,
+        length: Long,
+        mode: MemoryMapMode,
+    ): MemoryMappedRegion {
+        prepareFileMapping(this, offset, length, mode)
+        return jvmFilesystem(path, "mmap") {
+            buildJvmMemoryMappedRegion(path, channel, offset, length, mode)
         }
     }
 }
@@ -321,12 +337,20 @@ private class JvmFileRangeLock(
     override val offset: Long,
     override val length: Long,
     private val lock: JvmChannelLock,
+    private val handleLifecycle: HandleLifecycleState,
 ) : FileRangeLock {
+    private var released = false
+
     override fun release() {
+        if (released || handleLifecycle.isClosed) {
+            released = true
+            return
+        }
         jvmFilesystem(path, "unlock") {
             if (lock.isValid) {
                 lock.release()
             }
+            released = true
         }
     }
 }
@@ -349,14 +373,53 @@ private interface JvmDirectMemoryMappedWindow {
     fun byteBuffer(): ByteBuffer
 }
 
+internal fun interface JvmMappedBufferCleaner {
+    fun clean(buffer: MappedByteBuffer)
+}
+
+private val JVM_MAPPED_BUFFER_CLEANER: JvmMappedBufferCleaner? by lazy(::loadJvmMappedBufferCleaner)
+
+private fun loadJvmMappedBufferCleaner(): JvmMappedBufferCleaner? =
+    try {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafeField = unsafeClass.getDeclaredField("theUnsafe")
+        theUnsafeField.isAccessible = true
+        val unsafe = theUnsafeField.get(null)
+        val invokeCleaner = unsafeClass.getMethod("invokeCleaner", ByteBuffer::class.java)
+        JvmMappedBufferCleaner { buffer ->
+            try {
+                invokeCleaner.invoke(unsafe, buffer)
+            } catch (e: InvocationTargetException) {
+                val cause = e.cause
+                when (cause) {
+                    is RuntimeException -> throw cause
+                    is Error -> throw cause
+                    null -> throw e
+                    else -> throw RuntimeException(cause)
+                }
+            }
+        }
+    } catch (_: ReflectiveOperationException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: LinkageError) {
+        null
+    }
+
 private class JvmSingleMemoryMappedRegion(
     override val path: Path,
     override val mode: MemoryMapMode,
     override val offset: Long,
     override val length: Long,
     private val buffer: MappedByteBuffer,
+    private val lifecycle: MemoryMapLifecycleState,
+    private val cleaner: JvmMappedBufferCleaner?,
 ) : MemoryMappedRegion, JvmDirectMemoryMappedRegion {
+    private var unmapped: Boolean = false
+
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path)
         requireWindowOffset(length, offset)
         return buffer.get(requireIntMappedLength(offset, "mapped byte offset"))
     }
@@ -365,6 +428,7 @@ private class JvmSingleMemoryMappedRegion(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -378,6 +442,7 @@ private class JvmSingleMemoryMappedRegion(
         destinationOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         requireOffset(offset)
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
@@ -396,6 +461,7 @@ private class JvmSingleMemoryMappedRegion(
         sourceOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -415,6 +481,7 @@ private class JvmSingleMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val sliceLength = mappedWindowLength(this.length, offset, length)
         val sliceLengthInt = requireIntMappedLength(sliceLength, "mapped window length")
         val duplicate = buffer.duplicate()
@@ -426,23 +493,38 @@ private class JvmSingleMemoryMappedRegion(
             offset = this.offset + offset,
             length = sliceLength,
             buffer = duplicate.slice(),
+            lifecycle = lifecycle,
         )
     }
 
     override fun sync() {
+        lifecycle.checkOpen(path)
         if (mode == MemoryMapMode.READ_WRITE) {
             buffer.force()
         }
     }
 
     override fun close() {
-        // JVM unmapping is GC-driven; we intentionally keep this a no-op.
+        if (lifecycle.close()) {
+            unmap()
+        }
     }
 
     override fun byteBuffer(
         offset: Long,
         length: Long,
-    ): ByteBuffer = window(offset, length).asByteBuffer()
+    ): ByteBuffer {
+        lifecycle.checkOpen(path)
+        return window(offset, length).asByteBuffer()
+    }
+
+    fun unmap() {
+        if (unmapped) {
+            return
+        }
+        unmapped = true
+        cleaner?.clean(buffer)
+    }
 }
 
 private class JvmCompositeMemoryMappedRegion(
@@ -451,8 +533,10 @@ private class JvmCompositeMemoryMappedRegion(
     override val offset: Long,
     override val length: Long,
     private val segments: List<JvmMappedSegment>,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedRegion, JvmDirectMemoryMappedRegion {
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path)
         requireWindowOffset(length, offset)
         val segment = jvmSegmentAt(segments, offset)
         return segment.region.getByte(offset - segment.regionOffset)
@@ -462,6 +546,7 @@ private class JvmCompositeMemoryMappedRegion(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -476,6 +561,7 @@ private class JvmCompositeMemoryMappedRegion(
         destinationOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         requireOffset(offset)
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
@@ -504,6 +590,7 @@ private class JvmCompositeMemoryMappedRegion(
         sourceOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -533,7 +620,16 @@ private class JvmCompositeMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val windowLength = mappedWindowLength(this.length, offset, length)
+        if (windowLength == 0L && offset == this.length) {
+            return JvmCompositeMemoryMappedWindow(
+                region = this,
+                regionOffset = offset,
+                length = 0L,
+                lifecycle = lifecycle,
+            )
+        }
         val directSegment = jvmSegmentForRange(segments, offset, windowLength)
         if (directSegment != null) {
             return directSegment.region.window(offset - directSegment.regionOffset, windowLength)
@@ -542,23 +638,28 @@ private class JvmCompositeMemoryMappedRegion(
             region = this,
             regionOffset = offset,
             length = windowLength,
+            lifecycle = lifecycle,
         )
     }
 
     override fun sync() {
+        lifecycle.checkOpen(path)
         if (mode == MemoryMapMode.READ_WRITE) {
             segments.forEach { it.region.sync() }
         }
     }
 
     override fun close() {
-        segments.forEach { it.region.close() }
+        if (lifecycle.close()) {
+            segments.forEach { it.region.unmap() }
+        }
     }
 
     override fun byteBuffer(
         offset: Long,
         length: Long,
     ): ByteBuffer {
+        lifecycle.checkOpen(path)
         val directSegment = jvmSegmentForRange(segments, offset, length)
             ?: throw FilesystemException(
                 "Mapped slice does not expose a direct ByteBuffer for $path",
@@ -574,6 +675,7 @@ private class JvmCompositeMemoryMappedWindow(
     private val region: MemoryMappedRegion,
     private val regionOffset: Long,
     override val length: Long,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow {
     override val path: Path
         get() = region.path
@@ -585,6 +687,7 @@ private class JvmCompositeMemoryMappedWindow(
         get() = region.offset + regionOffset
 
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return region.getByte(regionOffset + offset)
     }
@@ -593,6 +696,7 @@ private class JvmCompositeMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -606,6 +710,7 @@ private class JvmCompositeMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -618,6 +723,7 @@ private class JvmCompositeMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -634,8 +740,10 @@ private class JvmMemoryMappedWindow(
     override val offset: Long,
     override val length: Long,
     private val buffer: ByteBuffer,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow, JvmDirectMemoryMappedWindow {
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return buffer.get(requireIntMappedLength(offset, "mapped window offset"))
     }
@@ -644,6 +752,7 @@ private class JvmMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -657,6 +766,7 @@ private class JvmMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -673,6 +783,7 @@ private class JvmMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -686,17 +797,20 @@ private class JvmMemoryMappedWindow(
         return byteCount
     }
 
-    override fun byteBuffer(): ByteBuffer = buffer.duplicate()
+    override fun byteBuffer(): ByteBuffer {
+        lifecycle.checkOpen(path, "Mapped window")
+        return buffer.duplicate()
+    }
 }
 
-fun MemoryMappedRegion.asByteBuffer(
+fun ReadableMemoryMappedRegion.asByteBuffer(
     offset: Long = 0L,
     length: Long = this.length - offset,
 ): ByteBuffer =
     (this as? JvmDirectMemoryMappedRegion)?.byteBuffer(offset, length)
         ?: window(offset, length).asByteBuffer()
 
-fun MemoryMappedWindow.asByteBuffer(): ByteBuffer =
+fun ReadableMemoryMappedWindow.asByteBuffer(): ByteBuffer =
     (this as? JvmDirectMemoryMappedWindow)?.byteBuffer()
         ?: throw FilesystemException(
             "Mapped window does not expose a direct ByteBuffer for $path",
@@ -712,8 +826,10 @@ private fun buildJvmMemoryMappedRegion(
     length: Long,
     mode: MemoryMapMode,
     maxSegmentLength: Long = MAX_JVM_MAPPED_SEGMENT_LENGTH,
+    cleaner: JvmMappedBufferCleaner? = JVM_MAPPED_BUFFER_CLEANER,
 ): MemoryMappedRegion {
     requirePositiveLength(maxSegmentLength)
+    val lifecycle = MemoryMapLifecycleState()
     val mappedSegments = ArrayList<JvmMappedSegment>()
     var regionOffset = 0L
     var nextFileOffset = offset
@@ -741,6 +857,8 @@ private fun buildJvmMemoryMappedRegion(
                         offset = nextFileOffset,
                         length = segmentLength,
                         buffer = mapped,
+                        lifecycle = lifecycle,
+                        cleaner = cleaner,
                     ),
             )
         nextFileOffset += segmentLength
@@ -757,6 +875,7 @@ private fun buildJvmMemoryMappedRegion(
             offset = offset,
             length = length,
             segments = mappedSegments,
+            lifecycle = lifecycle,
         )
     }
 }
@@ -767,6 +886,7 @@ internal fun mapJvmForTesting(
     length: Long,
     mode: MemoryMapMode,
     maxSegmentLength: Long,
+    cleaner: JvmMappedBufferCleaner? = JVM_MAPPED_BUFFER_CLEANER,
 ): MemoryMappedRegion {
     requireOffset(offset)
     requirePositiveLength(length)
@@ -774,7 +894,7 @@ internal fun mapJvmForTesting(
     val jvmHandle =
         handle as? JvmFileHandle
             ?: throw IllegalArgumentException("Expected JVM file handle, got ${handle::class.qualifiedName}")
-    return buildJvmMemoryMappedRegion(jvmHandle.path, jvmHandle.channel, offset, length, mode, maxSegmentLength)
+    return buildJvmMemoryMappedRegion(jvmHandle.path, jvmHandle.channel, offset, length, mode, maxSegmentLength, cleaner)
 }
 
 private fun jvmSegmentAt(
@@ -815,20 +935,23 @@ private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
     }
 
 private fun BasicFileAttributes.toFileMetadata(path: Path): FileMetadata =
-    FileMetadata(
-        path = path,
-        type =
+    run {
+        val type =
             when {
                 isRegularFile -> EntryType.FILE
                 isDirectory -> EntryType.DIRECTORY
                 isSymbolicLink -> EntryType.SYMLINK
                 else -> EntryType.OTHER
-            },
-        size = size(),
-        createdAt = creationTime().toInstantOrNull(),
-        modifiedAt = lastModifiedTime().toInstantOrNull(),
-        accessedAt = lastAccessTime().toInstantOrNull(),
-    )
+            }
+        FileMetadata(
+            path = path,
+            type = type,
+            size = logicalMetadataSize(type, size()),
+            createdAt = creationTime().toInstantOrNull(),
+            modifiedAt = lastModifiedTime().toInstantOrNull(),
+            accessedAt = lastAccessTime().toInstantOrNull(),
+        )
+    }
 
 private fun java.nio.file.attribute.FileTime.toInstantOrNull(): Instant? =
     runCatching { Instant.fromEpochMilliseconds(toMillis()) }.getOrNull()

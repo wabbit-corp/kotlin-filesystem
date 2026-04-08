@@ -70,15 +70,17 @@ private fun appleMetadata(
     path: Path,
     stat: PosixStat,
     followSymlinks: Boolean,
-): FileMetadata =
-    FileMetadata(
+): FileMetadata {
+    val type = entryTypeOf(stat)
+    return FileMetadata(
         path = path,
-        type = entryTypeOf(stat),
-        size = stat.st_size,
+        type = type,
+        size = logicalMetadataSize(type, stat.st_size),
         createdAt = appleCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtimespec.tv_sec, stat.st_mtimespec.tv_nsec),
         accessedAt = instantOrNull(stat.st_atimespec.tv_sec, stat.st_atimespec.tv_nsec),
     )
+}
 
 internal fun instantOrNull(
     seconds: Long,

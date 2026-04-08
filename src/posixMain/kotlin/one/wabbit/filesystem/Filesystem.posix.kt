@@ -121,12 +121,18 @@ internal class PosixFilesystemDelegate(
         followSymlinks: Boolean,
     ): FileMetadata =
         memScoped {
+            val syscallPath =
+                if (followSymlinks) {
+                    path
+                } else {
+                    normalizeNofollowPath(path)
+                }
             val info = alloc<PosixStat>()
             val rc =
                 if (followSymlinks) {
-                    stat(path.toString(), info.ptr)
+                    stat(syscallPath.toString(), info.ptr)
                 } else {
-                    lstat(path.toString(), info.ptr)
+                    lstat(syscallPath.toString(), info.ptr)
                 }
 
             if (rc != 0) {
@@ -296,7 +302,7 @@ private class PosixFileHandle(
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
 ) : FileHandle {
-    private var closed = false
+    private val lifecycle = HandleLifecycleState()
 
     override fun readAt(
         offset: Long,
@@ -408,31 +414,43 @@ private class PosixFileHandle(
             ?: throw FilesystemException("Failed to acquire advisory lock for $path", path = path)
     }
 
-    override fun map(
+    override fun mapReadOnly(
+        offset: Long,
+        length: Long,
+    ): ReadableMemoryMappedRegion = mapPosix(offset, length, MemoryMapMode.READ_ONLY)
+
+    override fun mapReadWrite(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapPosix(offset, length, MemoryMapMode.READ_WRITE)
+
+    override fun mapPrivate(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapPosix(offset, length, MemoryMapMode.PRIVATE)
+
+    override fun close() {
+        if (lifecycle.isClosed) {
+            return
+        }
+        if (posixClose(fd) != 0) {
+            throw errnoException("close", path)
+        }
+        lifecycle.close()
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+
+    private fun mapPosix(
         offset: Long,
         length: Long,
         mode: MemoryMapMode,
     ): MemoryMappedRegion {
         checkOpen()
-        requireOffset(offset)
-        requirePositiveLength(length)
+        prepareFileMapping(this, offset, length, mode)
         return buildPosixMemoryMappedRegion(path, fd, offset, length, mode)
-    }
-
-    override fun close() {
-        if (closed) {
-            return
-        }
-        closed = true
-        if (posixClose(fd) != 0) {
-            throw errnoException("close", path)
-        }
-    }
-
-    private fun checkOpen() {
-        check(!closed) {
-            "File handle is already closed for $path"
-        }
     }
 
     private fun lockImpl(
@@ -455,7 +473,7 @@ private class PosixFileHandle(
             val command = if (blocking) F_SETLKW else F_SETLK
             val rc = fcntl(fd, command, lock.ptr)
             if (rc == 0) {
-                return@memScoped PosixFileRangeLock(path, kind, offset, length, fd)
+                return@memScoped PosixFileRangeLock(path, kind, offset, length, fd, lifecycle)
             }
 
             val err = errno
@@ -479,11 +497,13 @@ private class PosixFileRangeLock(
     override val offset: Long,
     override val length: Long,
     private val fd: Int,
+    private val handleLifecycle: HandleLifecycleState,
 ) : FileRangeLock {
     private var released = false
 
     override fun release() {
-        if (released) {
+        if (released || handleLifecycle.isClosed) {
+            released = true
             return
         }
         memScoped {
@@ -508,8 +528,9 @@ private class PosixMemoryMappedRegion(
     private val rawAddress: COpaquePointer,
     private val mappedLength: Long,
     private val windowOffset: Int,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedRegion, PosixDirectMemoryMappedRegion {
-    private var closed = false
+    private var unmapped = false
     private val base: CPointer<ByteVar> = rawAddress.reinterpret()
 
     override fun getByte(offset: Long): Byte {
@@ -577,6 +598,7 @@ private class PosixMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val windowLength = mappedWindowLength(this.length, offset, length)
         return PosixMemoryMappedWindow(
             path = path,
@@ -584,6 +606,7 @@ private class PosixMemoryMappedRegion(
             offset = this.offset + offset,
             length = windowLength,
             pointer = pointer(offset),
+            lifecycle = lifecycle,
         )
     }
 
@@ -598,19 +621,18 @@ private class PosixMemoryMappedRegion(
     }
 
     override fun close() {
-        if (closed) {
+        lifecycle.close()
+        if (unmapped) {
             return
         }
-        closed = true
+        unmapped = true
         if (munmap(rawAddress, mappedLength.convert()) != 0) {
             throw errnoException("munmap", path)
         }
     }
 
     private fun checkOpen() {
-        check(!closed) {
-            "Mapped region is already closed for $path"
-        }
+        lifecycle.checkOpen(path)
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
@@ -636,8 +658,10 @@ private class PosixCompositeMemoryMappedRegion(
     override val offset: Long,
     override val length: Long,
     private val segments: List<PosixMappedSegment>,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedRegion, PosixDirectMemoryMappedRegion {
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path)
         requireWindowOffset(length, offset)
         val segment = posixSegmentAt(segments, offset)
         return segment.region.getByte(offset - segment.regionOffset)
@@ -647,6 +671,7 @@ private class PosixCompositeMemoryMappedRegion(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -661,6 +686,7 @@ private class PosixCompositeMemoryMappedRegion(
         destinationOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         requireOffset(offset)
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
@@ -689,6 +715,7 @@ private class PosixCompositeMemoryMappedRegion(
         sourceOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -718,7 +745,16 @@ private class PosixCompositeMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val windowLength = mappedWindowLength(this.length, offset, length)
+        if (windowLength == 0L && offset == this.length) {
+            return PosixCompositeMemoryMappedWindow(
+                region = this,
+                regionOffset = offset,
+                length = 0L,
+                lifecycle = lifecycle,
+            )
+        }
         val directSegment = posixSegmentForRange(segments, offset, windowLength)
         if (directSegment != null) {
             return directSegment.region.window(offset - directSegment.regionOffset, windowLength)
@@ -727,10 +763,12 @@ private class PosixCompositeMemoryMappedRegion(
             region = this,
             regionOffset = offset,
             length = windowLength,
+            lifecycle = lifecycle,
         )
     }
 
     override fun sync() {
+        lifecycle.checkOpen(path)
         if (mode != MemoryMapMode.READ_WRITE) {
             return
         }
@@ -738,10 +776,14 @@ private class PosixCompositeMemoryMappedRegion(
     }
 
     override fun close() {
+        if (!lifecycle.close()) {
+            return
+        }
         segments.forEach { it.region.close() }
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
+        lifecycle.checkOpen(path)
         if (offset == length) {
             val tail = segments.lastOrNull() ?: throw FilesystemException(
                 "Mapped region is empty for $path",
@@ -760,7 +802,7 @@ private interface PosixDirectMemoryMappedRegion {
     fun pointer(offset: Long = 0L): CPointer<ByteVar>
 }
 
-fun MemoryMappedRegion.pointer(offset: Long = 0L): CPointer<ByteVar> =
+fun ReadableMemoryMappedRegion.pointer(offset: Long = 0L): CPointer<ByteVar> =
     (this as? PosixDirectMemoryMappedRegion)?.pointer(offset)
         ?: window(offset, 1L).pointer()
 
@@ -770,8 +812,10 @@ private class PosixMemoryMappedWindow(
     override val offset: Long,
     override val length: Long,
     private val pointer: CPointer<ByteVar>,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow, PosixDirectMemoryMappedWindow {
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return pointer[requireIntMappedLength(offset, "mapped window offset")]
     }
@@ -780,6 +824,7 @@ private class PosixMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -793,6 +838,7 @@ private class PosixMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -813,6 +859,7 @@ private class PosixMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -831,6 +878,7 @@ private class PosixMemoryMappedWindow(
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
+        lifecycle.checkOpen(path, "Mapped window")
         requireOffset(offset)
         require(offset <= length) {
             "offset $offset is past the end of mapped window with length $length"
@@ -849,6 +897,7 @@ private class PosixCompositeMemoryMappedWindow(
     private val region: MemoryMappedRegion,
     private val regionOffset: Long,
     override val length: Long,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow {
     override val path: Path
         get() = region.path
@@ -860,6 +909,7 @@ private class PosixCompositeMemoryMappedWindow(
         get() = region.offset + regionOffset
 
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return region.getByte(regionOffset + offset)
     }
@@ -868,6 +918,7 @@ private class PosixCompositeMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -881,6 +932,7 @@ private class PosixCompositeMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -893,6 +945,7 @@ private class PosixCompositeMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -907,7 +960,7 @@ private interface PosixDirectMemoryMappedWindow {
     fun pointer(offset: Long = 0L): CPointer<ByteVar>
 }
 
-fun MemoryMappedWindow.pointer(offset: Long = 0L): CPointer<ByteVar> =
+fun ReadableMemoryMappedWindow.pointer(offset: Long = 0L): CPointer<ByteVar> =
     (this as? PosixDirectMemoryMappedWindow)?.pointer(offset)
         ?: throw FilesystemException(
             "Mapped window does not expose a direct pointer for $path",
@@ -925,6 +978,7 @@ private fun buildPosixMemoryMappedRegion(
     maxSegmentLength: Long = MAX_POSIX_MAPPED_SEGMENT_LENGTH,
 ): MemoryMappedRegion {
     requirePositiveLength(maxSegmentLength)
+    val lifecycle = MemoryMapLifecycleState()
     val pageSize = getpagesize().toLong().coerceAtLeast(4096L)
     val prot =
         PROT_READ or
@@ -972,6 +1026,7 @@ private fun buildPosixMemoryMappedRegion(
                             rawAddress = raw,
                             mappedLength = mappedLength,
                             windowOffset = windowOffset,
+                            lifecycle = lifecycle,
                         ),
                 )
             nextFileOffset += segmentLength
@@ -992,6 +1047,7 @@ private fun buildPosixMemoryMappedRegion(
             offset = offset,
             length = length,
             segments = segments,
+            lifecycle = lifecycle,
         )
     }
 }

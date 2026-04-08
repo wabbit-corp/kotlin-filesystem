@@ -37,6 +37,7 @@ import platform.posix.memcpy
 import platform.posix.open
 import platform.posix.pipe
 import platform.posix.read
+import platform.posix.symlink
 import platform.posix.waitpid
 import platform.posix.write
 
@@ -83,13 +84,13 @@ class FilesystemPosixTest {
                 }
             assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
 
-            Filesystem.open(source, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(source).use { handle ->
                 val bytes = ByteArray("source-data".length)
                 assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
                 assertEquals("source-data", bytes.decodeToString())
             }
 
-            Filesystem.open(target, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(target).use { handle ->
                 val bytes = ByteArray("target-data".length)
                 assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
                 assertEquals("target-data", bytes.decodeToString())
@@ -110,7 +111,7 @@ class FilesystemPosixTest {
             assertTrue(capabilities.rangeLocks != CapabilitySupport.UNSUPPORTED)
             assertTrue(capabilities.directMappedViews != CapabilitySupport.UNSUPPORTED)
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 val result = handle.preallocate(32_768L)
                 assertTrue(result == PreallocationResult.PREALLOCATED || result == PreallocationResult.RESIZED_ONLY)
                 assertEquals(32_768L, handle.size())
@@ -121,6 +122,98 @@ class FilesystemPosixTest {
             }
 
             Filesystem.syncDirectory(tempDir)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun directoryMetadataOmitsFilesystemSpecificSize() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-metadata-")
+        try {
+            val directory = childOf(tempDir, "region")
+            Filesystem.createDirectories(directory)
+
+            val metadata = Filesystem.stat(directory)
+
+            assertTrue(metadata.isDirectory)
+            assertEquals(null, metadata.size)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun nofollowStatTreatsTrailingSeparatorSymlinkAsSymlink() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-stat-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            val noFollow = Filesystem.stat(Path("${link.toString()}/"), followSymlinks = false)
+            val follow = Filesystem.stat(Path("${link.toString()}/"), followSymlinks = true)
+
+            assertTrue(noFollow.isSymbolicLink)
+            assertTrue(follow.isDirectory)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun recursiveDeleteOnTrailingSeparatorSymlinkDoesNotTraverseTargetDirectory() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-delete-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val targetFile = childOf(targetDir, "r.0.0.mca")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(targetFile, "target-stays".encodeToByteArray())
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            Filesystem.delete(Path("${link.toString()}/"), recursive = true, ignoreMissing = false)
+
+            assertTrue(Filesystem.stat(targetDir).isDirectory)
+            assertTrue(Filesystem.stat(targetFile).isRegularFile)
+            assertTrue(!Filesystem.stat(link, followSymlinks = false).exists)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun walkSequenceOnTrailingSeparatorSymlinkDoesNotTraverseTargetDirectory() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-walk-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val targetFile = childOf(targetDir, "r.0.0.mca")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(targetFile, "target-stays".encodeToByteArray())
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            val walked = Filesystem.walkSequence(Path("${link.toString()}/")).map { it.toString() }.toList()
+
+            assertEquals(listOf(link.toString()), walked)
+            assertTrue(Filesystem.stat(targetFile).isRegularFile)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun danglingSymlinkExistsDiffersFromFollowedStat() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-dangling-")
+        try {
+            val target = childOf(tempDir, "missing-target")
+            val link = childOf(tempDir, "dangling-link")
+            check(symlink(target.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            assertTrue(Filesystem.exists(link))
+            assertTrue(Filesystem.stat(link, followSymlinks = false).isSymbolicLink)
+            assertEquals(EntryType.MISSING, Filesystem.stat(link, followSymlinks = true).type)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -153,10 +246,10 @@ class FilesystemPosixTest {
             val file = childOf(tempDir, "r.2.-3.mca")
             val payload = "native-pointer-payload".repeat(16).encodeToByteArray()
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { first ->
+            Filesystem.openReadWrite(file, create = true).use { first ->
                 first.preallocate(16_384L)
 
-                Filesystem.open(file, OpenOptions.readWrite()).use { second ->
+                Filesystem.openReadWrite(file).use { second ->
                     first.lock(LockKind.EXCLUSIVE, offset = 4_096L, length = 4_096L).use {
                         // POSIX fcntl locks are process-scoped, so a second handle in the same
                         // process may reacquire the same range.
@@ -167,7 +260,7 @@ class FilesystemPosixTest {
                     }
                 }
 
-                first.map(offset = 4_096L, length = 8_192L, mode = MemoryMapMode.READ_WRITE).use { region ->
+                first.mapReadWrite(offset = 4_096L, length = 8_192L).use { region ->
                     val pointer = region.pointer(128L)
                     payload.usePinned { pinned ->
                         memcpy(pointer, pinned.addressOf(0), payload.size.convert())
@@ -181,10 +274,97 @@ class FilesystemPosixTest {
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val readBack = ByteArray(payload.size)
                 assertEquals(payload.size, handle.readFullyAt(4_096L + 128L, readBack))
                 assertContentEquals(payload, readBack)
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun releasingPosixLockAfterHandleCloseIsIgnored() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-lock-close-order-")
+        try {
+            val file = childOf(tempDir, "r.2.-3-close.mca")
+            val handle = Filesystem.openReadWrite(file, create = true)
+            val lock = handle.lock(LockKind.EXCLUSIVE, offset = 0L, length = 4_096L)
+
+            handle.close()
+            lock.release()
+
+            Filesystem.openReadWrite(file).use { reopened ->
+                assertNotNull(reopened.tryLock(LockKind.EXCLUSIVE, offset = 0L, length = 4_096L)).use { reacquired ->
+                    assertEquals(0L, reacquired.offset)
+                    assertEquals(4_096L, reacquired.length)
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun mappedWindowsBecomeInvalidAfterRegionClose() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-map-lifecycle-")
+        try {
+            val file = childOf(tempDir, "r.2.-4.mca")
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                val window = region.window(offset = 128L, length = 64L)
+                region.close()
+
+                assertFailsWith<IllegalStateException> { region.getByte(0L) }
+                assertFailsWith<IllegalStateException> { window.getByte(0L) }
+                assertFailsWith<IllegalStateException> { region.pointer(0L) }
+                assertFailsWith<IllegalStateException> { window.pointer(0L) }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun mapRejectsReadOnlyPastEofRejectsPrivatePastEofAndGrowsReadWrite() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-map-contract-")
+        try {
+            val file = childOf(tempDir, "r.3.-4.mca")
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.writeFullyAt(0L, ByteArray(1_024) { 0x11 })
+                handle.truncate(1_024L)
+
+                val readOnlyError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(readOnlyError.message?.contains("extends past EOF") == true)
+
+                val privateError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapPrivate(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(privateError.message?.contains("extends past EOF") == true)
+
+                handle.mapReadWrite(offset = 512L, length = 1_024L).use { region ->
+                    assertEquals(1_536L, handle.size())
+                    region.setByte(900L, 0x2a)
+                    region.sync()
+                }
+
+                val grownByte = ByteArray(1)
+                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(0x2a.toByte(), grownByte[0])
+
+                val overflowError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = Long.MAX_VALUE - 4L, length = 8L)
+                    }
+                assertTrue(overflowError.message?.contains("overflows Long") == true)
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -197,7 +377,7 @@ class FilesystemPosixTest {
         try {
             val file = childOf(tempDir, "r.7.-8.mca")
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(8_192L)
 
                 val lock = handle.lock(LockKind.EXCLUSIVE, offset = 4_096L, length = 4_096L)
@@ -258,7 +438,7 @@ class FilesystemPosixTest {
             val file = childOf(tempDir, "r.12.-4.mca")
             val payload = ByteArray(4_096) { 0x5a.toByte() }
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(16_384L)
                 handle.writeFullyAt(4_096L, payload)
 
@@ -298,7 +478,7 @@ class FilesystemPosixTest {
             val typedWindowOffset = (maxSegmentLength * 2) - 8L
             val typedRegionOffset = maxSegmentLength * 2
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(regionLength)
 
                 mapPosixForTesting(
@@ -336,7 +516,7 @@ class FilesystemPosixTest {
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
                 assertEquals(1, handle.readFullyAt(windowOffset, first))
                 assertEquals(0x31.toByte(), first[0])

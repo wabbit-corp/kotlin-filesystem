@@ -8,6 +8,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
@@ -22,6 +23,28 @@ import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.INVALID_HANDLE_VALUE
 
 class FilesystemWindowsNativeTest {
+    @Test
+    fun releasingWindowsLockAfterHandleCloseIsIgnored() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-lock-close-order-")
+        try {
+            val file = childOf(tempDir, "r.0.1.lock")
+            val handle = Filesystem.openReadWrite(file, create = true)
+            val lock = handle.lock(LockKind.EXCLUSIVE, offset = 0L, length = 4_096L)
+
+            handle.close()
+            lock.release()
+
+            Filesystem.openReadWrite(file).use { reopened ->
+                assertNotNull(reopened.tryLock(LockKind.EXCLUSIVE, offset = 0L, length = 4_096L)).use { reacquired ->
+                    assertEquals(0L, reacquired.offset)
+                    assertEquals(4_096L, reacquired.length)
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
     @Test
     fun statFollowSymlinksUsesTargetTypeForFileLinks() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-symlink-file-")
@@ -89,6 +112,53 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun listReportsMissingPathsAsNotFound() {
+        val path = Path("C:/windows-list-missing-${Random.nextInt()}/region")
+
+        val error =
+            assertFailsWith<FilesystemException> {
+                Filesystem.list(path)
+            }
+
+        assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
+        assertEquals("list", error.operation)
+        assertEquals(path, error.path)
+    }
+
+    @Test
+    fun statTreatsTrailingSeparatorDirectoriesAsDirectories() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-trailing-separator-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            Filesystem.createDirectories(regionDir)
+
+            val metadata = Filesystem.stat(Path("${regionDir.toString()}/"), followSymlinks = true)
+
+            assertTrue(metadata.exists)
+            assertTrue(metadata.isDirectory)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun statNormalizesAbsoluteDotDotPathsBeforeApplyingExtendedPrefix() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-normalize-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            Filesystem.createDirectories(regionDir)
+
+            val dottedPath = Path("${tempDir.toString()}\\missing\\..\\region")
+            val metadata = Filesystem.stat(dottedPath, followSymlinks = true)
+
+            assertTrue(metadata.exists)
+            assertTrue(metadata.isDirectory)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun atomicReplaceWorksWhenDirectorySyncIsUnsupported() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-")
         try {
@@ -120,7 +190,7 @@ class FilesystemWindowsNativeTest {
             Filesystem.atomicReplaceBytes(file, "first".encodeToByteArray())
             Filesystem.atomicReplaceBytes(file, "second".encodeToByteArray())
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val bytes = ByteArray(6)
                 assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
                 assertEquals("second", bytes.decodeToString())
@@ -145,7 +215,7 @@ class FilesystemWindowsNativeTest {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-sync-")
         try {
             val file = childOf(tempDir, "r.7.7.mca")
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 val bytes = "native-data-sync".encodeToByteArray()
                 assertEquals(bytes.size, handle.writeFullyAt(0L, bytes))
                 handle.sync(SyncMode.DATA)
@@ -177,10 +247,10 @@ class FilesystemWindowsNativeTest {
             val file = childOf(tempDir, "r.2.3.mca")
             val payload = "windows-native-mapped".repeat(16).encodeToByteArray()
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(16_384L)
 
-                handle.map(offset = 4_096L, length = 4_096L, mode = MemoryMapMode.READ_WRITE).use { region ->
+                handle.mapReadWrite(offset = 4_096L, length = 4_096L).use { region ->
                     val window = region.window(offset = 128L, length = payload.size.toLong())
                     assertEquals(payload.size, window.writeFrom(payload))
                     region.sync()
@@ -210,6 +280,101 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun mappedWindowsBecomeInvalidAfterRegionClose() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-lifecycle-")
+        try {
+            val file = childOf(tempDir, "r.4.5.mca")
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                val window = region.window(offset = 128L, length = 64L)
+                region.close()
+
+                assertFailsWith<IllegalStateException> { region.getByte(0L) }
+                assertFailsWith<IllegalStateException> { window.getByte(0L) }
+                assertFailsWith<IllegalStateException> { region.pointer(0L) }
+                assertFailsWith<IllegalStateException> { window.pointer(0L) }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun mappedRegionSyncStillWorksAfterParentHandleClose() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-sync-ownership-")
+        try {
+            val file = childOf(tempDir, "r.5.6.mca")
+            val handle = Filesystem.openReadWrite(file, create = true)
+            try {
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                try {
+                    handle.close()
+                    region.setByte(512L, 0x5a)
+                    region.sync()
+                } finally {
+                    region.close()
+                }
+            } finally {
+                runCatching { handle.close() }
+            }
+
+            Filesystem.openReadOnly(file).use { verify ->
+                val readBack = ByteArray(1)
+                assertEquals(1, verify.readFullyAt(512L, readBack))
+                assertEquals(0x5a.toByte(), readBack[0])
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun mapRejectsReadOnlyPastEofRejectsPrivatePastEofAndGrowsReadWrite() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-contract-")
+        try {
+            val file = childOf(tempDir, "r.9.10.mca")
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.writeFullyAt(0L, ByteArray(1_024) { 0x11 })
+                handle.truncate(1_024L)
+
+                val readOnlyError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(readOnlyError.message?.contains("extends past EOF") == true)
+
+                val privateError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapPrivate(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(privateError.message?.contains("extends past EOF") == true)
+
+                handle.mapReadWrite(offset = 512L, length = 1_024L).use { region ->
+                    assertEquals(1_536L, handle.size())
+                    region.setByte(900L, 0x2a)
+                    region.sync()
+                }
+
+                val grownByte = ByteArray(1)
+                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(0x2a.toByte(), grownByte[0])
+
+                val overflowError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = Long.MAX_VALUE - 4L, length = 8L)
+                    }
+                assertTrue(overflowError.message?.contains("overflows Long") == true)
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun segmentedMappingsSupportCrossChunkWindowsAndPointers() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-segmented-")
         try {
@@ -226,7 +391,7 @@ class FilesystemWindowsNativeTest {
             val typedWindowOffset = (maxSegmentLength * 2) - 8L
             val typedRegionOffset = maxSegmentLength * 2
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(regionLength)
 
                 mapWindowsForTesting(
@@ -264,7 +429,7 @@ class FilesystemWindowsNativeTest {
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
                 assertEquals(1, handle.readFullyAt(windowOffset, first))
                 assertEquals(0x41.toByte(), first[0])

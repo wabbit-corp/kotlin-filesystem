@@ -35,6 +35,8 @@ import platform.windows.CreateFileMappingW
 import platform.windows.CreateFileW
 import platform.windows.DeleteFileW
 import platform.windows.DeviceIoControl
+import platform.windows.DUPLICATE_SAME_ACCESS
+import platform.windows.DuplicateHandle
 import platform.windows.ERROR_ACCESS_DENIED
 import platform.windows.ERROR_ALREADY_EXISTS
 import platform.windows.ERROR_DIR_NOT_EMPTY
@@ -80,6 +82,7 @@ import platform.windows.FSCTL_SET_SPARSE
 import platform.windows.FSCTL_SET_ZERO_DATA
 import platform.windows.GENERIC_READ
 import platform.windows.GENERIC_WRITE
+import platform.windows.GetCurrentProcess
 import platform.windows.GetFileAttributesW
 import platform.windows.GetFileInformationByHandle
 import platform.windows.GetFileSizeEx
@@ -170,13 +173,22 @@ internal actual object PlatformFilesystem {
     }
 
     actual fun list(path: Path): List<Path> {
-        if (!stat(path, followSymlinks = true).isDirectory) {
-            throw FilesystemException(
-                "Path is not a directory: $path",
-                path = path,
-                code = FilesystemErrorCode.NOT_DIRECTORY,
-                operation = "list",
-            )
+        val metadata = stat(path, followSymlinks = true)
+        when {
+            !metadata.exists ->
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = "list",
+                )
+            !metadata.isDirectory ->
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "list",
+                )
         }
 
         val pattern = directoryPattern(path)
@@ -388,7 +400,7 @@ private class WindowsFileHandle(
     override val path: Path,
     internal val handle: platform.windows.HANDLE,
 ) : FileHandle {
-    private var closed = false
+    private val lifecycle = HandleLifecycleState()
 
     override fun readAt(
         offset: Long,
@@ -598,31 +610,43 @@ private class WindowsFileHandle(
             )
     }
 
-    override fun map(
+    override fun mapReadOnly(
+        offset: Long,
+        length: Long,
+    ): ReadableMemoryMappedRegion = mapWindows(offset, length, MemoryMapMode.READ_ONLY)
+
+    override fun mapReadWrite(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapWindows(offset, length, MemoryMapMode.READ_WRITE)
+
+    override fun mapPrivate(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion = mapWindows(offset, length, MemoryMapMode.PRIVATE)
+
+    override fun close() {
+        if (lifecycle.isClosed) {
+            return
+        }
+        if (CloseHandle(handle) == 0) {
+            throw windowsException("close", path)
+        }
+        lifecycle.close()
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+
+    private fun mapWindows(
         offset: Long,
         length: Long,
         mode: MemoryMapMode,
     ): MemoryMappedRegion {
         checkOpen()
-        requireOffset(offset)
-        requirePositiveLength(length)
+        prepareFileMapping(this, offset, length, mode)
         return buildWindowsMemoryMappedRegion(path, handle, offset, length, mode)
-    }
-
-    override fun close() {
-        if (closed) {
-            return
-        }
-        closed = true
-        if (CloseHandle(handle) == 0) {
-            throw windowsException("close", path)
-        }
-    }
-
-    private fun checkOpen() {
-        check(!closed) {
-            "File handle is already closed for $path"
-        }
     }
 
     private fun lockImpl(
@@ -638,7 +662,7 @@ private class WindowsFileHandle(
                 (if (kind == LockKind.EXCLUSIVE) LOCKFILE_EXCLUSIVE_LOCK.toLong() else 0L) or
                     (if (failImmediately) LOCKFILE_FAIL_IMMEDIATELY.toLong() else 0L)
             if (LockFileEx(handle, flags.toUInt(), 0u, lowDword(byteCount), highDword(byteCount), overlapped.ptr) != 0) {
-                return@memScoped WindowsFileRangeLock(path, kind, offset, length, byteCount, handle)
+                return@memScoped WindowsFileRangeLock(path, kind, offset, length, byteCount, handle, lifecycle)
             }
 
             val error = GetLastError()
@@ -663,11 +687,13 @@ private class WindowsFileRangeLock(
     override val length: Long,
     private val byteCount: Long,
     private val handle: platform.windows.HANDLE,
+    private val handleLifecycle: HandleLifecycleState,
 ) : FileRangeLock {
     private var released = false
 
     override fun release() {
-        if (released) {
+        if (released || handleLifecycle.isClosed) {
+            released = true
             return
         }
         memScoped {
@@ -689,8 +715,9 @@ private class WindowsMemoryMappedRegion(
     private val rawAddress: COpaquePointer,
     private val mappedLength: Long,
     private val windowOffset: Int,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedRegion, WindowsDirectMemoryMappedRegion {
-    private var closed = false
+    private var unmapped = false
     private val base: CPointer<ByteVar> = rawAddress.reinterpret()
 
     override fun getByte(offset: Long): Byte {
@@ -758,6 +785,7 @@ private class WindowsMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val windowLength = mappedWindowLength(this.length, offset, length)
         return WindowsMemoryMappedWindow(
             path = path,
@@ -765,6 +793,7 @@ private class WindowsMemoryMappedRegion(
             offset = this.offset + offset,
             length = windowLength,
             pointer = pointer(offset),
+            lifecycle = lifecycle,
         )
     }
 
@@ -782,22 +811,26 @@ private class WindowsMemoryMappedRegion(
     }
 
     override fun close() {
-        if (closed) {
+        if (!lifecycle.close() || unmapped) {
             return
         }
-        closed = true
+        unmapped = true
+        var failure: Throwable? = null
         if (UnmapViewOfFile(rawAddress) == 0) {
-            throw windowsException("UnmapViewOfFile", path)
+            failure = windowsException("UnmapViewOfFile", path)
         }
+        if (CloseHandle(fileHandle) == 0 && failure == null) {
+            failure = windowsException("CloseHandle", path)
+        }
+        failure?.let { throw it }
     }
 
     private fun checkOpen() {
-        check(!closed) {
-            "Mapped region is already closed for $path"
-        }
+        lifecycle.checkOpen(path)
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
+        lifecycle.checkOpen(path)
         requireOffset(offset)
         require(offset <= length) {
             "offset $offset is past the end of mapped region with length $length"
@@ -819,10 +852,10 @@ private class WindowsCompositeMemoryMappedRegion(
     override val length: Long,
     private val mappingHandle: platform.windows.HANDLE,
     private val segments: List<WindowsMappedSegment>,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedRegion, WindowsDirectMemoryMappedRegion {
-    private var closed = false
-
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path)
         requireWindowOffset(length, offset)
         val segment = windowsSegmentAt(segments, offset)
         return segment.region.getByte(offset - segment.regionOffset)
@@ -832,6 +865,7 @@ private class WindowsCompositeMemoryMappedRegion(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -846,6 +880,7 @@ private class WindowsCompositeMemoryMappedRegion(
         destinationOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         requireOffset(offset)
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
@@ -874,6 +909,7 @@ private class WindowsCompositeMemoryMappedRegion(
         sourceOffset: Int,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path)
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapping for $path"
         }
@@ -903,7 +939,16 @@ private class WindowsCompositeMemoryMappedRegion(
         offset: Long,
         length: Long,
     ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
         val windowLength = mappedWindowLength(this.length, offset, length)
+        if (windowLength == 0L && offset == this.length) {
+            return WindowsCompositeMemoryMappedWindow(
+                region = this,
+                regionOffset = offset,
+                length = 0L,
+                lifecycle = lifecycle,
+            )
+        }
         val directSegment = windowsSegmentForRange(segments, offset, windowLength)
         if (directSegment != null) {
             return directSegment.region.window(offset - directSegment.regionOffset, windowLength)
@@ -912,13 +957,12 @@ private class WindowsCompositeMemoryMappedRegion(
             region = this,
             regionOffset = offset,
             length = windowLength,
+            lifecycle = lifecycle,
         )
     }
 
     override fun sync() {
-        check(!closed) {
-            "Mapped region is already closed for $path"
-        }
+        lifecycle.checkOpen(path)
         if (mode != MemoryMapMode.READ_WRITE) {
             return
         }
@@ -926,10 +970,9 @@ private class WindowsCompositeMemoryMappedRegion(
     }
 
     override fun close() {
-        if (closed) {
+        if (!lifecycle.close()) {
             return
         }
-        closed = true
         var failure: Throwable? = null
         segments.forEach { segment ->
             try {
@@ -947,6 +990,7 @@ private class WindowsCompositeMemoryMappedRegion(
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
+        lifecycle.checkOpen(path)
         if (offset == length) {
             val tail = segments.lastOrNull() ?: throw FilesystemException(
                 "Mapped region is empty for $path",
@@ -967,8 +1011,10 @@ private class WindowsMemoryMappedWindow(
     override val offset: Long,
     override val length: Long,
     private val pointer: CPointer<ByteVar>,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow, WindowsDirectMemoryMappedWindow {
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return ((pointer + requireIntMappedLength(offset, "mapped window offset")) ?: throw FilesystemException(
             "Failed to compute mapped pointer for $path at offset $offset",
@@ -982,6 +1028,7 @@ private class WindowsMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -1000,6 +1047,7 @@ private class WindowsMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -1020,6 +1068,7 @@ private class WindowsMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -1038,6 +1087,7 @@ private class WindowsMemoryMappedWindow(
     }
 
     override fun pointer(offset: Long): CPointer<ByteVar> {
+        lifecycle.checkOpen(path, "Mapped window")
         requireOffset(offset)
         require(offset <= length) {
             "offset $offset is past the end of mapped window with length $length"
@@ -1056,6 +1106,7 @@ private class WindowsCompositeMemoryMappedWindow(
     private val region: MemoryMappedRegion,
     private val regionOffset: Long,
     override val length: Long,
+    private val lifecycle: MemoryMapLifecycleState,
 ) : MemoryMappedWindow {
     override val path: Path
         get() = region.path
@@ -1067,6 +1118,7 @@ private class WindowsCompositeMemoryMappedWindow(
         get() = region.offset + regionOffset
 
     override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
         requireWindowOffset(length, offset)
         return region.getByte(regionOffset + offset)
     }
@@ -1075,6 +1127,7 @@ private class WindowsCompositeMemoryMappedWindow(
         offset: Long,
         value: Byte,
     ) {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -1088,6 +1141,7 @@ private class WindowsCompositeMemoryMappedWindow(
         sourceOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         requireSlice(destination.size, destinationOffset, byteCount)
         requireWindowSlice(length, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -1100,6 +1154,7 @@ private class WindowsCompositeMemoryMappedWindow(
         destinationOffset: Long,
         byteCount: Int,
     ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
         require(mode != MemoryMapMode.READ_ONLY) {
             "Cannot write through a read-only mapped window for $path"
         }
@@ -1118,11 +1173,11 @@ private interface WindowsDirectMemoryMappedWindow {
     fun pointer(offset: Long = 0L): CPointer<ByteVar>
 }
 
-fun MemoryMappedRegion.pointer(offset: Long = 0L): CPointer<ByteVar> =
+fun ReadableMemoryMappedRegion.pointer(offset: Long = 0L): CPointer<ByteVar> =
     (this as? WindowsDirectMemoryMappedRegion)?.pointer(offset)
         ?: window(offset, 1L).pointer()
 
-fun MemoryMappedWindow.pointer(offset: Long = 0L): CPointer<ByteVar> =
+fun ReadableMemoryMappedWindow.pointer(offset: Long = 0L): CPointer<ByteVar> =
     (this as? WindowsDirectMemoryMappedWindow)?.pointer(offset)
         ?: throw FilesystemException(
             "Mapped window does not expose a direct pointer for $path",
@@ -1140,6 +1195,7 @@ private fun buildWindowsMemoryMappedRegion(
     maxSegmentLength: Long = MAX_WINDOWS_MAPPED_SEGMENT_LENGTH,
 ): MemoryMappedRegion {
     requirePositiveLength(maxSegmentLength)
+    val lifecycle = MemoryMapLifecycleState()
     val protect =
         when (mode) {
             MemoryMapMode.READ_ONLY -> PAGE_READONLY
@@ -1193,6 +1249,7 @@ private fun buildWindowsMemoryMappedRegion(
             if (view == null) {
                 throw windowsException("MapViewOfFile", path)
             }
+            val syncHandle = duplicateWindowsHandle(handle, path)
             segments +=
                 WindowsMappedSegment(
                     regionOffset = regionOffset,
@@ -1202,10 +1259,11 @@ private fun buildWindowsMemoryMappedRegion(
                             mode = mode,
                             offset = nextFileOffset,
                             length = segmentLength,
-                            fileHandle = handle,
+                            fileHandle = syncHandle,
                             rawAddress = view,
                             mappedLength = mappedLength,
                             windowOffset = windowOffset,
+                            lifecycle = lifecycle,
                         ),
                 )
             nextFileOffset += segmentLength
@@ -1230,6 +1288,7 @@ private fun buildWindowsMemoryMappedRegion(
                     return
                 }
                 closed = true
+                lifecycle.close()
                 var failure: Throwable? = null
                 try {
                     region.close()
@@ -1250,6 +1309,7 @@ private fun buildWindowsMemoryMappedRegion(
             length = length,
             mappingHandle = mappingHandle,
             segments = segments,
+            lifecycle = lifecycle,
         )
     }
 }
@@ -1360,6 +1420,29 @@ private fun windowsEnvDisabledValue(raw: String?): Boolean {
 
 private fun isInvalidHandle(handle: platform.windows.HANDLE?): Boolean = handle == null || handle == INVALID_HANDLE_VALUE
 
+private fun duplicateWindowsHandle(
+    handle: platform.windows.HANDLE,
+    path: Path,
+): platform.windows.HANDLE =
+    memScoped {
+        val duplicated = alloc<platform.windows.HANDLEVar>()
+        val currentProcess = GetCurrentProcess()
+        if (
+            DuplicateHandle(
+                currentProcess,
+                handle,
+                currentProcess,
+                duplicated.ptr,
+                0u,
+                0,
+                DUPLICATE_SAME_ACCESS.toUInt(),
+            ) == 0
+        ) {
+            throw windowsException("DuplicateHandle", path)
+        }
+        duplicated.value ?: throw windowsException("DuplicateHandle", path)
+    }
+
 private fun openWindowsStatHandle(
     path: String,
     openFlags: UInt,
@@ -1400,11 +1483,17 @@ private fun readWindowsHandleInfo(
 
 private fun findPathAttributes(path: String): UInt =
     memScoped {
+        val normalizedPath =
+            if (isWindowsRootPath(path)) {
+                path
+            } else {
+                trimTrailingWindowsSeparators(path)
+            }
         val data = alloc<WIN32_FIND_DATAW>()
-        val handle = FindFirstFileW(path, data.ptr)
+        val handle = FindFirstFileW(normalizedPath, data.ptr)
         if (isInvalidHandle(handle)) {
-            return@memScoped if (isWindowsRootPath(path)) {
-                GetFileAttributesW(path)
+            return@memScoped if (isWindowsRootPath(normalizedPath)) {
+                GetFileAttributesW(normalizedPath)
             } else {
                 INVALID_FILE_ATTRIBUTES
             }
@@ -1423,15 +1512,21 @@ private fun hasAttribute(
 
 private fun windowsPath(path: Path): String {
     val raw = path.toString().replace('/', '\\')
-    if (raw.startsWith("\\\\?\\")) {
+    if (hasWindowsDevicePrefix(raw)) {
         return raw
     }
-    if (!isAbsoluteWindowsPath(raw)) {
-        return raw
+    val normalized =
+        if (isAbsoluteWindowsPath(raw)) {
+            normalizeWindowsAbsolutePath(raw)
+        } else {
+            raw
+        }
+    if (!isAbsoluteWindowsPath(normalized)) {
+        return normalized
     }
     return when {
-        raw.startsWith("\\\\") -> "\\\\?\\UNC\\${raw.removePrefix("\\\\")}"
-        else -> "\\\\?\\$raw"
+        normalized.startsWith("\\\\") -> "\\\\?\\UNC\\${normalized.removePrefix("\\\\")}"
+        else -> "\\\\?\\$normalized"
     }
 }
 
@@ -1446,6 +1541,51 @@ private fun directoryPattern(path: Path): String {
 
 private fun isAbsoluteWindowsPath(path: String): Boolean =
     path.startsWith("\\\\") || (path.length >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+
+private fun hasWindowsDevicePrefix(path: String): Boolean =
+    path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\")
+
+private fun normalizeWindowsAbsolutePath(path: String): String {
+    val normalized = path.replace('/', '\\')
+    val rootLength = windowsPathRootLength(normalized)
+    if (rootLength == 0 || rootLength >= normalized.length) {
+        return normalized
+    }
+
+    val root = normalized.substring(0, rootLength)
+    val parts = ArrayList<String>()
+    var index = rootLength
+    while (index < normalized.length) {
+        while (index < normalized.length && isWindowsPathSeparator(normalized[index])) {
+            index++
+        }
+        val start = index
+        while (index < normalized.length && !isWindowsPathSeparator(normalized[index])) {
+            index++
+        }
+        if (start == index) {
+            continue
+        }
+
+        when (val part = normalized.substring(start, index)) {
+            "." -> Unit
+            ".." ->
+                if (parts.isNotEmpty()) {
+                    parts.removeAt(parts.lastIndex)
+                }
+            else -> parts += part
+        }
+    }
+
+    if (parts.isEmpty()) {
+        return root
+    }
+    return if (root.endsWith('\\')) {
+        root + parts.joinToString("\\")
+    } else {
+        "$root\\${parts.joinToString("\\")}"
+    }
+}
 
 private fun isWindowsRootPath(path: String): Boolean {
     val normalized = trimTrailingWindowsSeparators(path)

@@ -1,7 +1,9 @@
 package one.wabbit.filesystem
 
+import java.nio.MappedByteBuffer
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -20,7 +22,7 @@ class FilesystemJvmTest {
             val file = Path(tempDir.resolve("region").resolve("r.0.0.mca").toString())
             Filesystem.createDirectories(Path(tempDir.resolve("region").toString()))
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 val header = ByteArray(4096) { (it and 0xff).toByte() }
                 val payload = "region-payload".repeat(64).encodeToByteArray()
 
@@ -98,6 +100,32 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun posixDoubleSlashPathsDoNotCollapseIntoUncRoots() {
+        assertEquals("//tmp", parentPathString("//tmp/foo"))
+        assertEquals("foo", fileNameOfPathString("//tmp/foo"))
+        assertEquals("/", parentPathString("//tmp"))
+        assertEquals("tmp", fileNameOfPathString("//tmp"))
+    }
+
+    @Test
+    fun posixBackslashesRemainLiteralPathCharacters() {
+        assertNull(parentPathString("region\\name"))
+        assertEquals("region\\name", fileNameOfPathString("region\\name"))
+        assertEquals("/tmp", parentPathString("/tmp/region\\name"))
+        assertEquals("region\\name", fileNameOfPathString("/tmp/region\\name"))
+        assertEquals("region\\name/child", childOf(Path("region\\name"), "child").toString())
+    }
+
+    @Test
+    fun windowsStylePathsPreserveBackslashJoinsAndDriveRelativePrefixes() {
+        assertEquals("C:\\tmp\\child", childOf(Path("C:\\tmp"), "child").toString())
+        assertEquals("\\\\server\\share\\child", childOf(Path("\\\\server\\share"), "child").toString())
+        assertEquals("C:", parentPathString("C:foo"))
+        assertEquals("foo", fileNameOfPathString("C:foo"))
+        assertEquals(".foo.", defaultReplaceTempPrefixPathString("C:foo", explicitPrefix = null))
+    }
+
+    @Test
     fun directoryOpsListAndWalkRegionTree() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-tree-")
         try {
@@ -136,6 +164,31 @@ class FilesystemJvmTest {
             assertFalse(metadata.exists)
             assertEquals(EntryType.MISSING, metadata.type)
             assertFalse(Filesystem.exists(child))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun danglingSymlinkExistsDiffersFromFollowedStat() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dangling-symlink-")
+        try {
+            val target = tempDir.resolve("missing-target.dat")
+            val link = tempDir.resolve("dangling-link.dat")
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val linkPath = Path(link.toString())
+            assertTrue(Filesystem.exists(linkPath))
+            assertTrue(Filesystem.stat(linkPath, followSymlinks = false).isSymbolicLink)
+            assertEquals(EntryType.MISSING, Filesystem.stat(linkPath, followSymlinks = true).type)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -211,12 +264,33 @@ class FilesystemJvmTest {
         try {
             val file = Path(tempDir.resolve("r.2.3.mca").toString())
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 assertEquals(PreallocationResult.RESIZED_ONLY, handle.preallocate(32_768L))
                 assertEquals(32_768L, handle.size())
                 assertEquals(PreallocationResult.UNCHANGED, handle.preallocate(4_096L))
                 assertEquals(32_768L, handle.size())
             }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preallocateOnClosedHandleThrowsStructuredFilesystemException() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-preallocate-closed-")
+        try {
+            val file = Path(tempDir.resolve("r.7.8.mca").toString())
+            val handle = Filesystem.openReadWrite(file, create = true)
+            handle.close()
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    handle.preallocate(4_096L)
+                }
+
+            assertEquals(FilesystemErrorCode.IO, error.code)
+            assertEquals("preallocate", error.operation)
+            assertEquals(file, error.path)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -329,6 +403,115 @@ class FilesystemJvmTest {
         assertEquals(listOf("close-failure", "delete-failure"), syncError.suppressedExceptions.map { it.message })
     }
 
+    @Test
+    fun atomicReplaceSyncsCreatedParentChainTopDown() {
+        val syncCalls = mutableListOf<Path>()
+
+        atomicReplaceImpl(
+            target = Path("/existing/new-parent/region/r.0.3.mca"),
+            options = ReplaceOptions(syncFile = false, syncDirectory = true, createParentDirectories = true),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.SUPPORTED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.SUPPORTED,
+                    atomicReplace = CapabilitySupport.SUPPORTED,
+                    replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            stat = { path, _ ->
+                when (path.toString()) {
+                    "/existing" -> FileMetadata(path, EntryType.DIRECTORY)
+                    "/existing/new-parent" -> FileMetadata.missing(path)
+                    "/existing/new-parent/region" -> FileMetadata.missing(path)
+                    else -> FileMetadata.missing(path)
+                }
+            },
+            createDirectories = {},
+            createTempFile = { parent, _, _ -> Path("${parent.toString()}/replace.tmp") },
+            open = { _, _ -> TestFailureFileHandle() },
+            move = { _, _, _, _ -> },
+            syncDirectory = { path -> syncCalls += path },
+            delete = { _, _, _ -> },
+        ) { _, _ -> }
+
+        assertEquals(
+            listOf(
+                Path("/existing"),
+                Path("/existing/new-parent"),
+                Path("/existing/new-parent/region"),
+            ),
+            syncCalls,
+        )
+    }
+
+    @Test
+    fun atomicReplaceUsesNonAtomicMoveWhenCapabilityIsEmulated() {
+        var observedAtomicFlag: Boolean? = null
+
+        atomicReplaceImpl(
+            target = Path("/target/region/r.0.2.mca"),
+            options = ReplaceOptions(syncFile = false, syncDirectory = false),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.EMULATED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.EMULATED,
+                    atomicReplace = CapabilitySupport.EMULATED,
+                    replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            createDirectories = {},
+            createTempFile = { _, _, _ -> Path("/tmp/replace-emulated.tmp") },
+            open = { _, _ -> TestFailureFileHandle() },
+            move = { _, _, replaceExisting, atomic ->
+                assertTrue(replaceExisting)
+                observedAtomicFlag = atomic
+            },
+            syncDirectory = { error("syncDirectory should not run when disabled") },
+            delete = { _, _, _ -> },
+        ) { _, _ -> }
+
+        assertEquals(false, observedAtomicFlag)
+    }
+
+    @Test
+    fun atomicReplaceKeepsDoubleSlashPosixTargetsBesideTheirParent() {
+        val target = "//tmp/region/r.0.0.mca"
+
+        assertEquals("//tmp/region", defaultReplaceParentPathString(target))
+        assertEquals(".r.0.0.mca.", defaultReplaceTempPrefixPathString(target, explicitPrefix = null))
+    }
+
+    @Test
+    fun typedViewAccessorsValidateBoundsBeforeTouchingBytes() {
+        val region = ChunkedTestMappedRegion(chunkSize = 4, initialBytes = byteArrayOf(1, 2, 3, 4))
+        val before = region.snapshot()
+
+        assertFailsWith<IllegalArgumentException> {
+            region.putU32Le(2L, 0x01020304u)
+        }
+        assertContentEquals(before, region.snapshot())
+
+        val countingView = ObservingBinaryView(length = 4L)
+        assertFailsWith<IllegalArgumentException> {
+            countingView.getU32Be(2L)
+        }
+        assertEquals(0, countingView.getByteCalls)
+    }
+
 private class ChunkedTestFileHandle(
     private val chunkSize: Int,
     initialBytes: ByteArray,
@@ -388,8 +571,11 @@ private class ChunkedTestFileHandle(
     override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock =
         error("not needed for test")
 
-    override fun map(offset: Long, length: Long, mode: MemoryMapMode): MemoryMappedRegion =
-        error("not needed for test")
+    override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion = error("not needed for test")
+
+    override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
+
+    override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
 
     override fun close() = Unit
 
@@ -453,6 +639,37 @@ private class ChunkedTestMappedRegion(
     fun snapshot(): ByteArray = bytes.copyOf()
 }
 
+private class ObservingBinaryView(
+    override val path: Path = Path("/test/observing-view.bin"),
+    override val length: Long,
+) : BinaryWritableView {
+    var getByteCalls: Int = 0
+        private set
+
+    override fun getByte(offset: Long): Byte {
+        getByteCalls += 1
+        return 0
+    }
+
+    override fun setByte(offset: Long, value: Byte) {
+        error("not needed for test")
+    }
+
+    override fun readInto(
+        destination: ByteArray,
+        destinationOffset: Int,
+        sourceOffset: Long,
+        byteCount: Int,
+    ): Int = error("not needed for test")
+
+    override fun writeFrom(
+        source: ByteArray,
+        sourceOffset: Int,
+        destinationOffset: Long,
+        byteCount: Int,
+    ): Int = error("not needed for test")
+}
+
 private class TestFailureFileHandle(
     private val syncFailureMessage: String? = null,
     private val closeFailureMessage: String? = null,
@@ -479,7 +696,11 @@ private class TestFailureFileHandle(
 
     override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock = error("not needed for test")
 
-    override fun map(offset: Long, length: Long, mode: MemoryMapMode): MemoryMappedRegion = error("not needed for test")
+    override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion = error("not needed for test")
+
+    override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
+
+    override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
 
     override fun close() {
         closeFailureMessage?.let { throw IllegalStateException(it) }
@@ -526,8 +747,8 @@ private class TestFailureMappedRegion(
         try {
             val file = Path(tempDir.resolve("r.4.-1.mca").toString())
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { first ->
-                Filesystem.open(file, OpenOptions.readWrite()).use { second ->
+            Filesystem.openReadWrite(file, create = true).use { first ->
+                Filesystem.openReadWrite(file).use { second ->
                     first.lock(LockKind.EXCLUSIVE).use {
                         assertNull(second.tryLock(LockKind.EXCLUSIVE))
                         assertNull(second.tryLock(LockKind.SHARED))
@@ -546,6 +767,27 @@ private class TestFailureMappedRegion(
     }
 
     @Test
+    fun releasingJvmLockAfterHandleCloseIsIgnored() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-lock-close-order-")
+        try {
+            val file = Path(tempDir.resolve("r.5.6.mca").toString())
+            val handle = Filesystem.openReadWrite(file, create = true)
+            val lock = handle.lock(LockKind.EXCLUSIVE)
+
+            handle.close()
+            lock.release()
+
+            Filesystem.openReadWrite(file).use { reopened ->
+                assertNotNull(reopened.tryLock(LockKind.EXCLUSIVE)).use { reacquired ->
+                    assertEquals(LockKind.EXCLUSIVE, reacquired.kind)
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun memoryMapDirectByteBufferPersistsChanges() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-")
         try {
@@ -553,10 +795,10 @@ private class TestFailureMappedRegion(
             val payload = "mapped-region-payload".repeat(32).encodeToByteArray()
             val fileOffset = 4_096L
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(16_384L)
 
-                handle.map(offset = fileOffset, length = 8_192L, mode = MemoryMapMode.READ_WRITE).use { region ->
+                handle.mapReadWrite(offset = fileOffset, length = 8_192L).use { region ->
                     val direct = region.asByteBuffer(offset = 128L, length = payload.size.toLong())
                     direct.put(payload)
                     region.sync()
@@ -567,10 +809,120 @@ private class TestFailureMappedRegion(
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val diskRead = ByteArray(payload.size)
                 assertEquals(payload.size, handle.readFullyAt(fileOffset + 128L, diskRead))
                 assertContentEquals(payload, diskRead)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mappedWindowsBecomeInvalidAfterRegionClose() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-lifecycle-")
+        try {
+            val file = Path(tempDir.resolve("r.7.8.mca").toString())
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                val window = region.window(offset = 128L, length = 64L)
+                region.close()
+
+                assertFailsWith<IllegalStateException> { region.getByte(0L) }
+                assertFailsWith<IllegalStateException> { window.getByte(0L) }
+                assertFailsWith<IllegalStateException> { region.asByteBuffer(offset = 0L, length = 16L) }
+                assertFailsWith<IllegalStateException> { window.asByteBuffer() }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun windowsJvmMappedRegionCloseReleasesFileForRenameAndDelete() {
+        if (!isWindowsHost()) {
+            return
+        }
+
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-release-")
+        try {
+            val file = tempDir.resolve("r.17.18.mca")
+            val renamed = tempDir.resolve("r.17.18.renamed.mca")
+
+            Filesystem.openReadWrite(Path(file.toString()), create = true).use { handle ->
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                region.setByte(0L, 0x5a)
+                region.sync()
+                region.close()
+            }
+
+            Files.move(file, renamed, StandardCopyOption.REPLACE_EXISTING)
+            assertTrue(Files.exists(renamed))
+            Files.delete(renamed)
+            assertFalse(Files.exists(renamed))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmMappedRegionCloseInvokesCleanerOnceForSingleSegment() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-cleaner-single-")
+        try {
+            val file = Path(tempDir.resolve("r.17.18.mca").toString())
+            val cleaned = mutableListOf<MappedByteBuffer>()
+            val cleaner = JvmMappedBufferCleaner { buffer -> cleaned += buffer }
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(8_192L)
+                val region =
+                    mapJvmForTesting(
+                        handle = handle,
+                        offset = 0L,
+                        length = 4_096L,
+                        mode = MemoryMapMode.READ_WRITE,
+                        maxSegmentLength = 4_096L,
+                        cleaner = cleaner,
+                    )
+
+                region.close()
+                region.close()
+
+                assertEquals(1, cleaned.size)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmMappedRegionCloseInvokesCleanerOncePerCompositeSegment() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-cleaner-composite-")
+        try {
+            val file = Path(tempDir.resolve("r.18.19.mca").toString())
+            val cleaned = mutableListOf<MappedByteBuffer>()
+            val cleaner = JvmMappedBufferCleaner { buffer -> cleaned += buffer }
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(16_384L)
+                val region =
+                    mapJvmForTesting(
+                        handle = handle,
+                        offset = 0L,
+                        length = 12_288L,
+                        mode = MemoryMapMode.READ_WRITE,
+                        maxSegmentLength = 4_096L,
+                        cleaner = cleaner,
+                    )
+
+                region.close()
+                region.close()
+
+                assertEquals(3, cleaned.size)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -585,10 +937,10 @@ private class TestFailureMappedRegion(
             val payload = "mapped-window-payload".repeat(16).encodeToByteArray()
             val fileOffset = 2_048L
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(16_384L)
 
-                handle.map(offset = fileOffset, length = 4_096L, mode = MemoryMapMode.READ_WRITE).use { region ->
+                handle.mapReadWrite(offset = fileOffset, length = 4_096L).use { region ->
                     val window = region.window(offset = 96L, length = payload.size.toLong())
                     assertEquals(payload.size, window.writeFrom(payload))
 
@@ -599,7 +951,7 @@ private class TestFailureMappedRegion(
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val diskRead = ByteArray(payload.size)
                 assertEquals(payload.size, handle.readFullyAt(fileOffset + 96L, diskRead))
                 assertContentEquals(payload, diskRead)
@@ -617,7 +969,7 @@ private class TestFailureMappedRegion(
             val payload = "segmented-window-payload".repeat(8).encodeToByteArray()
             val directPayload = "second-segment-direct".encodeToByteArray()
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(16_384L)
 
                 mapJvmForTesting(
@@ -656,7 +1008,7 @@ private class TestFailureMappedRegion(
                 }
             }
 
-            Filesystem.open(file, OpenOptions.readOnly()).use { handle ->
+            Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
                 assertEquals(1, handle.readFullyAt(3_900L, first))
                 assertEquals(0x11.toByte(), first[0])
@@ -676,6 +1028,78 @@ private class TestFailureMappedRegion(
                 val typedRead = ByteArray(4)
                 assertEquals(typedRead.size, handle.readFullyAt(8_190L, typedRead))
                 assertContentEquals(byteArrayOf(0x0d, 0x0c, 0x0b, 0x0a), typedRead)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun segmentedMemoryMapAllowsZeroLengthWindowAtEof() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-segmented-eof-")
+        try {
+            val file = Path(tempDir.resolve("r.16.17.mca").toString())
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.preallocate(16_384L)
+
+                mapJvmForTesting(
+                    handle = handle,
+                    offset = 0L,
+                    length = 12_288L,
+                    mode = MemoryMapMode.READ_WRITE,
+                    maxSegmentLength = 4_096L,
+                ).use { region ->
+                    val window = region.window(offset = region.length, length = 0L)
+
+                    assertEquals(0L, window.length)
+                    assertEquals(region.offset + region.length, window.offset)
+                    assertEquals(0, window.readInto(ByteArray(0)))
+                    assertEquals(0, window.writeFrom(ByteArray(0)))
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mapRejectsReadOnlyPastEofRejectsPrivatePastEofAndGrowsReadWrite() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-contract-")
+        try {
+            val file = Path(tempDir.resolve("r.14.15.mca").toString())
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.writeFullyAt(0L, ByteArray(1_024) { 0x11 })
+                handle.truncate(1_024L)
+
+                val readOnlyError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(readOnlyError.message?.contains("extends past EOF") == true)
+
+                val privateError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapPrivate(offset = 512L, length = 1_024L)
+                    }
+                assertTrue(privateError.message?.contains("extends past EOF") == true)
+
+                handle.mapReadWrite(offset = 512L, length = 1_024L).use { region ->
+                    assertEquals(1_536L, handle.size())
+                    region.setByte(900L, 0x2a)
+                    region.sync()
+                }
+
+                val grownByte = ByteArray(1)
+                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(0x2a.toByte(), grownByte[0])
+
+                val overflowError =
+                    assertFailsWith<IllegalArgumentException> {
+                        handle.mapReadOnly(offset = Long.MAX_VALUE - 4L, length = 8L)
+                    }
+                assertTrue(overflowError.message?.contains("overflows Long") == true)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -738,7 +1162,7 @@ private class TestFailureMappedRegion(
             val file = Path(tempDir.resolve("r.10.11.mca").toString())
             val capabilities = Filesystem.capabilities()
 
-            Filesystem.open(file, OpenOptions.readWrite(create = true)).use { handle ->
+            Filesystem.openReadWrite(file, create = true).use { handle ->
                 handle.preallocate(8_192L)
                 assertEquals(HolePunchResult.UNSUPPORTED, handle.punchHole(1_024L, 2_048L))
             }
@@ -756,7 +1180,7 @@ private class TestFailureMappedRegion(
             val missing = Path(tempDir.resolve("missing.mca").toString())
             val error =
                 assertFailsWith<FilesystemException> {
-                    Filesystem.open(missing, OpenOptions.readOnly())
+                    Filesystem.openReadOnly(missing)
                 }
 
             assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)

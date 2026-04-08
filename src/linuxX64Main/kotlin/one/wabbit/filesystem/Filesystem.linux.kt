@@ -64,15 +64,17 @@ private fun linuxMetadata(
     path: Path,
     stat: PosixStat,
     followSymlinks: Boolean,
-): FileMetadata =
-    FileMetadata(
+): FileMetadata {
+    val type = entryTypeOf(stat)
+    return FileMetadata(
         path = path,
-        type = entryTypeOf(stat),
-        size = stat.st_size,
+        type = type,
+        size = logicalMetadataSize(type, stat.st_size),
         createdAt = linuxCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec),
         accessedAt = instantOrNull(stat.st_atim.tv_sec, stat.st_atim.tv_nsec),
     )
+}
 
 private fun linuxCreatedAt(
     path: Path,

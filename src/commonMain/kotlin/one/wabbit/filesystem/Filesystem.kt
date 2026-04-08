@@ -107,6 +107,18 @@ data class FileMetadata(
     }
 }
 
+internal fun logicalMetadataSize(
+    type: EntryType,
+    rawSize: Long?,
+): Long? =
+    // Directory st_size reflects filesystem-specific directory table bookkeeping,
+    // not a portable logical content size.
+    if (type == EntryType.DIRECTORY) {
+        null
+    } else {
+        rawSize
+    }
+
 data class OpenOptions(
     val read: Boolean = true,
     val write: Boolean = false,
@@ -169,14 +181,26 @@ data class ReplaceOptions(
     val tempSuffix: String = ".tmp",
 )
 
+/**
+ * Structured filesystem failure.
+ *
+ * Use [code] for programmatic handling.
+ * [operation] is diagnostic-only context and is not a stable cross-platform API:
+ * it may reflect a high-level action, a backend-specific primitive, or a syscall label.
+ */
 open class FilesystemException(
     message: String,
     val path: Path? = null,
     val code: FilesystemErrorCode = FilesystemErrorCode.IO,
+    /** Diagnostic-only operation label; not stable for branching logic. */
     val operation: String? = null,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
 
+/**
+ * Advisory range-lock semantics are platform dependent.
+ * The lock is bound to the handle that created it and must not outlive that handle.
+ */
 interface FileRangeLock {
     val path: Path
     val kind: LockKind
@@ -213,30 +237,39 @@ interface BinaryReadableView {
         return if (read == byteCount) bytes else bytes.copyOf(read)
     }
 
-    fun getU16Be(offset: Long): UShort =
-        (((unsignedByte(getByte(offset)) shl 8) or unsignedByte(getByte(offset + 1L))).toInt()).toUShort()
+    fun getU16Be(offset: Long): UShort {
+        requireWindowSlice(length, offset, 2)
+        return (((unsignedByte(getByte(offset)) shl 8) or unsignedByte(getByte(offset + 1L))).toInt()).toUShort()
+    }
 
-    fun getU16Le(offset: Long): UShort =
-        (((unsignedByte(getByte(offset + 1L)) shl 8) or unsignedByte(getByte(offset))).toInt()).toUShort()
+    fun getU16Le(offset: Long): UShort {
+        requireWindowSlice(length, offset, 2)
+        return (((unsignedByte(getByte(offset + 1L)) shl 8) or unsignedByte(getByte(offset))).toInt()).toUShort()
+    }
 
-    fun getU32Be(offset: Long): UInt =
-        (
+    fun getU32Be(offset: Long): UInt {
+        requireWindowSlice(length, offset, 4)
+        return (
             (unsignedByte(getByte(offset)) shl 24) or
                 (unsignedByte(getByte(offset + 1L)) shl 16) or
                 (unsignedByte(getByte(offset + 2L)) shl 8) or
                 unsignedByte(getByte(offset + 3L))
         ).toUInt()
+    }
 
-    fun getU32Le(offset: Long): UInt =
-        (
+    fun getU32Le(offset: Long): UInt {
+        requireWindowSlice(length, offset, 4)
+        return (
             (unsignedByte(getByte(offset + 3L)) shl 24) or
                 (unsignedByte(getByte(offset + 2L)) shl 16) or
                 (unsignedByte(getByte(offset + 1L)) shl 8) or
                 unsignedByte(getByte(offset))
         ).toUInt()
+    }
 
-    fun getU64Be(offset: Long): ULong =
-        (
+    fun getU64Be(offset: Long): ULong {
+        requireWindowSlice(length, offset, 8)
+        return (
             (unsignedByteULong(getByte(offset)) shl 56) or
                 (unsignedByteULong(getByte(offset + 1L)) shl 48) or
                 (unsignedByteULong(getByte(offset + 2L)) shl 40) or
@@ -246,9 +279,11 @@ interface BinaryReadableView {
                 (unsignedByteULong(getByte(offset + 6L)) shl 8) or
                 unsignedByteULong(getByte(offset + 7L))
         )
+    }
 
-    fun getU64Le(offset: Long): ULong =
-        (
+    fun getU64Le(offset: Long): ULong {
+        requireWindowSlice(length, offset, 8)
+        return (
             (unsignedByteULong(getByte(offset + 7L)) shl 56) or
                 (unsignedByteULong(getByte(offset + 6L)) shl 48) or
                 (unsignedByteULong(getByte(offset + 5L)) shl 40) or
@@ -258,6 +293,7 @@ interface BinaryReadableView {
                 (unsignedByteULong(getByte(offset + 1L)) shl 8) or
                 unsignedByteULong(getByte(offset))
         )
+    }
 }
 
 interface BinaryWritableView : BinaryReadableView {
@@ -277,6 +313,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: UShort,
     ) {
+        requireWindowSlice(length, offset, 2)
         setByte(offset, ((value.toInt() shr 8) and 0xff).toByte())
         setByte(offset + 1L, (value.toInt() and 0xff).toByte())
     }
@@ -285,6 +322,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: UShort,
     ) {
+        requireWindowSlice(length, offset, 2)
         setByte(offset, (value.toInt() and 0xff).toByte())
         setByte(offset + 1L, ((value.toInt() shr 8) and 0xff).toByte())
     }
@@ -293,6 +331,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: UInt,
     ) {
+        requireWindowSlice(length, offset, 4)
         setByte(offset, ((value shr 24) and 0xffu).toByte())
         setByte(offset + 1L, ((value shr 16) and 0xffu).toByte())
         setByte(offset + 2L, ((value shr 8) and 0xffu).toByte())
@@ -303,6 +342,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: UInt,
     ) {
+        requireWindowSlice(length, offset, 4)
         setByte(offset, (value and 0xffu).toByte())
         setByte(offset + 1L, ((value shr 8) and 0xffu).toByte())
         setByte(offset + 2L, ((value shr 16) and 0xffu).toByte())
@@ -313,6 +353,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: ULong,
     ) {
+        requireWindowSlice(length, offset, 8)
         setByte(offset, ((value shr 56) and 0xffu).toByte())
         setByte(offset + 1L, ((value shr 48) and 0xffu).toByte())
         setByte(offset + 2L, ((value shr 40) and 0xffu).toByte())
@@ -327,6 +368,7 @@ interface BinaryWritableView : BinaryReadableView {
         offset: Long,
         value: ULong,
     ) {
+        requireWindowSlice(length, offset, 8)
         setByte(offset, (value and 0xffu).toByte())
         setByte(offset + 1L, ((value shr 8) and 0xffu).toByte())
         setByte(offset + 2L, ((value shr 16) and 0xffu).toByte())
@@ -338,7 +380,7 @@ interface BinaryWritableView : BinaryReadableView {
     }
 }
 
-interface MemoryMappedWindow : BinaryWritableView {
+interface ReadableMemoryMappedWindow : BinaryReadableView {
     override val path: Path
     val mode: MemoryMapMode
     val offset: Long
@@ -349,6 +391,9 @@ interface MemoryMappedWindow : BinaryWritableView {
     operator fun get(index: Long): Byte = getByte(index)
 
     operator fun get(index: Int): Byte = getByte(index.toLong())
+}
+
+interface MemoryMappedWindow : ReadableMemoryMappedWindow, BinaryWritableView {
 
     override fun setByte(
         offset: Long,
@@ -370,7 +415,7 @@ interface MemoryMappedWindow : BinaryWritableView {
     }
 }
 
-interface MemoryMappedRegion : BinaryWritableView {
+interface ReadableMemoryMappedRegion : BinaryReadableView {
     override val path: Path
     val mode: MemoryMapMode
     val offset: Long
@@ -383,17 +428,10 @@ interface MemoryMappedRegion : BinaryWritableView {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
-    fun writeAt(
-        offset: Long,
-        source: ByteArray,
-        sourceOffset: Int = 0,
-        byteCount: Int = source.size - sourceOffset,
-    ): Int
-
     fun window(
         offset: Long = 0L,
         length: Long = this.length - offset,
-    ): MemoryMappedWindow
+    ): ReadableMemoryMappedWindow
 
     override fun getByte(offset: Long): Byte {
         requireWindowOffset(length, offset)
@@ -404,6 +442,29 @@ interface MemoryMappedRegion : BinaryWritableView {
         }
         return byte[0]
     }
+
+    override fun readInto(
+        destination: ByteArray,
+        destinationOffset: Int,
+        sourceOffset: Long,
+        byteCount: Int,
+    ): Int = readAt(sourceOffset, destination, destinationOffset, byteCount)
+
+    fun close()
+}
+
+interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
+    fun writeAt(
+        offset: Long,
+        source: ByteArray,
+        sourceOffset: Int = 0,
+        byteCount: Int = source.size - sourceOffset,
+    ): Int
+
+    override fun window(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedWindow
 
     override fun setByte(
         offset: Long,
@@ -419,13 +480,6 @@ interface MemoryMappedRegion : BinaryWritableView {
         }
     }
 
-    override fun readInto(
-        destination: ByteArray,
-        destinationOffset: Int,
-        sourceOffset: Long,
-        byteCount: Int,
-    ): Int = readAt(sourceOffset, destination, destinationOffset, byteCount)
-
     override fun writeFrom(
         source: ByteArray,
         sourceOffset: Int,
@@ -434,11 +488,9 @@ interface MemoryMappedRegion : BinaryWritableView {
     ): Int = writeAt(destinationOffset, source, sourceOffset, byteCount)
 
     fun sync()
-
-    fun close()
 }
 
-interface FileHandle {
+interface ReadableFileHandle {
     val path: Path
 
     /**
@@ -451,6 +503,17 @@ interface FileHandle {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
+    fun size(): Long
+
+    fun mapReadOnly(
+        offset: Long,
+        length: Long,
+    ): ReadableMemoryMappedRegion
+
+    fun close()
+}
+
+interface FileHandle : ReadableFileHandle {
     /**
      * Writes up to [byteCount] bytes to [offset].
      */
@@ -460,8 +523,6 @@ interface FileHandle {
         sourceOffset: Int = 0,
         byteCount: Int = source.size - sourceOffset,
     ): Int
-
-    fun size(): Long
 
     fun truncate(size: Long)
 
@@ -486,19 +547,55 @@ interface FileHandle {
         length: Long = 0L,
     ): FileRangeLock
 
-    fun map(
+    fun mapReadWrite(
         offset: Long,
         length: Long,
-        mode: MemoryMapMode = MemoryMapMode.READ_ONLY,
     ): MemoryMappedRegion
 
-    fun close()
+    fun mapPrivate(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedRegion
 }
 
 object Filesystem {
     fun capabilities(): FilesystemCapabilities = PlatformFilesystem.capabilities()
 
-    fun open(
+    fun openReadOnly(
+        path: Path,
+    ): ReadableFileHandle = PlatformFilesystem.open(path, OpenOptions.readOnly())
+
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle =
+        PlatformFilesystem.open(
+            path,
+            OpenOptions.readWrite(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+            ),
+        )
+
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle =
+        PlatformFilesystem.open(
+            path,
+            OpenOptions.writeOnly(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+            ),
+        )
+
+    internal fun open(
         path: Path,
         options: OpenOptions = OpenOptions(),
     ): FileHandle = PlatformFilesystem.open(path, options)
@@ -589,7 +686,7 @@ object Filesystem {
     }
 }
 
-inline fun <T : FileHandle, R> T.use(block: (T) -> R): R {
+inline fun <T : ReadableFileHandle, R> T.use(block: (T) -> R): R {
     return useAndClose(close = ::close) {
         block(this)
     }
@@ -601,7 +698,7 @@ inline fun <T : FileRangeLock, R> T.use(block: (T) -> R): R {
     }
 }
 
-inline fun <T : MemoryMappedRegion, R> T.use(block: (T) -> R): R {
+inline fun <T : ReadableMemoryMappedRegion, R> T.use(block: (T) -> R): R {
     return useAndClose(close = ::close) {
         block(this)
     }
@@ -611,6 +708,7 @@ internal fun atomicReplaceImpl(
     target: Path,
     options: ReplaceOptions,
     capabilities: () -> FilesystemCapabilities,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
     createDirectories: (Path) -> Unit,
     createTempFile: (Path, String, String) -> Path,
     open: (Path, OpenOptions) -> FileHandle,
@@ -619,12 +717,19 @@ internal fun atomicReplaceImpl(
     delete: (Path, Boolean, Boolean) -> Unit,
     writer: (FileHandle, Path) -> Unit,
 ) {
-    val parent = parentOf(target) ?: Path(".")
+    val filesystemCapabilities = capabilities()
+    val parent = defaultReplaceParent(target)
+    val createdDirectories =
+        if (options.createParentDirectories) {
+            pathWithParents(parent).filter { candidate -> !isRootPath(candidate) && !stat(candidate, true).exists }
+        } else {
+            emptyList()
+        }
     if (options.createParentDirectories) {
         createDirectories(parent)
     }
 
-    val tempPrefix = options.tempPrefix ?: ".${fileNameOf(target).ifEmpty { "replace" }}."
+    val tempPrefix = defaultReplaceTempPrefix(target, options.tempPrefix)
     val tempPath = createTempFile(parent, tempPrefix, options.tempSuffix)
     var failure: Throwable? = null
     try {
@@ -661,10 +766,11 @@ internal fun atomicReplaceImpl(
             tempPath,
             target,
             true,
-            true,
+            filesystemCapabilities.atomicReplace == CapabilitySupport.SUPPORTED,
         )
-        if (options.syncDirectory && capabilities().directorySync != CapabilitySupport.UNSUPPORTED) {
-            syncDirectory(parent)
+        if (options.syncDirectory && filesystemCapabilities.directorySync != CapabilitySupport.UNSUPPORTED) {
+            directoriesToSyncForAtomicReplace(parent, createdDirectories)
+                .forEach(syncDirectory)
         }
     } catch (t: Throwable) {
         if (failure == null) {
@@ -682,6 +788,23 @@ internal fun atomicReplaceImpl(
             primary.addSuppressed(deleteFailure)
         }
     }
+}
+
+private fun directoriesToSyncForAtomicReplace(
+    parent: Path,
+    createdDirectories: List<Path>,
+): List<Path> {
+    if (createdDirectories.isEmpty()) {
+        return listOf(parent)
+    }
+
+    val syncChain = ArrayList<Path>(createdDirectories.size + 1)
+    parentOf(createdDirectories.first())?.let(syncChain::add)
+    syncChain.addAll(createdDirectories)
+    if (syncChain.lastOrNull() != parent) {
+        syncChain += parent
+    }
+    return syncChain
 }
 
 @PublishedApi
@@ -710,7 +833,7 @@ internal inline fun <R> useAndClose(
     }
 }
 
-fun FileHandle.readFullyAt(
+fun ReadableFileHandle.readFullyAt(
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int = 0,
@@ -733,7 +856,7 @@ fun FileHandle.readFullyAt(
     )
 }
 
-fun FileHandle.readBytesAt(
+fun ReadableFileHandle.readBytesAt(
     offset: Long,
     byteCount: Int,
 ): ByteArray {
@@ -745,16 +868,15 @@ fun FileHandle.readBytesAt(
     return if (read == byteCount) bytes else bytes.copyOf(read)
 }
 
-fun FileHandle.mapEntire(
-    mode: MemoryMapMode = MemoryMapMode.READ_ONLY,
+fun ReadableFileHandle.mapEntireReadOnly(
     offset: Long = 0L,
-): MemoryMappedRegion {
+): ReadableMemoryMappedRegion {
     requireOffset(offset)
     val length = size() - offset
     require(length >= 0L) {
         "offset $offset is past the end of file $path"
     }
-    return map(offset = offset, length = length, mode = mode)
+    return mapReadOnly(offset = offset, length = length)
 }
 
 fun FileHandle.writeFullyAt(
@@ -780,7 +902,7 @@ fun FileHandle.writeFullyAt(
     )
 }
 
-fun MemoryMappedRegion.readFullyAt(
+fun ReadableMemoryMappedRegion.readFullyAt(
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int = 0,
@@ -803,7 +925,7 @@ fun MemoryMappedRegion.readFullyAt(
     )
 }
 
-fun MemoryMappedRegion.readBytesAt(
+fun ReadableMemoryMappedRegion.readBytesAt(
     offset: Long,
     byteCount: Int,
 ): ByteArray {
@@ -911,6 +1033,87 @@ internal fun requirePositiveLength(length: Long) {
     }
 }
 
+internal class MemoryMapLifecycleState {
+    private var closed: Boolean = false
+
+    fun checkOpen(
+        path: Path,
+        label: String = "Mapped region",
+    ) {
+        check(!closed) {
+            "$label is already closed for $path"
+        }
+    }
+
+    fun close(): Boolean {
+        if (closed) {
+            return false
+        }
+        closed = true
+        return true
+    }
+}
+
+internal class HandleLifecycleState {
+    private var closed: Boolean = false
+
+    val isClosed: Boolean
+        get() = closed
+
+    fun checkOpen(
+        path: Path,
+        label: String = "File handle",
+    ) {
+        check(!closed) {
+            "$label is already closed for $path"
+        }
+    }
+
+    fun close(): Boolean {
+        if (closed) {
+            return false
+        }
+        closed = true
+        return true
+    }
+}
+
+internal fun checkedRangeEnd(
+    offset: Long,
+    length: Long,
+    label: String = "range",
+): Long {
+    requireOffset(offset)
+    requirePositiveLength(length)
+    require(offset <= Long.MAX_VALUE - length) {
+        "$label offset=$offset length=$length overflows Long"
+    }
+    return offset + length
+}
+
+internal fun prepareFileMapping(
+    handle: FileHandle,
+    offset: Long,
+    length: Long,
+    mode: MemoryMapMode,
+): Long {
+    val endExclusive = checkedRangeEnd(offset, length, "mapped range")
+    val currentSize = handle.size()
+    when (mode) {
+        MemoryMapMode.READ_ONLY,
+        MemoryMapMode.PRIVATE,
+            -> require(endExclusive <= currentSize) {
+                "mapped range offset=$offset length=$length extends past EOF for ${handle.path} with size $currentSize"
+            }
+
+        MemoryMapMode.READ_WRITE ->
+            if (endExclusive > currentSize) {
+                handle.truncate(endExclusive)
+            }
+    }
+    return endExclusive
+}
+
 internal fun mappedWindowLength(
     totalLength: Long,
     offset: Long,
@@ -994,24 +1197,56 @@ private fun unsignedByteULong(value: Byte): ULong = (value.toLong() and 0xffL).t
 
 internal fun fileNameOf(path: Path): String {
     val normalized = trimTrailingSeparators(path.toString())
+    return fileNameOfPathString(normalized)
+}
+
+internal fun fileNameOfPathString(path: String): String {
+    val normalized = trimTrailingSeparators(path)
     if (normalized.isEmpty()) return ""
     val rootLength = pathRootLength(normalized)
     if (normalized.length == rootLength) return ""
-    val separatorIndex = maxOf(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+    val separatorIndex = lastSeparatorIndex(normalized)
     return if (separatorIndex < rootLength) normalized.substring(rootLength) else normalized.substring(separatorIndex + 1)
 }
 
 internal fun parentOf(path: Path): Path? {
-    val normalized = trimTrailingSeparators(path.toString())
+    return parentPathString(path.toString())?.let(::Path)
+}
+
+internal fun parentPathString(path: String): String? {
+    val normalized = trimTrailingSeparators(path)
     if (normalized.isEmpty()) return null
     val rootLength = pathRootLength(normalized)
     if (normalized.length == rootLength) return null
 
-    val separatorIndex = maxOf(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+    val separatorIndex = lastSeparatorIndex(normalized)
     if (separatorIndex < rootLength) {
-        return if (rootLength == 0) null else Path(normalized.substring(0, rootLength))
+        return if (rootLength == 0) null else normalized.substring(0, rootLength)
     }
-    return Path(normalized.substring(0, separatorIndex))
+    return normalized.substring(0, separatorIndex)
+}
+
+internal fun defaultReplaceParent(target: Path): Path = parentOf(target) ?: Path(".")
+
+internal fun defaultReplaceParentPathString(target: String): String = parentPathString(target) ?: "."
+
+internal fun defaultReplaceTempPrefix(
+    target: Path,
+    explicitPrefix: String?,
+): String = explicitPrefix ?: ".${fileNameOf(target).ifEmpty { "replace" }}."
+
+internal fun defaultReplaceTempPrefixPathString(
+    target: String,
+    explicitPrefix: String?,
+): String = explicitPrefix ?: ".${fileNameOfPathString(target).ifEmpty { "replace" }}."
+
+internal fun normalizeNofollowPath(path: Path): Path {
+    val normalized = trimTrailingSeparators(path.toString())
+    return if (normalized == path.toString()) {
+        path
+    } else {
+        Path(normalized)
+    }
 }
 
 internal fun childOf(
@@ -1019,19 +1254,21 @@ internal fun childOf(
     child: String,
 ): Path {
     val base = parent.toString()
-    if (base.isEmpty() || base.endsWith('/') || base.endsWith('\\')) {
+    val style = lexicalPathStyle(base)
+    if (base.isEmpty() || endsWithPathSeparator(base, style)) {
         return Path(base + child)
     }
-    return Path("$base/$child")
+    return Path(base + preferredSeparator(style) + child)
 }
 
 private fun trimTrailingSeparators(path: String): String {
     if (path.isEmpty()) {
         return path
     }
+    val style = lexicalPathStyle(path)
     val rootLength = pathRootLength(path)
     var end = path.length
-    while (end > rootLength && isPathSeparator(path[end - 1])) {
+    while (end > rootLength && isPathSeparator(path[end - 1], style)) {
         end--
     }
     return path.substring(0, end)
@@ -1039,45 +1276,53 @@ private fun trimTrailingSeparators(path: String): String {
 
 private fun pathRootLength(path: String): Int {
     if (path.isEmpty()) return 0
+    val style = lexicalPathStyle(path)
     if (path.length >= 4 && isWindowsDevicePrefix(path)) {
         val prefixLength = 4
         if (path.length >= prefixLength + 4 &&
             path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
-            isPathSeparator(path[prefixLength + 3])
+            isPathSeparator(path[prefixLength + 3], LexicalPathStyle.WINDOWS)
         ) {
             return uncRootLength(path, prefixLength + 4)
         }
-        if (path.length >= prefixLength + 3 && path[prefixLength + 1] == ':' && isPathSeparator(path[prefixLength + 2])) {
+        if (path.length >= prefixLength + 3 && path[prefixLength + 1] == ':' && isPathSeparator(path[prefixLength + 2], LexicalPathStyle.WINDOWS)) {
             return prefixLength + 3
         }
     }
-    if (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2])) {
-        return 3
+    if (style == LexicalPathStyle.WINDOWS) {
+        if (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], style)) {
+            return 3
+        }
+        if (path.length >= 2 && path[1] == ':') {
+            return 2
+        }
+        if (path.length >= 2 && isWindowsUncPrefix(path)) {
+            return uncRootLength(path, 2)
+        }
+        return if (isPathSeparator(path[0], style)) 1 else 0
     }
-    if (path.length >= 2 && isPathSeparator(path[0]) && isPathSeparator(path[1])) {
-        return uncRootLength(path, 2)
-    }
-    return if (isPathSeparator(path[0])) 1 else 0
+    return if (isPathSeparator(path[0], style)) 1 else 0
 }
 
 private fun uncRootLength(
     path: String,
     start: Int,
 ): Int {
+    val style = LexicalPathStyle.WINDOWS
     var index = start
-    while (index < path.length && isPathSeparator(path[index])) {
+    while (index < path.length && isPathSeparator(path[index], style)) {
         index++
     }
-    while (index < path.length && !isPathSeparator(path[index])) {
+    while (index < path.length && !isPathSeparator(path[index], style)) {
         index++
     }
     if (index >= path.length) {
         return path.length
     }
-    while (index < path.length && isPathSeparator(path[index])) {
+    while (index < path.length && isPathSeparator(path[index], style)) {
         index++
     }
-    while (index < path.length && !isPathSeparator(path[index])) {
+    while (index < path.length && !isPathSeparator(path[index], style)) {
         index++
     }
     return index
@@ -1086,7 +1331,51 @@ private fun uncRootLength(
 private fun isWindowsDevicePrefix(path: String): Boolean =
     (path.startsWith("\\\\?\\") || path.startsWith("//?/") || path.startsWith("\\\\.\\") || path.startsWith("//./"))
 
-private fun isPathSeparator(value: Char): Boolean = value == '/' || value == '\\'
+private fun isWindowsUncPrefix(path: String): Boolean = path[0] == '\\' && path[1] == '\\'
+
+private enum class LexicalPathStyle {
+    POSIX,
+    WINDOWS,
+}
+
+private fun lexicalPathStyle(path: String): LexicalPathStyle =
+    if (looksLikeWindowsPath(path)) {
+        LexicalPathStyle.WINDOWS
+    } else {
+        LexicalPathStyle.POSIX
+    }
+
+private fun looksLikeWindowsPath(path: String): Boolean =
+    isWindowsDevicePrefix(path) ||
+        (path.length >= 2 && path[1] == ':') ||
+        (path.length >= 2 && isWindowsUncPrefix(path))
+
+private fun isPathSeparator(
+    value: Char,
+    style: LexicalPathStyle,
+): Boolean =
+    when (style) {
+        LexicalPathStyle.POSIX -> value == '/'
+        LexicalPathStyle.WINDOWS -> value == '/' || value == '\\'
+    }
+
+private fun lastSeparatorIndex(path: String): Int =
+    when (lexicalPathStyle(path)) {
+        LexicalPathStyle.POSIX -> path.lastIndexOf('/')
+        LexicalPathStyle.WINDOWS -> maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+    }
+
+private fun endsWithPathSeparator(
+    path: String,
+    style: LexicalPathStyle,
+): Boolean =
+    path.isNotEmpty() && isPathSeparator(path[path.lastIndex], style)
+
+private fun preferredSeparator(style: LexicalPathStyle): Char =
+    when (style) {
+        LexicalPathStyle.POSIX -> '/'
+        LexicalPathStyle.WINDOWS -> '\\'
+    }
 
 private fun createDirectoriesImpl(path: Path) {
     pathWithParents(path)
@@ -1110,7 +1399,8 @@ private fun deleteImpl(
     recursive: Boolean,
     ignoreMissing: Boolean,
 ) {
-    val metadata = Filesystem.stat(path, followSymlinks = false)
+    val nofollowPath = normalizeNofollowPath(path)
+    val metadata = Filesystem.stat(nofollowPath, followSymlinks = false)
     if (!metadata.exists) {
         if (ignoreMissing) {
             return
@@ -1123,7 +1413,7 @@ private fun deleteImpl(
     }
 
     if (recursive && metadata.isDirectory) {
-        Filesystem.walkSequence(path)
+        Filesystem.walkSequence(nofollowPath)
             .toList()
             .asReversed()
             .forEach { current ->
@@ -1132,11 +1422,11 @@ private fun deleteImpl(
         return
     }
 
-    PlatformFilesystem.deleteLeaf(path, ignoreMissing = false)
+    PlatformFilesystem.deleteLeaf(nofollowPath, ignoreMissing = false)
 }
 
 private fun readFullyAtImpl(
-    handle: FileHandle,
+    handle: ReadableFileHandle,
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int,
@@ -1190,7 +1480,7 @@ private fun writeFullyAtImpl(
 }
 
 private fun readMappedFullyAtImpl(
-    region: MemoryMappedRegion,
+    region: ReadableMemoryMappedRegion,
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int,
@@ -1248,15 +1538,21 @@ private fun pathWithParents(path: Path): List<Path> =
         .toList()
         .asReversed()
 
+private fun isRootPath(path: Path): Boolean {
+    val normalized = trimTrailingSeparators(path.toString())
+    return normalized.isNotEmpty() && normalized.length == pathRootLength(normalized)
+}
+
 private fun walkSequenceImpl(path: Path): Sequence<Path> =
     sequence {
-        val root = Filesystem.stat(path, followSymlinks = false)
+        val rootPath = normalizeNofollowPath(path)
+        val root = Filesystem.stat(rootPath, followSymlinks = false)
         if (!root.exists) {
             return@sequence
         }
 
         val pending = ArrayDeque<Path>()
-        pending.addLast(path)
+        pending.addLast(rootPath)
 
         while (pending.isNotEmpty()) {
             val current = pending.removeLast()
