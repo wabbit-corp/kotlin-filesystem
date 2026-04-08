@@ -1,0 +1,4 @@
+headers = ntdll_wrapper.h
+headerFilter = ntdll_wrapper.h
+package = one.wabbit.filesystem.ntdll
+staticFunctions = kotlin_filesystem_windows_nt_flush_data_available kotlin_filesystem_windows_nt_flush_data

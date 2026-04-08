@@ -1,0 +1,5 @@
+headers = statx_wrapper.h
+headerFilter = statx_wrapper.h
+package = one.wabbit.filesystem.statx
+compilerOpts = -D_GNU_SOURCE
+staticFunctions = kotlin_filesystem_statx_btime

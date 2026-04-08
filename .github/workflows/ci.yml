@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Out
+        uses: actions/checkout@v4
+
+      - name: Set Up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set Up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Run Linux Verification
+        shell: bash
+        run: ./gradlew --no-daemon jvmTest linuxX64Test compileAndroidMain
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Check Out
+        uses: actions/checkout@v4
+
+      - name: Set Up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Select macOS Native Test Task
+        shell: bash
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            echo "MACOS_NATIVE_TEST_TASK=macosArm64Test" >> "$GITHUB_ENV"
+          else
+            echo "MACOS_NATIVE_TEST_TASK=macosX64Test" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run macOS and Apple Verification
+        shell: bash
+        run: |
+          ./gradlew --no-daemon \
+            "$MACOS_NATIVE_TEST_TASK" \
+            compileKotlinMacosArm64 \
+            compileTestKotlinMacosArm64 \
+            compileKotlinMacosX64 \
+            compileTestKotlinMacosX64 \
+            compileKotlinIosArm64 \
+            compileTestKotlinIosArm64 \
+            compileKotlinIosSimulatorArm64 \
+            compileTestKotlinIosSimulatorArm64
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check Out
+        uses: actions/checkout@v4
+
+      - name: Set Up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Windows Verification
+        shell: pwsh
+        run: .\gradlew.bat --no-daemon jvmTest mingwX64Test
