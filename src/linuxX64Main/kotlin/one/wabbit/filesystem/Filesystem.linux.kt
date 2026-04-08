@@ -2,6 +2,7 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
@@ -28,6 +29,7 @@ internal actual object PlatformFilesystem {
             dataSync = ::linuxDataSync,
             fullSync = ::linuxFullSync,
             metadataFromStat = ::linuxMetadata,
+            moveNoReplace = ::linuxMoveNoReplace,
             preallocate = ::linuxPreallocate,
             punchHole = ::linuxPunchHole,
         )
@@ -118,7 +120,7 @@ private val LINUX_FILESYSTEM_CAPABILITIES =
         rangeLocks = CapabilitySupport.SUPPORTED,
         memoryMap = CapabilitySupport.SUPPORTED,
         directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.SUPPORTED,
+        creationTimestamp = CapabilitySupport.EMULATED,
     )
 
 private fun linuxDataSync(
@@ -136,6 +138,16 @@ private fun linuxFullSync(
 ) {
     if (platform.posix.fsync(fd) != 0) {
         throw errnoException("fsync", path)
+    }
+}
+
+private fun linuxMoveNoReplace(
+    source: Path,
+    target: Path,
+    atomic: Boolean,
+) {
+    if (kotlin_filesystem_linux_move_noreplace(source.toString(), target.toString()) != 0) {
+        throw errnoException(if (atomic) "rename-atomic" else "rename", target)
     }
 }
 

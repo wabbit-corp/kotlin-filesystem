@@ -2,6 +2,7 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
@@ -34,6 +35,7 @@ internal actual object PlatformFilesystem {
             dataSync = ::appleDataSync,
             fullSync = ::appleFullSync,
             metadataFromStat = ::appleMetadata,
+            moveNoReplace = ::appleMoveNoReplace,
             preallocate = ::applePreallocate,
             punchHole = ::applePunchHole,
         )
@@ -121,6 +123,16 @@ private fun appleFullSync(
     }
 }
 
+private fun appleMoveNoReplace(
+    source: Path,
+    target: Path,
+    atomic: Boolean,
+) {
+    if (kotlin_filesystem_apple_move_noreplace(source.toString(), target.toString()) != 0) {
+        throw errnoException(if (atomic) "rename-atomic" else "rename", target)
+    }
+}
+
 private fun applePreallocate(
     path: Path,
     fd: Int,
@@ -128,35 +140,49 @@ private fun applePreallocate(
 ): PreallocationResult =
     memScoped {
         val store = alloc<fstore_t>()
-
-        fun reset(flags: UInt) {
-            store.fst_flags = flags
-            store.fst_posmode = F_PEOFPOSMODE
-            store.fst_offset = 0
-            store.fst_length = size
-            store.fst_bytesalloc = 0
-        }
-
-        reset(F_ALLOCATECONTIG.convert())
-        if (fcntl(fd, F_PREALLOCATE, store.ptr) != 0) {
-            reset(F_ALLOCATEALL.convert())
-            if (fcntl(fd, F_PREALLOCATE, store.ptr) != 0) {
-                val err = errno
-                if (err == EINVAL || err == ENOTSUP || err == EOPNOTSUPP || err == ENOSYS) {
-                    return@memScoped resizeOnlyPreallocate(path, fd, size)
-                }
-                if (err == ENOSPC) {
-                    throw errnoException("F_PREALLOCATE", path, err)
-                }
-                return@memScoped resizeOnlyPreallocate(path, fd, size)
-            }
-        }
-
-        if (ftruncate(fd, size) != 0) {
-            throw errnoException("ftruncate-preallocate", path)
-        }
-        PreallocationResult.PREALLOCATED
+        return@memScoped applePreallocateImpl(
+            path = path,
+            size = size,
+            resetStore = { flags ->
+                store.fst_flags = flags
+                store.fst_posmode = F_PEOFPOSMODE
+                store.fst_offset = 0
+                store.fst_length = size
+                store.fst_bytesalloc = 0
+            },
+            preallocateCall = { fcntl(fd, F_PREALLOCATE, store.ptr) },
+            ftruncateCall = { ftruncate(fd, size) },
+            errnoProvider = { errno },
+            resizeOnly = { resizeOnlyPreallocate(path, fd, size) },
+        )
     }
+
+internal fun applePreallocateImpl(
+    path: Path,
+    size: Long,
+    resetStore: (UInt) -> Unit,
+    preallocateCall: () -> Int,
+    ftruncateCall: () -> Int,
+    errnoProvider: () -> Int,
+    resizeOnly: () -> PreallocationResult,
+): PreallocationResult {
+    resetStore(F_ALLOCATECONTIG.convert())
+    if (preallocateCall() != 0) {
+        resetStore(F_ALLOCATEALL.convert())
+        if (preallocateCall() != 0) {
+            val err = errnoProvider()
+            if (err == EINVAL || err == ENOTSUP || err == EOPNOTSUPP || err == ENOSYS) {
+                return resizeOnly()
+            }
+            throw errnoException("F_PREALLOCATE", path, err)
+        }
+    }
+
+    if (ftruncateCall() != 0) {
+        throw errnoException("ftruncate-preallocate", path, errnoProvider())
+    }
+    return PreallocationResult.PREALLOCATED
+}
 
 private fun applePunchHole(
     path: Path,

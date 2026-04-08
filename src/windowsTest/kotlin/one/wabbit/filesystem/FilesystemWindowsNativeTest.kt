@@ -6,6 +6,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.cinterop.addressOf
@@ -15,8 +16,78 @@ import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import platform.posix.getenv
 import platform.posix.memcpy
+import platform.posix.system
+import platform.windows.ERROR_ACCESS_DENIED
+import platform.windows.FILE_ATTRIBUTE_NORMAL
+import platform.windows.INVALID_HANDLE_VALUE
 
 class FilesystemWindowsNativeTest {
+    @Test
+    fun statFollowSymlinksUsesTargetTypeForFileLinks() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-symlink-file-")
+        try {
+            val target = childOf(tempDir, "target.bin")
+            val link = childOf(tempDir, "target-link.bin")
+            Filesystem.atomicReplaceBytes(target, "file-target".encodeToByteArray())
+            if (!createWindowsFileSymlink(link, target)) {
+                return
+            }
+
+            val noFollow = Filesystem.stat(link, followSymlinks = false)
+            val follow = Filesystem.stat(link, followSymlinks = true)
+
+            assertTrue(noFollow.isSymbolicLink)
+            assertTrue(follow.isRegularFile)
+            assertEquals("file-target".length.toLong(), follow.size)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun statDoesNotSwallowHandleOpenFailures() {
+        val path = Path("C:/stat-open-failure.bin")
+        val error =
+            assertFailsWith<FilesystemException> {
+                windowsStat(
+                    path = path,
+                    followSymlinks = true,
+                    entryAttributesProvider = { FILE_ATTRIBUTE_NORMAL.toUInt() },
+                    followedAttributesProvider = { FILE_ATTRIBUTE_NORMAL.toUInt() },
+                    openHandleProvider = { _, _ -> INVALID_HANDLE_VALUE },
+                    handleInfoProvider = { _, _ -> error("handle info should not be read when CreateFileW fails") },
+                    lastErrorProvider = { ERROR_ACCESS_DENIED.toUInt() },
+                )
+            }
+
+        assertEquals(FilesystemErrorCode.ACCESS_DENIED, error.code)
+        assertEquals("stat", error.operation)
+        assertEquals(path, error.path)
+    }
+
+    @Test
+    fun listFollowsDirectoryLinks() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-junction-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val linkedDir = childOf(tempDir, "region-link")
+            val child = childOf(targetDir, "r.0.0.mca")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(child, "dir-target".encodeToByteArray())
+            createWindowsJunction(linkedDir, targetDir)
+
+            val noFollow = Filesystem.stat(linkedDir, followSymlinks = false)
+            val follow = Filesystem.stat(linkedDir, followSymlinks = true)
+            val listed = Filesystem.list(linkedDir).map { it.toString() }
+
+            assertTrue(noFollow.isSymbolicLink)
+            assertTrue(follow.isDirectory)
+            assertEquals(listOf(childOf(linkedDir, "r.0.0.mca").toString()), listed)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
     @Test
     fun atomicReplaceWorksWhenDirectorySyncIsUnsupported() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-")
@@ -62,12 +133,12 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
-    fun dataOnlySyncCapabilityMatchesNativeRuntimePath() {
+    fun dataOnlySyncCapabilityDoesNotOverpromiseNtPathAvailability() {
         val capabilities = Filesystem.capabilities()
-        assertEquals(windowsDataOnlySyncCapabilityForTesting(), capabilities.dataOnlySync)
+        assertEquals(CapabilitySupport.EMULATED, capabilities.dataOnlySync)
         assertEquals(CapabilitySupport.SUPPORTED, capabilities.atomicReplace)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, capabilities.replaceDurability)
-        if (capabilities.dataOnlySync == CapabilitySupport.SUPPORTED) {
+        if (windowsNtDataSyncAvailableForTesting()) {
             assertTrue(windowsNtDataSyncAvailableForTesting())
         }
 
@@ -83,6 +154,20 @@ class FilesystemWindowsNativeTest {
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
+    }
+
+    @Test
+    fun windowsDisableEnvParsingIsNotInverted() {
+        assertFalse(windowsEnvDisabledValueForTesting(null))
+        assertFalse(windowsEnvDisabledValueForTesting(""))
+        assertTrue(windowsEnvDisabledValueForTesting("1"))
+        assertTrue(windowsEnvDisabledValueForTesting(" true "))
+        assertTrue(windowsEnvDisabledValueForTesting("enabled"))
+        assertTrue(windowsEnvDisabledValueForTesting("yes"))
+        assertFalse(windowsEnvDisabledValueForTesting("0"))
+        assertFalse(windowsEnvDisabledValueForTesting("false"))
+        assertFalse(windowsEnvDisabledValueForTesting("disabled"))
+        assertFalse(windowsEnvDisabledValueForTesting("off"))
     }
 
     @Test
@@ -204,6 +289,29 @@ class FilesystemWindowsNativeTest {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
     }
+}
+
+private fun createWindowsFileSymlink(
+    link: Path,
+    target: Path,
+): Boolean {
+    val linkPath = link.toString().replace('/', '\\')
+    val targetPath = target.toString().replace('/', '\\')
+    val cmdMklink = """cmd /c mklink "$linkPath" "$targetPath" >NUL"""
+    if (system(cmdMklink) == 0) {
+        return true
+    }
+    val ps =
+        """powershell -NoProfile -Command "New-Item -ItemType SymbolicLink -Path '$linkPath' -Target '$targetPath' | Out-Null""""
+    return system(ps) == 0
+}
+
+private fun createWindowsJunction(
+    link: Path,
+    target: Path,
+) {
+    val cmd = """cmd /c mklink /J "${link.toString().replace('/', '\\')}" "${target.toString().replace('/', '\\')}" >NUL"""
+    check(system(cmd) == 0) { "Failed to create junction $link -> $target" }
 }
 
 private fun createWindowsTempDirectory(prefix: String): Path {

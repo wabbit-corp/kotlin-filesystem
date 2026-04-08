@@ -82,11 +82,14 @@ import platform.posix.stat as PosixStat
 private const val DEFAULT_FILE_MODE = 438
 private const val DEFAULT_DIRECTORY_MODE = 511
 
+internal expect fun clearPosixErrno()
+
 internal class PosixFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
+    private val moveNoReplace: (Path, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
 ) {
@@ -152,12 +155,15 @@ internal class PosixFilesystemDelegate(
     fun list(path: Path): List<Path> {
         val directory = opendirChecked(path)
         try {
-            return generateSequence<CPointer<platform.posix.dirent>> { readdir(directory) }
-                .map { entry -> entry.pointed.d_name.toKString() }
-                .filter { name -> name != "." && name != ".." }
-                .map { name -> childOf(path, name) }
-                .toList()
-                .sortedBy { it.toString() }
+            return listDirectoryEntries(
+                path = path,
+                directory = directory,
+                readEntryName = { handle ->
+                    clearPosixErrno()
+                    readdir(handle)?.pointed?.d_name?.toKString()
+                },
+                errnoProvider = { errno },
+            )
         } finally {
             closedir(directory)
         }
@@ -199,13 +205,9 @@ internal class PosixFilesystemDelegate(
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
-        if (!replaceExisting && stat(target, followSymlinks = false).exists) {
-            throw FilesystemException(
-                "Target already exists: $target",
-                path = target,
-                code = FilesystemErrorCode.ALREADY_EXISTS,
-                operation = "rename",
-            )
+        if (!replaceExisting) {
+            moveNoReplace(source, target, atomic)
+            return
         }
 
         if (rename(source.toString(), target.toString()) != 0) {
@@ -214,6 +216,24 @@ internal class PosixFilesystemDelegate(
     }
 
     fun syncDirectory(path: Path) {
+        val metadata = stat(path, followSymlinks = true)
+        when {
+            !metadata.exists ->
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = "sync-directory",
+                )
+            !metadata.isDirectory ->
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "sync-directory",
+                )
+        }
+
         val fd = open(path.toString(), O_RDONLY, 0)
         if (fd < 0) {
             throw errnoException("open-directory", path)
@@ -244,6 +264,28 @@ internal class PosixFilesystemDelegate(
 
     private fun opendirChecked(path: Path): CPointer<platform.posix.DIR> =
         platform.posix.opendir(path.toString()) ?: throw errnoException("opendir", path)
+}
+
+internal fun <T> listDirectoryEntries(
+    path: Path,
+    directory: T,
+    readEntryName: (T) -> String?,
+    errnoProvider: () -> Int,
+): List<Path> {
+    val entries = ArrayList<Path>()
+    while (true) {
+        val name = readEntryName(directory)
+        if (name == null) {
+            val err = errnoProvider()
+            if (err == 0) {
+                return entries.sortedBy { it.toString() }
+            }
+            throw errnoException("list", path, err)
+        }
+        if (name != "." && name != "..") {
+            entries += childOf(path, name)
+        }
+    }
 }
 
 private class PosixFileHandle(

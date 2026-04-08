@@ -1,9 +1,11 @@
 package one.wabbit.filesystem
 
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
@@ -76,6 +78,26 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun windowsDriveRootsKeepAbsoluteParents() {
+        assertEquals("C:\\", parentOf(Path("C:\\foo"))?.toString())
+        assertEquals("C:\\foo", parentOf(Path("C:\\foo\\bar"))?.toString())
+        assertNull(parentOf(Path("C:\\")))
+        assertEquals("", fileNameOf(Path("C:\\")))
+    }
+
+    @Test
+    fun uncShareRootsDoNotCollapsePastShareBoundary() {
+        val shareRoot = Path("\\\\server\\share")
+        val shareRootWithSeparator = Path("\\\\server\\share\\")
+        assertEquals("\\\\server\\share", parentOf(Path("\\\\server\\share\\region"))?.toString())
+        assertEquals("\\\\server\\share\\region", parentOf(Path("\\\\server\\share\\region\\r.0.0.mca"))?.toString())
+        assertNull(parentOf(shareRoot))
+        assertNull(parentOf(shareRootWithSeparator))
+        assertEquals("", fileNameOf(shareRoot))
+        assertEquals("", fileNameOf(shareRootWithSeparator))
+    }
+
+    @Test
     fun directoryOpsListAndWalkRegionTree() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-tree-")
         try {
@@ -102,6 +124,88 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun statAndExistsTreatNotDirectoryPathsAsMissing() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-enotdir-")
+        try {
+            val file = tempDir.resolve("level.dat")
+            Files.writeString(file, "root-file")
+            val child = Path(file.resolve("child").toString())
+
+            val metadata = Filesystem.stat(child)
+
+            assertFalse(metadata.exists)
+            assertEquals(EntryType.MISSING, metadata.type)
+            assertFalse(Filesystem.exists(child))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openOptionsRejectReadOnlyCreateCombinations() {
+        val createError =
+            assertFailsWith<IllegalArgumentException> {
+                OpenOptions(read = true, write = false, create = true)
+            }
+        assertEquals("create and createNew require write access.", createError.message)
+
+        val createNewError =
+            assertFailsWith<IllegalArgumentException> {
+                OpenOptions(read = true, write = false, createNew = true)
+            }
+        assertEquals("create and createNew require write access.", createNewError.message)
+    }
+
+    @Test
+    fun atomicMoveNotSupportedIsUnsupportedUnlessReasonLooksCrossDevice() {
+        val providerUnsupported =
+            AtomicMoveNotSupportedException(
+                "/tmp/source.tmp",
+                "/tmp/target.tmp",
+                "Atomic move between providers is not supported",
+            )
+        val crossDevice =
+            AtomicMoveNotSupportedException(
+                "/tmp/source.tmp",
+                "/mnt/other/target.tmp",
+                "Invalid cross-device link",
+            )
+
+        assertEquals(FilesystemErrorCode.UNSUPPORTED, jvmFilesystemErrorCode(providerUnsupported))
+        assertEquals(FilesystemErrorCode.CROSS_DEVICE, jvmFilesystemErrorCode(crossDevice))
+    }
+
+    @Test
+    fun fullyReadAndWriteLoopAcrossPartialFileOps() {
+        val handle = ChunkedTestFileHandle(chunkSize = 3, initialBytes = "abcdefghi".encodeToByteArray())
+
+        val readBuffer = ByteArray(9)
+        assertEquals(readBuffer.size, handle.readFullyAt(0L, readBuffer))
+        assertEquals("abcdefghi", readBuffer.decodeToString())
+        assertTrue(handle.readCalls > 1)
+
+        val payload = "123456789".encodeToByteArray()
+        assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+        assertEquals("123456789", handle.snapshot().decodeToString())
+        assertTrue(handle.writeCalls > 1)
+    }
+
+    @Test
+    fun fullyReadAndWriteLoopAcrossPartialMappedOps() {
+        val region = ChunkedTestMappedRegion(chunkSize = 4, initialBytes = "abcdefghijkl".encodeToByteArray())
+
+        val readBuffer = ByteArray(12)
+        assertEquals(readBuffer.size, region.readFullyAt(0L, readBuffer))
+        assertEquals("abcdefghijkl", readBuffer.decodeToString())
+        assertTrue(region.readCalls > 1)
+
+        val payload = "mnopqrstuvwx".encodeToByteArray()
+        assertEquals(payload.size, region.writeFullyAt(0L, payload))
+        assertEquals("mnopqrstuvwx", region.snapshot().decodeToString())
+        assertTrue(region.writeCalls > 1)
+    }
+
+    @Test
     fun preallocateExtendsFileWithoutShrinking() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-preallocate-")
         try {
@@ -117,6 +221,304 @@ class FilesystemJvmTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun useHelpersPreservePrimaryFailuresAndSuppressCleanupFailures() {
+        val fileError =
+            assertFailsWith<IllegalStateException> {
+                TestFailureFileHandle(closeFailureMessage = "file-close-failure").use {
+                    throw IllegalStateException("file-body-failure")
+                }
+            }
+        assertEquals("file-body-failure", fileError.message)
+        assertEquals(listOf("file-close-failure"), fileError.suppressedExceptions.map { it.message })
+
+        val lockError =
+            assertFailsWith<IllegalStateException> {
+                TestFailureRangeLock(closeFailureMessage = "lock-close-failure").use {
+                    throw IllegalStateException("lock-body-failure")
+                }
+            }
+        assertEquals("lock-body-failure", lockError.message)
+        assertEquals(listOf("lock-close-failure"), lockError.suppressedExceptions.map { it.message })
+
+        val regionError =
+            assertFailsWith<IllegalStateException> {
+                TestFailureMappedRegion(closeFailureMessage = "region-close-failure").use {
+                    throw IllegalStateException("region-body-failure")
+                }
+            }
+        assertEquals("region-body-failure", regionError.message)
+        assertEquals(listOf("region-close-failure"), regionError.suppressedExceptions.map { it.message })
+    }
+
+    @Test
+    fun atomicReplacePreservesWriterFailureAndSuppressesCleanupFailures() {
+        val writerError =
+            assertFailsWith<IllegalStateException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.0.mca"),
+                    options = ReplaceOptions(),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ -> Path("/tmp/replace.tmp") },
+                    open = { _, _ -> TestFailureFileHandle(closeFailureMessage = "close-failure") },
+                    move = { _, _, _, _ -> error("move should not run after writer failure") },
+                    syncDirectory = { error("syncDirectory should not run after writer failure") },
+                    delete = { _, _, _ -> throw IllegalStateException("delete-failure") },
+                ) { _, _ ->
+                    throw IllegalStateException("writer-failure")
+                }
+            }
+
+        assertEquals("writer-failure", writerError.message)
+        assertEquals(listOf("close-failure", "delete-failure"), writerError.suppressedExceptions.map { it.message })
+    }
+
+    @Test
+    fun atomicReplacePreservesSyncFailureAndSuppressesCleanupFailures() {
+        val syncError =
+            assertFailsWith<IllegalStateException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.1.mca"),
+                    options = ReplaceOptions(syncFile = true, syncDirectory = false),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ -> Path("/tmp/replace-sync.tmp") },
+                    open = { _, _ ->
+                        TestFailureFileHandle(
+                            syncFailureMessage = "sync-failure",
+                            closeFailureMessage = "close-failure",
+                        )
+                    },
+                    move = { _, _, _, _ -> error("move should not run after sync failure") },
+                    syncDirectory = { error("syncDirectory should not run after sync failure") },
+                    delete = { _, _, _ -> throw IllegalStateException("delete-failure") },
+                ) { _, _ -> }
+            }
+
+        assertEquals("sync-failure", syncError.message)
+        assertEquals(listOf("close-failure", "delete-failure"), syncError.suppressedExceptions.map { it.message })
+    }
+
+private class ChunkedTestFileHandle(
+    private val chunkSize: Int,
+    initialBytes: ByteArray,
+) : FileHandle {
+    override val path: Path = Path("/test/chunked-file.bin")
+    private var bytes = initialBytes.copyOf()
+    var readCalls: Int = 0
+        private set
+    var writeCalls: Int = 0
+        private set
+
+    override fun readAt(
+        offset: Long,
+        destination: ByteArray,
+        destinationOffset: Int,
+        byteCount: Int,
+    ): Int {
+        readCalls += 1
+        if (offset >= bytes.size) {
+            return 0
+        }
+        val toRead = minOf(chunkSize, byteCount, bytes.size - offset.toInt())
+        bytes.copyInto(destination, destinationOffset, offset.toInt(), offset.toInt() + toRead)
+        return toRead
+    }
+
+    override fun writeAt(
+        offset: Long,
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        writeCalls += 1
+        val toWrite = minOf(chunkSize, byteCount)
+        val endExclusive = offset.toInt() + toWrite
+        if (endExclusive > bytes.size) {
+            bytes = bytes.copyOf(endExclusive)
+        }
+        source.copyInto(bytes, offset.toInt(), sourceOffset, sourceOffset + toWrite)
+        return toWrite
+    }
+
+    override fun size(): Long = bytes.size.toLong()
+
+    override fun truncate(size: Long) {
+        bytes = bytes.copyOf(size.toInt())
+    }
+
+    override fun sync(mode: SyncMode) = Unit
+
+    override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+    override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+
+    override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+    override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock =
+        error("not needed for test")
+
+    override fun map(offset: Long, length: Long, mode: MemoryMapMode): MemoryMappedRegion =
+        error("not needed for test")
+
+    override fun close() = Unit
+
+    fun snapshot(): ByteArray = bytes.copyOf()
+}
+
+private class ChunkedTestMappedRegion(
+    private val chunkSize: Int,
+    initialBytes: ByteArray,
+) : MemoryMappedRegion {
+    override val path: Path = Path("/test/chunked-region.bin")
+    override val mode: MemoryMapMode = MemoryMapMode.READ_WRITE
+    override val offset: Long = 0L
+    override val length: Long
+        get() = bytes.size.toLong()
+
+    private var bytes = initialBytes.copyOf()
+    var readCalls: Int = 0
+        private set
+    var writeCalls: Int = 0
+        private set
+
+    override fun readAt(
+        offset: Long,
+        destination: ByteArray,
+        destinationOffset: Int,
+        byteCount: Int,
+    ): Int {
+        readCalls += 1
+        if (offset >= bytes.size) {
+            return 0
+        }
+        val toRead = minOf(chunkSize, byteCount, bytes.size - offset.toInt())
+        bytes.copyInto(destination, destinationOffset, offset.toInt(), offset.toInt() + toRead)
+        return toRead
+    }
+
+    override fun writeAt(
+        offset: Long,
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        writeCalls += 1
+        val toWrite = minOf(chunkSize, byteCount)
+        val endExclusive = offset.toInt() + toWrite
+        if (endExclusive > bytes.size) {
+            bytes = bytes.copyOf(endExclusive)
+        }
+        source.copyInto(bytes, offset.toInt(), sourceOffset, sourceOffset + toWrite)
+        return toWrite
+    }
+
+    override fun window(offset: Long, length: Long): MemoryMappedWindow =
+        error("not needed for test")
+
+    override fun sync() = Unit
+
+    override fun close() = Unit
+
+    fun snapshot(): ByteArray = bytes.copyOf()
+}
+
+private class TestFailureFileHandle(
+    private val syncFailureMessage: String? = null,
+    private val closeFailureMessage: String? = null,
+) : FileHandle {
+    override val path: Path = Path("/test/failure-file.bin")
+
+    override fun readAt(offset: Long, destination: ByteArray, destinationOffset: Int, byteCount: Int): Int = 0
+
+    override fun writeAt(offset: Long, source: ByteArray, sourceOffset: Int, byteCount: Int): Int = byteCount
+
+    override fun size(): Long = 0L
+
+    override fun truncate(size: Long) = Unit
+
+    override fun sync(mode: SyncMode) {
+        syncFailureMessage?.let { throw IllegalStateException(it) }
+    }
+
+    override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+    override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+
+    override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+    override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock = error("not needed for test")
+
+    override fun map(offset: Long, length: Long, mode: MemoryMapMode): MemoryMappedRegion = error("not needed for test")
+
+    override fun close() {
+        closeFailureMessage?.let { throw IllegalStateException(it) }
+    }
+}
+
+private class TestFailureRangeLock(
+    private val closeFailureMessage: String,
+) : FileRangeLock {
+    override val path: Path = Path("/test/failure-lock.bin")
+    override val kind: LockKind = LockKind.EXCLUSIVE
+    override val offset: Long = 0L
+    override val length: Long = 0L
+
+    override fun release() {
+        throw IllegalStateException(closeFailureMessage)
+    }
+}
+
+private class TestFailureMappedRegion(
+    private val closeFailureMessage: String,
+) : MemoryMappedRegion {
+    override val path: Path = Path("/test/failure-region.bin")
+    override val mode: MemoryMapMode = MemoryMapMode.READ_WRITE
+    override val offset: Long = 0L
+    override val length: Long = 16L
+
+    override fun readAt(offset: Long, destination: ByteArray, destinationOffset: Int, byteCount: Int): Int = 0
+
+    override fun writeAt(offset: Long, source: ByteArray, sourceOffset: Int, byteCount: Int): Int = byteCount
+
+    override fun window(offset: Long, length: Long): MemoryMappedWindow = error("not needed for test")
+
+    override fun sync() = Unit
+
+    override fun close() {
+        throw IllegalStateException(closeFailureMessage)
+    }
+}
 
     @Test
     fun exclusiveTryLockReturnsNullWhileAnotherHandleOwnsTheRange() {
@@ -306,6 +708,30 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun syncDirectoryRejectsRegularFiles() {
+        if (isWindowsHost()) {
+            return
+        }
+
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-sync-dir-file-")
+        try {
+            val file = Path(tempDir.resolve("region.mca").toString())
+            Files.writeString(tempDir.resolve("region.mca"), "not-a-directory")
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.syncDirectory(file)
+                }
+
+            assertEquals(FilesystemErrorCode.NOT_DIRECTORY, error.code)
+            assertEquals("sync-directory", error.operation)
+            assertEquals(file, error.path)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun sparseHolePunchCapabilityIsExplicitOnJvm() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-sparse-jvm-")
         try {
@@ -340,9 +766,9 @@ class FilesystemJvmTest {
             assertEquals(CapabilitySupport.SUPPORTED, capabilities.memoryMap)
             assertEquals(CapabilitySupport.SUPPORTED, capabilities.directMappedViews)
             assertEquals(CapabilitySupport.SUPPORTED, capabilities.rangeLocks)
-            assertEquals(CapabilitySupport.SUPPORTED, capabilities.atomicReplace)
+            assertEquals(CapabilitySupport.EMULATED, capabilities.atomicReplace)
             assertEquals(
-                if (isWindowsHost()) CapabilitySupport.UNSUPPORTED else CapabilitySupport.SUPPORTED,
+                if (isWindowsHost()) CapabilitySupport.UNSUPPORTED else CapabilitySupport.EMULATED,
                 capabilities.directorySync,
             )
             assertEquals(
@@ -352,6 +778,23 @@ class FilesystemJvmTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun jvmCapabilitiesDoNotOverpromiseProviderDependentDurability() {
+        val linuxDesktop = desktopJvmFilesystemCapabilities(osName = "Linux")
+        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.atomicReplace)
+        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.directorySync)
+        assertEquals(ReplaceDurability.FULLY_DURABLE, linuxDesktop.replaceDurability)
+
+        val windowsDesktop = desktopJvmFilesystemCapabilities(osName = "Windows 11")
+        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.atomicReplace)
+        assertEquals(CapabilitySupport.UNSUPPORTED, windowsDesktop.directorySync)
+        assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, windowsDesktop.replaceDurability)
+
+        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.atomicReplace)
+        assertEquals(CapabilitySupport.UNSUPPORTED, ANDROID_FILESYSTEM_CAPABILITIES.directorySync)
+        assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, ANDROID_FILESYSTEM_CAPABILITIES.replaceDurability)
     }
 
     private fun isWindowsHost(): Boolean = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)

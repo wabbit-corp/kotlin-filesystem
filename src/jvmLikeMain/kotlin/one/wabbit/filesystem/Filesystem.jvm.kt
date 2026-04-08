@@ -16,6 +16,7 @@ import java.nio.file.FileSystemException as JvmPathException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -51,8 +52,8 @@ internal class JvmFilesystemDelegate(
     fun stat(
         path: Path,
         followSymlinks: Boolean,
-    ): FileMetadata =
-        try {
+    ): FileMetadata {
+        return try {
             val attributes =
                 Files.readAttributes(
                     nioPathOf(path),
@@ -60,11 +61,13 @@ internal class JvmFilesystemDelegate(
                     *linkOptions(followSymlinks),
                 )
             attributes.toFileMetadata(path)
-        } catch (_: NoSuchFileException) {
-            FileMetadata.missing(path)
         } catch (e: Exception) {
+            if (isMissingStatException(e)) {
+                return FileMetadata.missing(path)
+            }
             throw jvmFilesystemException("stat", path, e)
         }
+    }
 
     fun createDirectory(path: Path) {
         jvmFilesystem(path, "mkdir") {
@@ -133,6 +136,24 @@ internal class JvmFilesystemDelegate(
                 code = FilesystemErrorCode.UNSUPPORTED,
                 operation = "sync-directory",
             )
+        }
+
+        val metadata = stat(path, followSymlinks = true)
+        when {
+            !metadata.exists ->
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = "sync-directory",
+                )
+            !metadata.isDirectory ->
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "sync-directory",
+                )
         }
 
         jvmFilesystem(path, "sync-directory") {
@@ -832,9 +853,9 @@ internal fun desktopJvmFilesystemCapabilities(
             if (osName.startsWith("Windows", ignoreCase = true)) {
                 CapabilitySupport.UNSUPPORTED
             } else {
-                CapabilitySupport.SUPPORTED
+                CapabilitySupport.EMULATED
             },
-        atomicReplace = CapabilitySupport.SUPPORTED,
+        atomicReplace = CapabilitySupport.EMULATED,
         replaceDurability =
             if (osName.startsWith("Windows", ignoreCase = true)) {
                 ReplaceDurability.NO_DIRECTORY_DURABILITY
@@ -854,7 +875,7 @@ internal val ANDROID_FILESYSTEM_CAPABILITIES =
         dataOnlySync = CapabilitySupport.EMULATED,
         fullSync = CapabilitySupport.SUPPORTED,
         directorySync = CapabilitySupport.UNSUPPORTED,
-        atomicReplace = CapabilitySupport.SUPPORTED,
+        atomicReplace = CapabilitySupport.EMULATED,
         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
         preallocation = CapabilitySupport.EMULATED,
         holePunching = CapabilitySupport.UNSUPPORTED,
@@ -882,25 +903,7 @@ private fun jvmFilesystemException(
     path: Path,
     cause: Exception,
 ): FilesystemException {
-    val code =
-        when (cause) {
-            is NoSuchFileException -> FilesystemErrorCode.NOT_FOUND
-            is FileAlreadyExistsException -> FilesystemErrorCode.ALREADY_EXISTS
-            is DirectoryNotEmptyException -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
-            is AccessDeniedException -> FilesystemErrorCode.ACCESS_DENIED
-            is AtomicMoveNotSupportedException -> FilesystemErrorCode.CROSS_DEVICE
-            is OverlappingFileLockException -> FilesystemErrorCode.WOULD_BLOCK
-            is NonReadableChannelException,
-            is NonWritableChannelException,
-                -> FilesystemErrorCode.ACCESS_DENIED
-            is IllegalArgumentException -> FilesystemErrorCode.INVALID_ARGUMENT
-            is UnsupportedOperationException -> FilesystemErrorCode.UNSUPPORTED
-            is ClosedChannelException -> FilesystemErrorCode.IO
-            is IOException,
-            is JvmPathException,
-                -> filesystemCodeFromPathException(cause)
-            else -> FilesystemErrorCode.UNKNOWN
-        }
+    val code = jvmFilesystemErrorCode(cause)
 
     val detail = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.simpleName ?: "unknown error"
     return FilesystemException(
@@ -912,13 +915,33 @@ private fun jvmFilesystemException(
     )
 }
 
+internal fun jvmFilesystemErrorCode(cause: Exception): FilesystemErrorCode =
+    when (cause) {
+        is NoSuchFileException -> FilesystemErrorCode.NOT_FOUND
+        is FileAlreadyExistsException -> FilesystemErrorCode.ALREADY_EXISTS
+        is DirectoryNotEmptyException -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
+        is AccessDeniedException -> FilesystemErrorCode.ACCESS_DENIED
+        is AtomicMoveNotSupportedException -> atomicMoveErrorCode(cause)
+        is OverlappingFileLockException -> FilesystemErrorCode.WOULD_BLOCK
+        is NonReadableChannelException,
+        is NonWritableChannelException,
+            -> FilesystemErrorCode.ACCESS_DENIED
+        is IllegalArgumentException -> FilesystemErrorCode.INVALID_ARGUMENT
+        is UnsupportedOperationException -> FilesystemErrorCode.UNSUPPORTED
+        is ClosedChannelException -> FilesystemErrorCode.IO
+        is IOException,
+        is JvmPathException,
+            -> filesystemCodeFromPathException(cause)
+        else -> FilesystemErrorCode.UNKNOWN
+    }
+
 private fun filesystemCodeFromPathException(cause: Exception): FilesystemErrorCode =
     when (cause) {
         is NoSuchFileException -> FilesystemErrorCode.NOT_FOUND
         is FileAlreadyExistsException -> FilesystemErrorCode.ALREADY_EXISTS
         is DirectoryNotEmptyException -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
         is AccessDeniedException -> FilesystemErrorCode.ACCESS_DENIED
-        is AtomicMoveNotSupportedException -> FilesystemErrorCode.CROSS_DEVICE
+        is AtomicMoveNotSupportedException -> atomicMoveErrorCode(cause)
         is JvmPathException ->
             when {
                 cause.reason?.contains("not a directory", ignoreCase = true) == true ->
@@ -929,3 +952,29 @@ private fun filesystemCodeFromPathException(cause: Exception): FilesystemErrorCo
             }
         else -> FilesystemErrorCode.IO
     }
+
+private fun isMissingStatException(cause: Exception): Boolean =
+    when (cause) {
+        is NoSuchFileException,
+        is NotDirectoryException,
+            -> true
+        is JvmPathException ->
+            cause.reason?.contains("not a directory", ignoreCase = true) == true
+        else -> false
+    }
+
+private fun atomicMoveErrorCode(cause: AtomicMoveNotSupportedException): FilesystemErrorCode =
+    if (isCrossDeviceAtomicMoveReason(cause.reason)) {
+        FilesystemErrorCode.CROSS_DEVICE
+    } else {
+        FilesystemErrorCode.UNSUPPORTED
+    }
+
+private fun isCrossDeviceAtomicMoveReason(reason: String?): Boolean {
+    val normalized = reason?.trim()?.lowercase() ?: return false
+    return "cross-device" in normalized ||
+        "cross device" in normalized ||
+        "different file system" in normalized ||
+        "different filesystem" in normalized ||
+        "exdev" in normalized
+}

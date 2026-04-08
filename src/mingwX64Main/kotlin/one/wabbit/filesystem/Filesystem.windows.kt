@@ -155,67 +155,7 @@ internal actual object PlatformFilesystem {
     actual fun stat(
         path: Path,
         followSymlinks: Boolean,
-    ): FileMetadata {
-        val pathString = windowsPath(path)
-        val attributes = GetFileAttributesW(pathString)
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
-            val error = GetLastError()
-            if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
-                return FileMetadata.missing(path)
-            }
-            throw windowsException("stat", path, error)
-        }
-
-        val isDirectory = hasAttribute(attributes, FILE_ATTRIBUTE_DIRECTORY)
-        val isReparsePoint = hasAttribute(attributes, FILE_ATTRIBUTE_REPARSE_POINT)
-        val type =
-            when {
-                !followSymlinks && isReparsePoint -> EntryType.SYMLINK
-                isDirectory -> EntryType.DIRECTORY
-                isReparsePoint -> EntryType.SYMLINK
-                else -> EntryType.FILE
-            }
-
-        val openFlags =
-            (if (isDirectory) FILE_FLAG_BACKUP_SEMANTICS.toLong() else 0L) or
-                (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
-        val handle =
-            CreateFileW(
-                pathString,
-                FILE_READ_ATTRIBUTES.toUInt(),
-                WINDOWS_FILE_SHARE_MODE,
-                null,
-                OPEN_EXISTING.toUInt(),
-                openFlags.toUInt(),
-                null,
-            )
-        if (isInvalidHandle(handle)) {
-            return FileMetadata(
-                path = path,
-                type = type,
-            )
-        }
-
-        try {
-            return memScoped {
-                val info = alloc<BY_HANDLE_FILE_INFORMATION>()
-                if (GetFileInformationByHandle(handle, info.ptr) == 0) {
-                    throw windowsException("GetFileInformationByHandle", path)
-                }
-
-                FileMetadata(
-                    path = path,
-                    type = type,
-                    size = if (type == EntryType.DIRECTORY) null else combineDwords(info.nFileSizeHigh, info.nFileSizeLow),
-                    createdAt = fileTimeToInstant(info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime),
-                    modifiedAt = fileTimeToInstant(info.ftLastWriteTime.dwLowDateTime, info.ftLastWriteTime.dwHighDateTime),
-                    accessedAt = fileTimeToInstant(info.ftLastAccessTime.dwLowDateTime, info.ftLastAccessTime.dwHighDateTime),
-                )
-            }
-        } finally {
-            CloseHandle(handle)
-        }
-    }
+    ): FileMetadata = windowsStat(path, followSymlinks)
 
     actual fun createDirectory(path: Path) {
         if (CreateDirectoryW(windowsPath(path), null) != 0) {
@@ -230,7 +170,7 @@ internal actual object PlatformFilesystem {
     }
 
     actual fun list(path: Path): List<Path> {
-        if (!stat(path, followSymlinks = false).isDirectory) {
+        if (!stat(path, followSymlinks = true).isDirectory) {
             throw FilesystemException(
                 "Path is not a directory: $path",
                 path = path,
@@ -359,6 +299,91 @@ internal actual object PlatformFilesystem {
     }
 }
 
+internal data class WindowsHandleInfo(
+    val attributes: UInt,
+    val size: Long?,
+    val createdAt: Instant?,
+    val modifiedAt: Instant?,
+    val accessedAt: Instant?,
+)
+
+internal fun windowsStat(
+    path: Path,
+    followSymlinks: Boolean,
+    entryAttributesProvider: (String) -> UInt = ::findPathAttributes,
+    followedAttributesProvider: (String) -> UInt = { GetFileAttributesW(it) },
+    openHandleProvider: (String, UInt) -> platform.windows.HANDLE? = ::openWindowsStatHandle,
+    handleInfoProvider: (platform.windows.HANDLE, Path) -> WindowsHandleInfo = ::readWindowsHandleInfo,
+    lastErrorProvider: () -> UInt = { GetLastError() },
+): FileMetadata {
+    val pathString = windowsPath(path)
+    val entryAttributes = entryAttributesProvider(pathString)
+    if (entryAttributes == INVALID_FILE_ATTRIBUTES) {
+        val error = lastErrorProvider()
+        if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
+            return FileMetadata.missing(path)
+        }
+        throw windowsException("stat", path, error)
+    }
+
+    val followedAttributes =
+        if (followSymlinks) {
+            val followed = followedAttributesProvider(pathString)
+            if (followed == INVALID_FILE_ATTRIBUTES) {
+                val error = lastErrorProvider()
+                if (hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt())
+                ) {
+                    return FileMetadata.missing(path)
+                }
+                throw windowsException("stat", path, error)
+            }
+            followed
+        } else {
+            entryAttributes
+        }
+
+    val openFlags =
+        (if (hasAttribute(entryAttributes, FILE_ATTRIBUTE_DIRECTORY) || hasAttribute(followedAttributes, FILE_ATTRIBUTE_DIRECTORY)) {
+            FILE_FLAG_BACKUP_SEMANTICS.toLong()
+        } else {
+            0L
+        }) or
+            (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+    val handle = openHandleProvider(pathString, openFlags.toUInt())
+    if (isInvalidHandle(handle)) {
+        val error = lastErrorProvider()
+        if (followSymlinks &&
+            hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) &&
+            (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt())
+        ) {
+            return FileMetadata.missing(path)
+        }
+        throw windowsException("stat", path, error)
+    }
+
+    try {
+        val info = handleInfoProvider(handle!!, path)
+        val type =
+            when {
+                !followSymlinks && hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) -> EntryType.SYMLINK
+                hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY) -> EntryType.DIRECTORY
+                else -> EntryType.FILE
+            }
+
+        return FileMetadata(
+            path = path,
+            type = type,
+            size = if (type == EntryType.DIRECTORY) null else info.size,
+            createdAt = info.createdAt,
+            modifiedAt = info.modifiedAt,
+            accessedAt = info.accessedAt,
+        )
+    } finally {
+        CloseHandle(handle)
+    }
+}
+
 private class WindowsFileHandle(
     override val path: Path,
     internal val handle: platform.windows.HANDLE,
@@ -463,7 +488,7 @@ private class WindowsFileHandle(
 
     override fun sync(mode: SyncMode) {
         checkOpen()
-        if (mode == SyncMode.DATA && WINDOWS_DATA_ONLY_SYNC_SUPPORT == CapabilitySupport.SUPPORTED) {
+        if (mode == SyncMode.DATA && WINDOWS_NT_DATA_SYNC_ENABLED && WINDOWS_NT_DATA_SYNC_AVAILABLE) {
             val error = kotlin_filesystem_windows_nt_flush_data(handle)
             if (error == 0u) {
                 return
@@ -1283,13 +1308,7 @@ private val WINDOWS_NT_DATA_SYNC_AVAILABLE: Boolean by lazy {
     kotlin_filesystem_windows_nt_flush_data_available() != 0
 }
 
-private val WINDOWS_DATA_ONLY_SYNC_SUPPORT: CapabilitySupport by lazy {
-    if (WINDOWS_NT_DATA_SYNC_ENABLED && WINDOWS_NT_DATA_SYNC_AVAILABLE) {
-        CapabilitySupport.SUPPORTED
-    } else {
-        CapabilitySupport.EMULATED
-    }
-}
+private val WINDOWS_DATA_ONLY_SYNC_SUPPORT: CapabilitySupport = CapabilitySupport.EMULATED
 
 private val WINDOWS_FILESYSTEM_CAPABILITIES =
     FilesystemCapabilities(
@@ -1309,33 +1328,93 @@ private val WINDOWS_FILESYSTEM_CAPABILITIES =
 private val WINDOWS_FILE_SHARE_MODE: UInt =
     (FILE_SHARE_READ.toLong() or FILE_SHARE_WRITE.toLong() or FILE_SHARE_DELETE.toLong()).toUInt()
 
-internal fun windowsDataOnlySyncCapabilityForTesting(): CapabilitySupport = WINDOWS_DATA_ONLY_SYNC_SUPPORT
-
 internal fun windowsNtDataSyncAvailableForTesting(): Boolean = WINDOWS_NT_DATA_SYNC_AVAILABLE
+
+internal fun windowsEnvDisabledValueForTesting(raw: String?): Boolean = windowsEnvDisabledValue(raw)
 
 private fun randomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
 
 private fun windowsEnvDisabled(name: String): Boolean {
-    val raw = getenv(name)?.toKString()?.trim()?.lowercase() ?: return true
-    return when (raw) {
-        "",
+    return windowsEnvDisabledValue(getenv(name)?.toKString())
+}
+
+private fun windowsEnvDisabledValue(raw: String?): Boolean {
+    val normalized = raw?.trim()?.lowercase() ?: return false
+    return when (normalized) {
+        "" -> false
         "1",
         "true",
         "yes",
         "on",
         "enabled",
-        -> true
+            -> true
         "0",
         "false",
         "no",
         "off",
         "disabled",
-        -> false
-        else -> true
+            -> false
+        else -> false
     }
 }
 
 private fun isInvalidHandle(handle: platform.windows.HANDLE?): Boolean = handle == null || handle == INVALID_HANDLE_VALUE
+
+private fun openWindowsStatHandle(
+    path: String,
+    openFlags: UInt,
+): platform.windows.HANDLE? =
+    CreateFileW(
+        path,
+        FILE_READ_ATTRIBUTES.toUInt(),
+        WINDOWS_FILE_SHARE_MODE,
+        null,
+        OPEN_EXISTING.toUInt(),
+        openFlags,
+        null,
+    )
+
+private fun readWindowsHandleInfo(
+    handle: platform.windows.HANDLE,
+    path: Path,
+): WindowsHandleInfo =
+    memScoped {
+        val info = alloc<BY_HANDLE_FILE_INFORMATION>()
+        if (GetFileInformationByHandle(handle, info.ptr) == 0) {
+            throw windowsException("stat", path)
+        }
+
+        val size = alloc<LARGE_INTEGER>()
+        if (GetFileSizeEx(handle, size.ptr) == 0) {
+            throw windowsException("stat", path)
+        }
+
+        WindowsHandleInfo(
+            attributes = info.dwFileAttributes,
+            size = size.QuadPart,
+            createdAt = fileTimeToInstant(info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime),
+            modifiedAt = fileTimeToInstant(info.ftLastWriteTime.dwLowDateTime, info.ftLastWriteTime.dwHighDateTime),
+            accessedAt = fileTimeToInstant(info.ftLastAccessTime.dwLowDateTime, info.ftLastAccessTime.dwHighDateTime),
+        )
+    }
+
+private fun findPathAttributes(path: String): UInt =
+    memScoped {
+        val data = alloc<WIN32_FIND_DATAW>()
+        val handle = FindFirstFileW(path, data.ptr)
+        if (isInvalidHandle(handle)) {
+            return@memScoped if (isWindowsRootPath(path)) {
+                GetFileAttributesW(path)
+            } else {
+                INVALID_FILE_ATTRIBUTES
+            }
+        }
+        try {
+            data.dwFileAttributes
+        } finally {
+            FindClose(handle)
+        }
+    }
 
 private fun hasAttribute(
     attributes: UInt,
@@ -1367,6 +1446,79 @@ private fun directoryPattern(path: Path): String {
 
 private fun isAbsoluteWindowsPath(path: String): Boolean =
     path.startsWith("\\\\") || (path.length >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+
+private fun isWindowsRootPath(path: String): Boolean {
+    val normalized = trimTrailingWindowsSeparators(path)
+    if (normalized.isEmpty()) {
+        return false
+    }
+    val rootLength = windowsPathRootLength(normalized)
+    return rootLength != 0 && rootLength == normalized.length
+}
+
+private fun trimTrailingWindowsSeparators(path: String): String {
+    if (path.isEmpty()) {
+        return path
+    }
+    val rootLength = windowsPathRootLength(path)
+    var end = path.length
+    while (end > rootLength && isWindowsPathSeparator(path[end - 1])) {
+        end--
+    }
+    return path.substring(0, end)
+}
+
+private fun windowsPathRootLength(path: String): Int {
+    if (path.isEmpty()) return 0
+
+    if (path.length >= 4 &&
+        (path.startsWith("\\\\?\\") || path.startsWith("//?/") || path.startsWith("\\\\.\\") || path.startsWith("//./"))
+    ) {
+        val prefixLength = 4
+        if (path.length >= prefixLength + 4 &&
+            path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
+            isWindowsPathSeparator(path[prefixLength + 3])
+        ) {
+            return windowsUncRootLength(path, prefixLength + 4)
+        }
+        if (path.length >= prefixLength + 3 && path[prefixLength + 1] == ':' && isWindowsPathSeparator(path[prefixLength + 2])) {
+            return prefixLength + 3
+        }
+    }
+
+    if (path.length >= 3 && path[1] == ':' && isWindowsPathSeparator(path[2])) {
+        return 3
+    }
+    if (path.length >= 2 && isWindowsPathSeparator(path[0]) && isWindowsPathSeparator(path[1])) {
+        return windowsUncRootLength(path, 2)
+    }
+    return if (isWindowsPathSeparator(path[0])) 1 else 0
+}
+
+private fun windowsUncRootLength(
+    path: String,
+    start: Int,
+): Int {
+    var index = start
+    while (index < path.length && isWindowsPathSeparator(path[index])) {
+        index++
+    }
+    while (index < path.length && !isWindowsPathSeparator(path[index])) {
+        index++
+    }
+    if (index >= path.length) {
+        return path.length
+    }
+    while (index < path.length && isWindowsPathSeparator(path[index])) {
+        index++
+    }
+    while (index < path.length && !isWindowsPathSeparator(path[index])) {
+        index++
+    }
+    return index
+}
+
+private fun isWindowsPathSeparator(value: Char): Boolean = value == '\\' || value == '/'
 
 private fun tryReplaceFile(
     source: Path,

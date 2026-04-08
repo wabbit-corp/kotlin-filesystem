@@ -6,6 +6,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.IntVar
@@ -20,6 +21,7 @@ import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import platform.posix.EACCES
 import platform.posix.EAGAIN
+import platform.posix.EIO
 import platform.posix.F_SETLK
 import platform.posix.F_UNLCK
 import platform.posix.F_WRLCK
@@ -39,6 +41,64 @@ import platform.posix.waitpid
 import platform.posix.write
 
 class FilesystemPosixTest {
+    @Test
+    fun listDoesNotTreatReaddirErrorsAsEof() {
+        val path = Path("/tmp/list-error")
+        val scriptedNames = ArrayDeque(listOf(".", "..", "r.0.0.mca", null))
+        var scriptedErrno = 0
+
+        val error =
+            assertFailsWith<FilesystemException> {
+                listDirectoryEntries(
+                    path = path,
+                    directory = Unit,
+                    readEntryName = {
+                        val next = scriptedNames.removeFirst()
+                        if (next == null) {
+                            scriptedErrno = EIO
+                        }
+                        next
+                    },
+                    errnoProvider = { scriptedErrno },
+                )
+            }
+
+        assertEquals(FilesystemErrorCode.IO, error.code)
+        assertEquals("list", error.operation)
+        assertEquals(path, error.path)
+    }
+
+    @Test
+    fun moveWithoutReplaceLeavesTargetAndSourceWhenTargetExists() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-move-")
+        try {
+            val source = childOf(tempDir, "source.tmp")
+            val target = childOf(tempDir, "target.tmp")
+            Filesystem.atomicReplaceBytes(source, "source-data".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(target, "target-data".encodeToByteArray())
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.move(source, target, replaceExisting = false, atomic = true)
+                }
+            assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
+
+            Filesystem.open(source, OpenOptions.readOnly()).use { handle ->
+                val bytes = ByteArray("source-data".length)
+                assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
+                assertEquals("source-data", bytes.decodeToString())
+            }
+
+            Filesystem.open(target, OpenOptions.readOnly()).use { handle ->
+                val bytes = ByteArray("target-data".length)
+                assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
+                assertEquals("target-data", bytes.decodeToString())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
     @Test
     fun preallocateSyncAndCapabilitiesWork() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-")
@@ -61,6 +121,26 @@ class FilesystemPosixTest {
             }
 
             Filesystem.syncDirectory(tempDir)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun syncDirectoryRejectsRegularFiles() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-sync-file-")
+        try {
+            val file = childOf(tempDir, "r.0.0.mca")
+            Filesystem.atomicReplaceBytes(file, "not-a-directory".encodeToByteArray())
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.syncDirectory(file)
+                }
+
+            assertEquals(FilesystemErrorCode.NOT_DIRECTORY, error.code)
+            assertEquals("sync-directory", error.operation)
+            assertEquals(file, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

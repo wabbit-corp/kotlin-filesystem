@@ -121,6 +121,9 @@ data class OpenOptions(
         require(!(create && createNew)) {
             "create and createNew are mutually exclusive."
         }
+        require(!(create || createNew) || write) {
+            "create and createNew require write access."
+        }
         require(!truncateExisting || write) {
             "truncateExisting requires write access."
         }
@@ -560,36 +563,18 @@ object Filesystem {
         options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle, Path) -> Unit,
     ) {
-        val parent = parentOf(target) ?: Path(".")
-        if (options.createParentDirectories) {
-            createDirectories(parent)
-        }
-
-        val tempPrefix = options.tempPrefix ?: ".${fileNameOf(target).ifEmpty { "replace" }}."
-        val tempPath = createTempFile(parent, tempPrefix, options.tempSuffix)
-        try {
-            val handle = open(tempPath, OpenOptions.readWrite())
-            try {
-                writer(handle, tempPath)
-                if (options.syncFile) {
-                    handle.sync(options.fileSyncMode)
-                }
-            } finally {
-                handle.close()
-            }
-
-            move(
-                source = tempPath,
-                target = target,
-                replaceExisting = true,
-                atomic = true,
-            )
-            if (options.syncDirectory && capabilities().directorySync != CapabilitySupport.UNSUPPORTED) {
-                syncDirectory(parent)
-            }
-        } finally {
-            delete(tempPath, recursive = false, ignoreMissing = true)
-        }
+        atomicReplaceImpl(
+            target = target,
+            options = options,
+            capabilities = ::capabilities,
+            createDirectories = ::createDirectories,
+            createTempFile = ::createTempFile,
+            open = ::open,
+            move = ::move,
+            syncDirectory = ::syncDirectory,
+            delete = ::delete,
+            writer = writer,
+        )
     }
 
     fun atomicReplaceBytes(
@@ -605,26 +590,123 @@ object Filesystem {
 }
 
 inline fun <T : FileHandle, R> T.use(block: (T) -> R): R {
-    try {
-        return block(this)
-    } finally {
-        close()
+    return useAndClose(close = ::close) {
+        block(this)
     }
 }
 
 inline fun <T : FileRangeLock, R> T.use(block: (T) -> R): R {
-    try {
-        return block(this)
-    } finally {
-        close()
+    return useAndClose(close = ::close) {
+        block(this)
     }
 }
 
 inline fun <T : MemoryMappedRegion, R> T.use(block: (T) -> R): R {
+    return useAndClose(close = ::close) {
+        block(this)
+    }
+}
+
+internal fun atomicReplaceImpl(
+    target: Path,
+    options: ReplaceOptions,
+    capabilities: () -> FilesystemCapabilities,
+    createDirectories: (Path) -> Unit,
+    createTempFile: (Path, String, String) -> Path,
+    open: (Path, OpenOptions) -> FileHandle,
+    move: (Path, Path, Boolean, Boolean) -> Unit,
+    syncDirectory: (Path) -> Unit,
+    delete: (Path, Boolean, Boolean) -> Unit,
+    writer: (FileHandle, Path) -> Unit,
+) {
+    val parent = parentOf(target) ?: Path(".")
+    if (options.createParentDirectories) {
+        createDirectories(parent)
+    }
+
+    val tempPrefix = options.tempPrefix ?: ".${fileNameOf(target).ifEmpty { "replace" }}."
+    val tempPath = createTempFile(parent, tempPrefix, options.tempSuffix)
+    var failure: Throwable? = null
     try {
-        return block(this)
+        val handle = open(tempPath, OpenOptions.readWrite())
+        try {
+            try {
+                writer(handle, tempPath)
+                if (options.syncFile) {
+                    handle.sync(options.fileSyncMode)
+                }
+            } catch (t: Throwable) {
+                failure = t
+                throw t
+            } finally {
+                try {
+                    handle.close()
+                } catch (closeFailure: Throwable) {
+                    val primary = failure
+                    if (primary == null) {
+                        failure = closeFailure
+                        throw closeFailure
+                    }
+                    primary.addSuppressed(closeFailure)
+                }
+            }
+        } catch (t: Throwable) {
+            if (failure == null) {
+                failure = t
+            }
+            throw t
+        }
+
+        move(
+            tempPath,
+            target,
+            true,
+            true,
+        )
+        if (options.syncDirectory && capabilities().directorySync != CapabilitySupport.UNSUPPORTED) {
+            syncDirectory(parent)
+        }
+    } catch (t: Throwable) {
+        if (failure == null) {
+            failure = t
+        }
+        throw t
     } finally {
-        close()
+        try {
+            delete(tempPath, false, true)
+        } catch (deleteFailure: Throwable) {
+            val primary = failure
+            if (primary == null) {
+                throw deleteFailure
+            }
+            primary.addSuppressed(deleteFailure)
+        }
+    }
+}
+
+@PublishedApi
+internal inline fun <R> useAndClose(
+    close: () -> Unit,
+    noinline onCloseFailure: ((Throwable) -> Unit)? = null,
+    block: () -> R,
+): R {
+    var failure: Throwable? = null
+    try {
+        return block()
+    } catch (t: Throwable) {
+        failure = t
+        throw t
+    } finally {
+        try {
+            close()
+        } catch (closeFailure: Throwable) {
+            onCloseFailure?.invoke(closeFailure)
+            val primary = failure
+            if (primary == null) {
+                throw closeFailure
+            }
+            primary.addSuppressed(closeFailure)
+        }
     }
 }
 
@@ -913,21 +995,21 @@ private fun unsignedByteULong(value: Byte): ULong = (value.toLong() and 0xffL).t
 internal fun fileNameOf(path: Path): String {
     val normalized = trimTrailingSeparators(path.toString())
     if (normalized.isEmpty()) return ""
+    val rootLength = pathRootLength(normalized)
+    if (normalized.length == rootLength) return ""
     val separatorIndex = maxOf(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
-    return normalized.substring(separatorIndex + 1)
+    return if (separatorIndex < rootLength) normalized.substring(rootLength) else normalized.substring(separatorIndex + 1)
 }
 
 internal fun parentOf(path: Path): Path? {
     val normalized = trimTrailingSeparators(path.toString())
     if (normalized.isEmpty()) return null
+    val rootLength = pathRootLength(normalized)
+    if (normalized.length == rootLength) return null
 
     val separatorIndex = maxOf(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
-    if (separatorIndex < 0) return null
-    if (separatorIndex == 0) {
-        if (normalized.length == 1) {
-            return null
-        }
-        return Path(normalized.substring(0, 1))
+    if (separatorIndex < rootLength) {
+        return if (rootLength == 0) null else Path(normalized.substring(0, rootLength))
     }
     return Path(normalized.substring(0, separatorIndex))
 }
@@ -944,11 +1026,67 @@ internal fun childOf(
 }
 
 private fun trimTrailingSeparators(path: String): String {
-    if (path == "/" || path == "\\") {
+    if (path.isEmpty()) {
         return path
     }
-    return path.trimEnd('/', '\\')
+    val rootLength = pathRootLength(path)
+    var end = path.length
+    while (end > rootLength && isPathSeparator(path[end - 1])) {
+        end--
+    }
+    return path.substring(0, end)
 }
+
+private fun pathRootLength(path: String): Int {
+    if (path.isEmpty()) return 0
+    if (path.length >= 4 && isWindowsDevicePrefix(path)) {
+        val prefixLength = 4
+        if (path.length >= prefixLength + 4 &&
+            path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
+            isPathSeparator(path[prefixLength + 3])
+        ) {
+            return uncRootLength(path, prefixLength + 4)
+        }
+        if (path.length >= prefixLength + 3 && path[prefixLength + 1] == ':' && isPathSeparator(path[prefixLength + 2])) {
+            return prefixLength + 3
+        }
+    }
+    if (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2])) {
+        return 3
+    }
+    if (path.length >= 2 && isPathSeparator(path[0]) && isPathSeparator(path[1])) {
+        return uncRootLength(path, 2)
+    }
+    return if (isPathSeparator(path[0])) 1 else 0
+}
+
+private fun uncRootLength(
+    path: String,
+    start: Int,
+): Int {
+    var index = start
+    while (index < path.length && isPathSeparator(path[index])) {
+        index++
+    }
+    while (index < path.length && !isPathSeparator(path[index])) {
+        index++
+    }
+    if (index >= path.length) {
+        return path.length
+    }
+    while (index < path.length && isPathSeparator(path[index])) {
+        index++
+    }
+    while (index < path.length && !isPathSeparator(path[index])) {
+        index++
+    }
+    return index
+}
+
+private fun isWindowsDevicePrefix(path: String): Boolean =
+    (path.startsWith("\\\\?\\") || path.startsWith("//?/") || path.startsWith("\\\\.\\") || path.startsWith("//./"))
+
+private fun isPathSeparator(value: Char): Boolean = value == '/' || value == '\\'
 
 private fun createDirectoriesImpl(path: Path) {
     pathWithParents(path)
@@ -1004,29 +1142,25 @@ private fun readFullyAtImpl(
     destinationOffset: Int,
     remaining: Int,
     total: Int,
-): Int =
-    generateSequence(ReadProgress(total = total, remaining = remaining, eof = false)) { state ->
-        if (state.remaining == 0 || state.eof) {
-            null
-        } else {
-            val read =
-                handle.readAt(
-                    offset = offset + state.total,
-                    destination = destination,
-                    destinationOffset = destinationOffset + state.total,
-                    byteCount = state.remaining,
-                )
-            if (read == 0) {
-                state.copy(eof = true)
-            } else {
-                ReadProgress(
-                    total = state.total + read,
-                    remaining = state.remaining - read,
-                    eof = false,
-                )
-            }
+): Int {
+    var currentTotal = total
+    var currentRemaining = remaining
+    while (currentRemaining > 0) {
+        val read =
+            handle.readAt(
+                offset = offset + currentTotal,
+                destination = destination,
+                destinationOffset = destinationOffset + currentTotal,
+                byteCount = currentRemaining,
+            )
+        if (read == 0) {
+            break
         }
-    }.last().total
+        currentTotal += read
+        currentRemaining -= read
+    }
+    return currentTotal
+}
 
 private fun writeFullyAtImpl(
     handle: FileHandle,
@@ -1035,27 +1169,25 @@ private fun writeFullyAtImpl(
     sourceOffset: Int,
     remaining: Int,
     total: Int,
-): Int =
-    generateSequence(WriteProgress(total = total, remaining = remaining)) { state ->
-        if (state.remaining == 0) {
-            null
-        } else {
-            val written =
-                handle.writeAt(
-                    offset = offset + state.total,
-                    source = source,
-                    sourceOffset = sourceOffset + state.total,
-                    byteCount = state.remaining,
-                )
-            check(written > 0) {
-                "writeAt returned $written while writing to ${handle.path}"
-            }
-            WriteProgress(
-                total = state.total + written,
-                remaining = state.remaining - written,
+): Int {
+    var currentTotal = total
+    var currentRemaining = remaining
+    while (currentRemaining > 0) {
+        val written =
+            handle.writeAt(
+                offset = offset + currentTotal,
+                source = source,
+                sourceOffset = sourceOffset + currentTotal,
+                byteCount = currentRemaining,
             )
+        check(written > 0) {
+            "writeAt returned $written while writing to ${handle.path}"
         }
-    }.last().total
+        currentTotal += written
+        currentRemaining -= written
+    }
+    return currentTotal
+}
 
 private fun readMappedFullyAtImpl(
     region: MemoryMappedRegion,
@@ -1064,29 +1196,25 @@ private fun readMappedFullyAtImpl(
     destinationOffset: Int,
     remaining: Int,
     total: Int,
-): Int =
-    generateSequence(ReadProgress(total = total, remaining = remaining, eof = false)) { state ->
-        if (state.remaining == 0 || state.eof) {
-            null
-        } else {
-            val read =
-                region.readAt(
-                    offset = offset + state.total,
-                    destination = destination,
-                    destinationOffset = destinationOffset + state.total,
-                    byteCount = state.remaining,
-                )
-            if (read == 0) {
-                state.copy(eof = true)
-            } else {
-                ReadProgress(
-                    total = state.total + read,
-                    remaining = state.remaining - read,
-                    eof = false,
-                )
-            }
+): Int {
+    var currentTotal = total
+    var currentRemaining = remaining
+    while (currentRemaining > 0) {
+        val read =
+            region.readAt(
+                offset = offset + currentTotal,
+                destination = destination,
+                destinationOffset = destinationOffset + currentTotal,
+                byteCount = currentRemaining,
+            )
+        if (read == 0) {
+            break
         }
-    }.last().total
+        currentTotal += read
+        currentRemaining -= read
+    }
+    return currentTotal
+}
 
 private fun writeMappedFullyAtImpl(
     region: MemoryMappedRegion,
@@ -1095,27 +1223,25 @@ private fun writeMappedFullyAtImpl(
     sourceOffset: Int,
     remaining: Int,
     total: Int,
-): Int =
-    generateSequence(WriteProgress(total = total, remaining = remaining)) { state ->
-        if (state.remaining == 0) {
-            null
-        } else {
-            val written =
-                region.writeAt(
-                    offset = offset + state.total,
-                    source = source,
-                    sourceOffset = sourceOffset + state.total,
-                    byteCount = state.remaining,
-                )
-            check(written > 0) {
-                "writeAt returned $written while writing to mapped region ${region.path}"
-            }
-            WriteProgress(
-                total = state.total + written,
-                remaining = state.remaining - written,
+): Int {
+    var currentTotal = total
+    var currentRemaining = remaining
+    while (currentRemaining > 0) {
+        val written =
+            region.writeAt(
+                offset = offset + currentTotal,
+                source = source,
+                sourceOffset = sourceOffset + currentTotal,
+                byteCount = currentRemaining,
             )
+        check(written > 0) {
+            "writeAt returned $written while writing to mapped region ${region.path}"
         }
-    }.last().total
+        currentTotal += written
+        currentRemaining -= written
+    }
+    return currentTotal
+}
 
 private fun pathWithParents(path: Path): List<Path> =
     generateSequence(path) { current -> parentOf(current) }
@@ -1143,14 +1269,3 @@ private fun walkSequenceImpl(path: Path): Sequence<Path> =
             }
         }
     }
-
-private data class ReadProgress(
-    val total: Int,
-    val remaining: Int,
-    val eof: Boolean,
-)
-
-private data class WriteProgress(
-    val total: Int,
-    val remaining: Int,
-)
