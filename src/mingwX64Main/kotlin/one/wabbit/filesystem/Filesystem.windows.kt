@@ -2210,20 +2210,6 @@ private fun openWindowsMetadataHandle(
     operation: String,
 ): platform.windows.HANDLE {
     val pathString = windowsPath(path)
-    val entryAttributes = findPathAttributes(pathString)
-    if (entryAttributes == INVALID_FILE_ATTRIBUTES) {
-        val error = GetLastError()
-        if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
-            throw FilesystemException(
-                "Path does not exist: $path",
-                path = path,
-                code = FilesystemErrorCode.NOT_FOUND,
-                operation = operation,
-            )
-        }
-        throw windowsException(operation, path, error)
-    }
-
     val metadata = windowsStat(path, followSymlinks)
     if (!metadata.exists) {
         throw FilesystemException(
@@ -2235,13 +2221,7 @@ private fun openWindowsMetadataHandle(
     }
 
     val openFlags =
-        (
-            if (metadata.isDirectory || hasAttribute(entryAttributes, FILE_ATTRIBUTE_DIRECTORY)) {
-                FILE_FLAG_BACKUP_SEMANTICS.toLong()
-            } else {
-                0L
-            }
-        ) or
+        FILE_FLAG_BACKUP_SEMANTICS.toLong() or
             (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
     val handle = openWindowsPathHandle(pathString, desiredAccess, openFlags.toUInt())
     if (isInvalidHandle(handle)) {

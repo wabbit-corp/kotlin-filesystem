@@ -690,6 +690,28 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun setTimestampsUpdatesWindowsDirectoryMetadata() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-directory-timestamps-")
+        try {
+            val directory = childOf(tempDir, "region")
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_001_555_000L)
+
+            Filesystem.createDirectories(directory)
+            Filesystem.setTimestamps(
+                directory,
+                FileTimestampUpdate(modifiedAt = expectedModifiedAt),
+            )
+
+            val metadata = Filesystem.stat(directory)
+
+            assertTrue(metadata.isDirectory)
+            assertEquals(expectedModifiedAt, metadata.modifiedAt)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun setDosAttributesHonorsFollowSymlinksOnWindows() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-dos-follow-")
         try {
