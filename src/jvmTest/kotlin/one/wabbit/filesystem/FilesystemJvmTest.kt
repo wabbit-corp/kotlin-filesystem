@@ -2859,6 +2859,89 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun atomicReplaceReportsRequestedButUnappliedMetadataWhenExistingTargetIsNotRegularFile() {
+        data class Case(
+            val name: String,
+            val metadata: FileMetadata,
+        )
+
+        val target = Path("/target/region/r.0.5.mca")
+        val requested =
+            MetadataPreservationProfile.PERMISSIONS +
+                MetadataPreservationProfile.TIMESTAMPS
+        val cases =
+            listOf(
+                Case(name = "missing", metadata = FileMetadata.missing(target)),
+                Case(name = "symlink", metadata = FileMetadata(target, EntryType.SYMLINK)),
+                Case(name = "directory", metadata = FileMetadata(target, EntryType.DIRECTORY)),
+            )
+
+        cases.forEach { case ->
+            val metadataCalls = mutableListOf<String>()
+
+            val result =
+                atomicReplaceImpl(
+                target = target,
+                options =
+                    ReplaceOptions(
+                        syncFile = false,
+                        syncDirectory = false,
+                        createParentDirectories = false,
+                        metadataPreservation = requested,
+                    ),
+                capabilities = {
+                    FilesystemCapabilities(
+                        dataOnlySync = CapabilitySupport.SUPPORTED,
+                        fullSync = CapabilitySupport.SUPPORTED,
+                        directorySync = CapabilitySupport.SUPPORTED,
+                        atomicReplace = CapabilitySupport.SUPPORTED,
+                        noReplaceMove = CapabilitySupport.SUPPORTED,
+                        atomicAppend = CapabilitySupport.SUPPORTED,
+                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                        preallocation = CapabilitySupport.UNSUPPORTED,
+                        holePunching = CapabilitySupport.UNSUPPORTED,
+                        rangeLocks = CapabilitySupport.UNSUPPORTED,
+                        memoryMap = CapabilitySupport.UNSUPPORTED,
+                        directMappedViews = CapabilitySupport.UNSUPPORTED,
+                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    )
+                },
+                stat = { path, _ ->
+                    when (path) {
+                        Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
+                        target -> case.metadata
+                        else -> FileMetadata.missing(path)
+                    }
+                },
+                createDirectories = { error("createDirectories should not run for ${case.name}") },
+                createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-${case.name}.tmp")) },
+                copyFileMetadataToOpenHandle = { _, _, _, _, _, _ ->
+                    metadataCalls += "handle"
+                    MetadataPreservationProfile.NONE
+                },
+                copyFileMetadata = { _, _, _, _, _ ->
+                    metadataCalls += "path"
+                    MetadataPreservationProfile.NONE
+                },
+                move = { _, _, _, _ -> },
+                syncDirectory = { error("syncDirectory should not run when disabled") },
+                delete = { _, _, _ -> },
+            ) { _, _ -> }
+
+            assertEquals(emptyList(), metadataCalls, case.name)
+            assertEquals(
+                MetadataPreservationResult(
+                    requested = requested,
+                    applied = MetadataPreservationProfile.NONE,
+                ),
+                result.metadataPreservation,
+                case.name,
+            )
+        }
+    }
+
+    @Test
     fun atomicReplaceSyncsCreatedParentChainTopDown() {
         val syncCalls = mutableListOf<Path>()
 

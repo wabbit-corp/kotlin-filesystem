@@ -4259,10 +4259,18 @@ internal fun atomicReplaceImpl(
             stat(target, false)
         } else {
             FileMetadata.missing(target)
-        }
+    }
     val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix)
     val tempPath = tempFile.path
-    var metadataResult = MetadataPreservationResult.NONE
+    var metadataResult =
+        if (metadataPreservation.isNotEmpty) {
+            MetadataPreservationResult(
+                requested = metadataPreservation,
+                applied = MetadataPreservationProfile.NONE,
+            )
+        } else {
+            MetadataPreservationResult.NONE
+        }
     var failure: Throwable? = null
     var movedSuccessfully = false
     var replaceResult: AtomicReplaceResult? = null
