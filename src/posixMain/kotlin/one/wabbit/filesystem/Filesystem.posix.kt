@@ -42,9 +42,12 @@ import platform.posix.ENOTSUP
 import platform.posix.EOPNOTSUPP
 import platform.posix.EPERM
 import platform.posix.EXDEV
+import platform.posix.FD_CLOEXEC
+import platform.posix.F_GETFD
 import platform.posix.F_RDLCK
 import platform.posix.F_SETLK
 import platform.posix.F_SETLKW
+import platform.posix.F_SETFD
 import platform.posix.F_UNLCK
 import platform.posix.F_WRLCK
 import platform.posix.MAP_FAILED
@@ -264,6 +267,36 @@ fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
             code = FilesystemErrorCode.UNSUPPORTED,
             operation = "open-posix-raw-directory",
         )
+
+internal fun OpenFileHandle.requirePosixFileDescriptor(): Int =
+    posixFileDescriptorOf(this)
+        ?: throw FilesystemException(
+            "Open handle is not backed by a POSIX file descriptor: $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "posix-file-descriptor",
+        )
+
+internal fun DirectoryHandle.requirePosixDirectoryDescriptor(): Int =
+    when (this) {
+        is PosixDirectoryHandle -> fd
+        else ->
+            throw FilesystemException(
+                "Directory handle is not backed by a POSIX file descriptor: $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "posix-directory-descriptor",
+            )
+    }
+
+private fun posixFileDescriptorOf(handle: OpenFileHandle): Int? =
+    when (handle) {
+        is PosixFileHandle -> handle.fd
+        is PosixRawFileHandleDelegate -> handle.delegate.fd
+        is PosixAtomicAppendingFileHandle -> handle.fd
+        is PosixAtomicReplaceTempFile -> handle.delegate.fd
+        else -> null
+    }
 
 fun FilesystemProvider.openPosixRawDirectory(
     path: Path,
@@ -496,11 +529,14 @@ internal class PosixFilesystemDelegate(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle {
-        val flags = O_RDONLY or (if (!followSymlinks) O_NOFOLLOW else 0)
-        val fd = retryPosixIntCall { posixOpen(path.toString(), flags, 0) }
+        val flags = O_RDONLY or O_DIRECTORY or (if (!followSymlinks) O_NOFOLLOW else 0)
+        val fd =
+            openPosixDescriptorWithCloseOnExec(path, flags, operation = "open-directory") { openFlags ->
+                posixOpen(path.toString(), openFlags, 0)
+            }
         if (fd < 0) {
             val err = errno
-            if (!followSymlinks && err == ELOOP) {
+            if (!followSymlinks && isPosixDirectorySymlinkRejection(path, err) { stat(path, followSymlinks = false) }) {
                 throw FilesystemException(
                     "Path is a symbolic link and followSymlinks=false: $path",
                     path = path,
@@ -540,17 +576,22 @@ internal class PosixFilesystemDelegate(
     ): PosixRawDirectoryHandle {
         val syscallPath = if (followSymlinks) path else normalizeNofollowRawPath(path)
         val displayPath = Path(syscallPath.toString())
-        val flags = O_RDONLY or (if (!followSymlinks) O_NOFOLLOW else 0)
+        val flags = O_RDONLY or O_DIRECTORY or (if (!followSymlinks) O_NOFOLLOW else 0)
         val fd =
             memScoped {
                 val rawPath = syscallPath.toCString(this)
-                retryPosixIntCall {
-                    kotlin_filesystem_posix_openat(kotlin_filesystem_posix_at_fdcwd(), rawPath.reinterpret(), flags, 0)
+                openPosixDescriptorWithCloseOnExec(displayPath, flags, operation = "open-directory") { openFlags ->
+                    kotlin_filesystem_posix_openat(kotlin_filesystem_posix_at_fdcwd(), rawPath.reinterpret(), openFlags, 0)
                 }
             }
         if (fd < 0) {
             val err = errno
-            if (!followSymlinks && err == ELOOP) {
+            if (
+                !followSymlinks &&
+                isPosixDirectorySymlinkRejection(displayPath, err) {
+                    platformStatPosixRaw(syscallPath, followSymlinks = false)
+                }
+            ) {
                 throw FilesystemException(
                     "Path is a symbolic link and followSymlinks=false: $displayPath",
                     path = displayPath,
@@ -600,8 +641,8 @@ internal class PosixFilesystemDelegate(
                 (if (options.truncateExisting) O_TRUNC else 0) or
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
 
-        val fd = retryPosixIntCall {
-            posixOpen(path.toString(), flags, DEFAULT_FILE_MODE)
+        val fd = openPosixDescriptorWithCloseOnExec(path, flags, operation = "open") { openFlags ->
+            posixOpen(path.toString(), openFlags, DEFAULT_FILE_MODE)
         }
         if (fd < 0) {
             val err = errno
@@ -650,11 +691,11 @@ internal class PosixFilesystemDelegate(
         val fd =
             memScoped {
                 val rawPath = syscallPath.toCString(this)
-                retryPosixIntCall {
+                openPosixDescriptorWithCloseOnExec(displayPath, flags, operation = "open") { openFlags ->
                     kotlin_filesystem_posix_openat(
                         kotlin_filesystem_posix_at_fdcwd(),
                         rawPath.reinterpret(),
-                        flags,
+                        openFlags,
                         DEFAULT_FILE_MODE,
                     )
                 }
@@ -701,7 +742,10 @@ internal class PosixFilesystemDelegate(
                 (if (create) O_CREAT else 0) or
                 (if (!followSymlinks) O_NOFOLLOW else 0)
 
-        val fd = retryPosixIntCall { posixOpen(path.toString(), flags, DEFAULT_FILE_MODE) }
+        val fd =
+            openPosixDescriptorWithCloseOnExec(path, flags, operation = "open-atomic-append") { openFlags ->
+                posixOpen(path.toString(), openFlags, DEFAULT_FILE_MODE)
+            }
         if (fd < 0) {
             val err = errno
             if (!followSymlinks && err == ELOOP) {
@@ -908,7 +952,14 @@ internal class PosixFilesystemDelegate(
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd = retryPosixIntCall { posixOpen(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
+            val fd =
+                openPosixDescriptorWithCloseOnExec(
+                    candidate,
+                    O_RDWR or O_CREAT or O_EXCL,
+                    operation = "open-temp",
+                ) { openFlags ->
+                    posixOpen(candidate.toString(), openFlags, DEFAULT_FILE_MODE)
+                }
             if (fd >= 0) {
                 if (posixClose(fd) != 0) {
                     val err = errno
@@ -938,7 +989,14 @@ internal class PosixFilesystemDelegate(
     ): AtomicReplaceTempFile {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd = retryPosixIntCall { posixOpen(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
+            val fd =
+                openPosixDescriptorWithCloseOnExec(
+                    candidate,
+                    O_RDWR or O_CREAT or O_EXCL,
+                    operation = "create-temp",
+                ) { openFlags ->
+                    posixOpen(candidate.toString(), openFlags, DEFAULT_FILE_MODE)
+                }
             if (fd >= 0) {
                 try {
                     val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
@@ -1124,7 +1182,14 @@ internal class PosixFilesystemDelegate(
                 )
         }
 
-        val fd = retryPosixIntCall { posixOpen(path.toString(), O_RDONLY, 0) }
+        val fd =
+            openPosixDescriptorWithCloseOnExec(
+                path,
+                O_RDONLY or O_DIRECTORY,
+                operation = "open-directory",
+            ) { openFlags ->
+                posixOpen(path.toString(), openFlags, 0)
+            }
         if (fd < 0) {
             throw errnoException("open-directory", path)
         }
@@ -1180,7 +1245,7 @@ internal fun <T> forEachDirectoryEntry(
 
 private class PosixDirectoryHandle(
     override val path: Path,
-    private val fd: Int,
+    internal val fd: Int,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
@@ -1335,15 +1400,22 @@ private class PosixDirectoryHandle(
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
-        val flags = O_RDONLY or (if (!symlinkPolicy.followsFinalComponent) O_NOFOLLOW else 0)
+        val flags = O_RDONLY or O_DIRECTORY or (if (!symlinkPolicy.followsFinalComponent) O_NOFOLLOW else 0)
         val childFd =
             memScoped {
                 val rawName = name.toCString(this)
-                retryPosixIntCall { kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), flags, 0) }
+                openPosixDescriptorWithCloseOnExec(childPath, flags, operation = "open-directory") { openFlags ->
+                    kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), openFlags, 0)
+                }
             }
         if (childFd < 0) {
             val err = errno
-            if (!symlinkPolicy.followsFinalComponent && err == ELOOP) {
+            if (
+                !symlinkPolicy.followsFinalComponent &&
+                isPosixDirectorySymlinkRejection(childPath, err) {
+                    stat(name, SymlinkPolicy.NoFollowFinal)
+                }
+            ) {
                 throw FilesystemException(
                     "Path is a symbolic link and followSymlinks=false: $childPath",
                     path = childPath,
@@ -1446,7 +1518,9 @@ private class PosixDirectoryHandle(
         val childFd =
             memScoped {
                 val rawName = name.toCString(this)
-                retryPosixIntCall { kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), flags, DEFAULT_FILE_MODE) }
+                openPosixDescriptorWithCloseOnExec(childPath, flags, operation = "open") { openFlags ->
+                    kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), openFlags, DEFAULT_FILE_MODE)
+                }
             }
         if (childFd < 0) {
             val err = errno
@@ -1485,7 +1559,7 @@ private class PosixDirectoryHandle(
 }
 
 private class PosixRawFileHandleDelegate(
-    private val delegate: PosixFileHandle,
+    internal val delegate: PosixFileHandle,
     override val rawPath: PosixRawPath,
 ) : PosixRawFileHandle, FileHandle by delegate {
     override val path: Path
@@ -1740,7 +1814,7 @@ private class PosixAtomicAppendingFileHandle(
 }
 
 private class PosixAtomicReplaceTempFile(
-    private val delegate: FileHandle,
+    internal val delegate: PosixFileHandle,
     private val initialIdentity: FileIdentity?,
 ) : AtomicReplaceTempFile, FileHandle by delegate {
     override fun verifyPathStillMatches() {
@@ -2597,6 +2671,66 @@ internal inline fun retryPosixIntCall(
         if (rc != -1 || errnoProvider() != EINTR) {
             return rc
         }
+    }
+}
+
+private inline fun openPosixDescriptorWithCloseOnExec(
+    path: Path,
+    flags: Int,
+    operation: String,
+    openWithFlags: (Int) -> Int,
+): Int {
+    val cloexecFd = retryPosixIntCall { openWithFlags(flags or O_CLOEXEC) }
+    if (cloexecFd >= 0) {
+        return cloexecFd
+    }
+    if (errno != EINVAL) {
+        return -1
+    }
+
+    val fallbackFd = retryPosixIntCall { openWithFlags(flags) }
+    if (fallbackFd < 0) {
+        return -1
+    }
+
+    try {
+        ensurePosixCloseOnExec(path, fallbackFd, operation)
+        return fallbackFd
+    } catch (t: Throwable) {
+        posixClose(fallbackFd)
+        throw t
+    }
+}
+
+private fun ensurePosixCloseOnExec(
+    path: Path,
+    fd: Int,
+    operation: String,
+) {
+    val descriptorFlags = retryPosixIntCall { fcntl(fd, F_GETFD) }
+    if (descriptorFlags < 0) {
+        throw errnoException(operation, path)
+    }
+    if (retryPosixIntCall { fcntl(fd, F_SETFD, descriptorFlags or FD_CLOEXEC) } != 0) {
+        throw errnoException(operation, path)
+    }
+}
+
+private inline fun isPosixDirectorySymlinkRejection(
+    path: Path,
+    errnoValue: Int,
+    statNoFollow: () -> FileMetadata,
+): Boolean {
+    if (errnoValue == ELOOP) {
+        return true
+    }
+    if (errnoValue != ENOTDIR) {
+        return false
+    }
+    return try {
+        statNoFollow().isSymbolicLink
+    } catch (_: Throwable) {
+        false
     }
 }
 

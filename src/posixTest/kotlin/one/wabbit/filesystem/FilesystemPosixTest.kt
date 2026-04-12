@@ -26,10 +26,16 @@ import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EIO
 import platform.posix.EINTR
+import platform.posix.FD_CLOEXEC
+import platform.posix.F_GETFD
+import platform.posix.F_GETFL
 import platform.posix.F_SETLK
+import platform.posix.F_SETFL
 import platform.posix.F_UNLCK
 import platform.posix.F_WRLCK
+import platform.posix.O_NONBLOCK
 import platform.posix.O_RDWR
+import platform.posix.O_WRONLY
 import platform.posix.SEEK_SET
 import platform.posix._exit
 import platform.posix.close as posixClose
@@ -38,10 +44,12 @@ import platform.posix.fcntl
 import platform.posix.fork
 import platform.posix.getenv
 import platform.posix.memcpy
+import platform.posix.mkfifo
 import platform.posix.open
 import platform.posix.pipe
 import platform.posix.read
 import platform.posix.symlink
+import platform.posix.usleep
 import platform.posix.waitpid
 import platform.posix.write
 
@@ -360,6 +368,111 @@ class FilesystemPosixTest {
             assertEquals("open-directory", error.operation)
             assertEquals(link, error.path)
         } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun posixOpenPathsSetCloseOnExecOnReturnedDescriptors() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-cloexec-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+
+            Filesystem.openReadWrite(regionFile).use { handle ->
+                assertFdHasCloseOnExec(handle.requirePosixFileDescriptor())
+            }
+            Filesystem.openAtomicAppend(regionFile).use { handle ->
+                assertFdHasCloseOnExec(handle.requirePosixFileDescriptor())
+            }
+            Filesystem.openPosixRawReadOnly(PosixRawPath.utf8(regionFile.toString())).use { handle ->
+                assertFdHasCloseOnExec(handle.requirePosixFileDescriptor())
+            }
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertFdHasCloseOnExec(directory.requirePosixDirectoryDescriptor())
+
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    assertFdHasCloseOnExec(handle.requirePosixFileDescriptor())
+                }
+                directory.openDirectory(Path("nested")).use { nested ->
+                    assertFdHasCloseOnExec(nested.requirePosixDirectoryDescriptor())
+                }
+            }
+
+            Filesystem.openPosixRawDirectory(PosixRawPath.utf8(regionDir.toString())).use { directory ->
+                assertFdHasCloseOnExec(directory.requirePosixDirectoryDescriptor())
+            }
+
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+                assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openDirectoryRejectsFifoWithoutReaderOpenSemantics() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-open-dir-fifo-")
+        val resultPipe = createPipePair()
+        val startedPipe = createPipePair()
+        var writerFd = -1
+        var childPid = -1
+        try {
+            val fifo = childOf(tempDir, "fifo")
+            check(mkfifo(fifo.toString(), 0x180.convert()) == 0) { "mkfifo failed for $fifo" }
+
+            childPid = fork()
+            check(childPid >= 0) { "fork failed" }
+
+            if (childPid == 0) {
+                posixClose(resultPipe[0])
+                posixClose(startedPipe[0])
+                writePipeByte(startedPipe[1], 1)
+                val result =
+                    try {
+                        Filesystem.openDirectory(fifo).use { error("openDirectory should reject FIFOs") }
+                        3.toByte()
+                    } catch (error: FilesystemException) {
+                        if (error.code == FilesystemErrorCode.NOT_DIRECTORY) 1 else 2
+                    }
+                writePipeByte(resultPipe[1], result)
+                posixClose(resultPipe[1])
+                posixClose(startedPipe[1])
+                _exit(0)
+            }
+
+            posixClose(resultPipe[1])
+            posixClose(startedPipe[1])
+            readPipeByte(startedPipe[0])
+            setNonBlocking(resultPipe[0])
+            val immediate =
+                pollPipeByteNonBlocking(
+                    fd = resultPipe[0],
+                    attempts = 20,
+                    sleepMicros = 10_000u,
+                )
+            if (immediate == null) {
+                writerFd = open(fifo.toString(), O_WRONLY or O_NONBLOCK)
+                check(writerFd >= 0) { "fifo writer open failed for $fifo" }
+            }
+            val eventual = immediate ?: readPipeByte(resultPipe[0])
+
+            assertEquals(1.toByte(), eventual)
+            assertNotNull(immediate, "openDirectory(fifo) blocked instead of failing immediately")
+        } finally {
+            if (writerFd >= 0) {
+                posixClose(writerFd)
+            }
+            posixClose(resultPipe[0])
+            posixClose(startedPipe[0])
+            if (childPid > 0) {
+                waitForChildExit(childPid, Path("open-directory-fifo-child"))
+            }
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
     }
@@ -1019,6 +1132,69 @@ private fun writePipeByte(
             operation = "pipe-write-test",
         )
     }
+}
+
+private fun assertFdHasCloseOnExec(fd: Int) {
+    val flags = fcntl(fd, F_GETFD)
+    if (flags < 0) {
+        throw FilesystemException(
+            "fcntl(F_GETFD) failed for descriptor $fd",
+            code = FilesystemErrorCode.IO,
+            operation = "fcntl-getfd-test",
+        )
+    }
+    assertTrue(flags and FD_CLOEXEC != 0, "descriptor $fd is missing FD_CLOEXEC")
+}
+
+private fun setNonBlocking(fd: Int) {
+    val currentFlags = fcntl(fd, F_GETFL)
+    if (currentFlags < 0) {
+        throw FilesystemException(
+            "fcntl(F_GETFL) failed for descriptor $fd",
+            code = FilesystemErrorCode.IO,
+            operation = "fcntl-getfl-test",
+        )
+    }
+    if (fcntl(fd, F_SETFL, currentFlags or O_NONBLOCK) != 0) {
+        throw FilesystemException(
+            "fcntl(F_SETFL) failed for descriptor $fd",
+            code = FilesystemErrorCode.IO,
+            operation = "fcntl-setfl-test",
+        )
+    }
+}
+
+private fun tryReadPipeByteNonBlocking(fd: Int): Byte? {
+    val buffer = ByteArray(1)
+    val count =
+        buffer.usePinned {
+            read(fd, it.addressOf(0), 1u)
+        }
+    if (count == 1L) {
+        return buffer[0]
+    }
+    if (count == -1L && errno == EAGAIN) {
+        return null
+    }
+    throw FilesystemException(
+        "Unexpected non-blocking pipe read result $count",
+        code = FilesystemErrorCode.IO,
+        operation = "pipe-read-nonblocking-test",
+    )
+}
+
+private fun pollPipeByteNonBlocking(
+    fd: Int,
+    attempts: Int,
+    sleepMicros: UInt,
+): Byte? {
+    repeat(attempts) { attempt ->
+        tryReadPipeByteNonBlocking(fd)?.let { return it }
+        if (attempt + 1 < attempts) {
+            usleep(sleepMicros)
+        }
+    }
+    return null
 }
 
 private fun waitForChildExit(
