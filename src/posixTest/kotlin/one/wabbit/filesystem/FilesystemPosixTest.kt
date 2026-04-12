@@ -26,6 +26,7 @@ import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EIO
 import platform.posix.EINTR
+import platform.posix.ENOENT
 import platform.posix.FD_CLOEXEC
 import platform.posix.F_GETFD
 import platform.posix.F_GETFL
@@ -85,6 +86,20 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun errnoExceptionExposesStructuredDiagnostics() {
+        val error = errnoException("open", Path("/tmp/missing"), explicitErrno = ENOENT)
+
+        assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
+        assertEquals(FilesystemOperation.OPEN, error.operationKind)
+        val platform = assertNotNull(error.platformError)
+        assertEquals(FilesystemPlatformErrorDomain.POSIX_ERRNO, platform.domain)
+        assertEquals(ENOENT.toLong(), platform.rawCode)
+        assertTrue(error.isNameResolutionLike)
+        assertFalse(error.isPermissionLike)
+        assertFalse(error.isRetryable)
+    }
+
+    @Test
     fun listDoesNotTreatReaddirErrorsAsEof() {
         val path = Path("/tmp/list-error")
         val scriptedNames = ArrayDeque(listOf(".", "..", "r.0.0.mca", null))
@@ -110,7 +125,7 @@ class FilesystemPosixTest {
 
         assertEquals(listOf(childOf(path, "r.0.0.mca")), emitted)
         assertEquals(FilesystemErrorCode.IO, error.code)
-        assertEquals("list", error.operation)
+        assertEquals(FilesystemOperation.LIST, error.operationKind)
         assertEquals(path, error.path)
     }
 
@@ -286,7 +301,7 @@ class FilesystemPosixTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("open", error.operation)
+            assertEquals(FilesystemOperation.OPEN, error.operationKind)
             assertEquals(link, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -365,7 +380,7 @@ class FilesystemPosixTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("open-directory", error.operation)
+            assertEquals(FilesystemOperation.OPEN_DIRECTORY, error.operationKind)
             assertEquals(link, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -628,7 +643,7 @@ class FilesystemPosixTest {
                 }
 
             assertEquals(FilesystemErrorCode.NOT_DIRECTORY, error.code)
-            assertEquals("sync-directory", error.operation)
+            assertEquals(FilesystemOperation.SYNC_DIRECTORY, error.operationKind)
             assertEquals(file, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)

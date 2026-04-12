@@ -29,7 +29,7 @@ class FilesystemAppleTest {
 
         assertEquals(2, resetCalls)
         assertEquals(FilesystemErrorCode.IO, error.code)
-        assertEquals("F_PREALLOCATE", error.operation)
+        assertEquals(FilesystemOperation.F_PREALLOCATE, error.operationKind)
         assertEquals(path, error.path)
     }
 
@@ -76,6 +76,6 @@ class FilesystemAppleTest {
 
         assertEquals(2, calls)
         assertEquals(FilesystemErrorCode.IO, error.code)
-        assertEquals("F_PREALLOCATE", error.operation)
+        assertEquals(FilesystemOperation.F_PREALLOCATE, error.operationKind)
     }
 }

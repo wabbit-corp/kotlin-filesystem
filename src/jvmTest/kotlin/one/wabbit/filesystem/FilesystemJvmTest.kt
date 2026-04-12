@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.FileSystemException
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.OpenOption
 import java.nio.file.Paths
 import java.nio.file.SecureDirectoryStream
@@ -412,7 +413,7 @@ class FilesystemJvmTest {
                 }
 
             assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
-            assertEquals("mkdir", error.operation)
+            assertEquals(FilesystemOperation.MKDIR, error.operationKind)
             assertEquals(regionDir, error.path)
 
             Filesystem.createDirectories(regionDir)
@@ -445,7 +446,7 @@ class FilesystemJvmTest {
                 }
 
             assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
-            assertEquals("mkdir", error.operation)
+            assertEquals(FilesystemOperation.MKDIR, error.operationKind)
             assertEquals(Path(link.toString()), error.path)
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -572,7 +573,7 @@ class FilesystemJvmTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("write-all-bytes", error.operation)
+            assertEquals(FilesystemOperation.WRITE_ALL_BYTES, error.operationKind)
             assertFalse(Files.exists(escapedDir))
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -631,7 +632,7 @@ class FilesystemJvmTest {
                 }
 
             assertEquals(FilesystemErrorCode.IS_DIRECTORY, error.code)
-            assertEquals("open-atomic-append", error.operation)
+            assertEquals(FilesystemOperation.OPEN_ATOMIC_APPEND, error.operationKind)
             assertEquals(regionDir, error.path)
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -996,7 +997,7 @@ class FilesystemJvmTest {
                     it.openReadOnly(Path("r.0.0.mca"))
                 }
             assertEquals(FilesystemErrorCode.UNSUPPORTED, exception.code)
-            assertEquals("open", exception.operation)
+            assertEquals(FilesystemOperation.OPEN, exception.operationKind)
             assertTrue(childChannel.closed)
         }
     }
@@ -1090,7 +1091,7 @@ class FilesystemJvmTest {
                     Filesystem.openDirectory(Path(link.toString()), followSymlinks = false)
                 }
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("open-directory", error.operation)
+            assertEquals(FilesystemOperation.OPEN_DIRECTORY, error.operationKind)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -1220,7 +1221,7 @@ class FilesystemJvmTest {
                     Filesystem.openReadOnly(followedPath, followSymlinks = false)
                 }
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, noFollowError.code)
-            assertEquals("open", noFollowError.operation)
+            assertEquals(FilesystemOperation.OPEN, noFollowError.operationKind)
 
             val createNoFollowError =
                 assertFailsWith<FilesystemException> {
@@ -1232,7 +1233,7 @@ class FilesystemJvmTest {
                     )
                 }
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, createNoFollowError.code)
-            assertEquals("open", createNoFollowError.operation)
+            assertEquals(FilesystemOperation.OPEN, createNoFollowError.operationKind)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -1807,7 +1808,7 @@ class FilesystemJvmTest {
                 handle.readExactlyAt(0L, exactBuffer)
             }
         assertEquals(FilesystemErrorCode.IO, error.code)
-        assertEquals("read-exact", error.operation)
+        assertEquals(FilesystemOperation.READ_EXACT, error.operationKind)
         assertEquals(handle.path, error.path)
     }
 
@@ -1840,7 +1841,7 @@ class FilesystemJvmTest {
                 region.readExactlyAt(0L, exactBuffer)
             }
         assertEquals(FilesystemErrorCode.IO, error.code)
-        assertEquals("read-exact", error.operation)
+        assertEquals(FilesystemOperation.READ_EXACT, error.operationKind)
         assertEquals(region.path, error.path)
     }
 
@@ -1874,7 +1875,7 @@ class FilesystemJvmTest {
                     handle.size()
                 }
             assertEquals(FilesystemErrorCode.IO, sizeError.code)
-            assertEquals("closed", sizeError.operation)
+            assertEquals(FilesystemOperation.CLOSED, sizeError.operationKind)
             assertEquals(file, sizeError.path)
 
             val preallocateError =
@@ -1882,7 +1883,7 @@ class FilesystemJvmTest {
                     handle.preallocate(4_096L)
                 }
             assertEquals(FilesystemErrorCode.IO, preallocateError.code)
-            assertEquals("closed", preallocateError.operation)
+            assertEquals(FilesystemOperation.CLOSED, preallocateError.operationKind)
             assertEquals(file, preallocateError.path)
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -1907,7 +1908,7 @@ class FilesystemJvmTest {
                 lifecycle.checkOpen(path)
             }
         assertEquals(FilesystemErrorCode.IO, closedError.code)
-        assertEquals("closed", closedError.operation)
+        assertEquals(FilesystemOperation.CLOSED, closedError.operationKind)
         assertEquals(path, closedError.path)
     }
 
@@ -3770,7 +3771,7 @@ private class TestFailureMappedRegion(
                         Filesystem.syncDirectory(parent)
                     }
                 assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
-                assertEquals("sync-directory", error.operation)
+                assertEquals(FilesystemOperation.SYNC_DIRECTORY, error.operationKind)
             } else {
                 Filesystem.syncDirectory(parent)
             }
@@ -3796,7 +3797,7 @@ private class TestFailureMappedRegion(
                 }
 
             assertEquals(FilesystemErrorCode.NOT_DIRECTORY, error.code)
-            assertEquals("sync-directory", error.operation)
+            assertEquals(FilesystemOperation.SYNC_DIRECTORY, error.operationKind)
             assertEquals(file, error.path)
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -3925,7 +3926,13 @@ private class TestFailureMappedRegion(
                 }
 
             assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
-            assertEquals("open", error.operation)
+            assertEquals(FilesystemOperation.OPEN, error.operationKind)
+            val platform = assertNotNull(error.platformError)
+            assertEquals(FilesystemPlatformErrorDomain.JVM_EXCEPTION, platform.domain)
+            assertEquals(NoSuchFileException::class.java.name, platform.typeName)
+            assertTrue(error.isNameResolutionLike)
+            assertFalse(error.isPermissionLike)
+            assertFalse(error.isRetryable)
 
             val capabilities = Filesystem.capabilities()
             assertEquals(

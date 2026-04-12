@@ -2891,6 +2891,11 @@ private fun windowsException(
         targetPath = targetPath,
         code = windowsErrorCode(explicitError),
         operation = operation,
+        platformError =
+            FilesystemPlatformError(
+                domain = FilesystemPlatformErrorDomain.WINDOWS_WIN32,
+                rawCode = explicitError.toLong(),
+            ),
     )
 
 internal fun windowsErrorMessageForTesting(error: UInt): String = windowsErrorMessage(error)

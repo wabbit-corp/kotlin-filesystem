@@ -123,6 +123,185 @@ enum class FilesystemErrorCode {
     OUT_OF_SPACE,
     IO,
     UNKNOWN,
+    ;
+
+    val isRetryable: Boolean
+        get() = this == WOULD_BLOCK
+
+    val isPermissionLike: Boolean
+        get() = this == ACCESS_DENIED
+
+    val isNameResolutionLike: Boolean
+        get() = this == NOT_FOUND || this == NOT_DIRECTORY
+}
+
+enum class FilesystemPlatformErrorDomain {
+    POSIX_ERRNO,
+    WINDOWS_WIN32,
+    JVM_EXCEPTION,
+}
+
+data class FilesystemPlatformError(
+    val domain: FilesystemPlatformErrorDomain,
+    val rawCode: Long? = null,
+    val typeName: String? = null,
+) {
+    init {
+        require(rawCode != null || !typeName.isNullOrBlank()) {
+            "FilesystemPlatformError requires a rawCode or typeName"
+        }
+    }
+}
+
+enum class FilesystemOperation {
+    APPEND,
+    ATOMIC_REPLACE,
+    ATOMIC_REPLACE_TEMP_VERIFY,
+    CLOSE,
+    CLOSE_HANDLE,
+    CLOSED,
+    COPY,
+    COPY_METADATA,
+    CREATE_FILE_MAPPING,
+    CREATE_TEMP_FILE,
+    CREATE_TEMP_DIRECTORY,
+    DELETE,
+    DUPLICATE_HANDLE,
+    FALLOCATE_PUNCH_HOLE,
+    FCNTL_UNLOCK,
+    FDATASYNC,
+    FDOPENDIR,
+    FSTAT,
+    FSTAT_OPEN,
+    F_PREALLOCATE,
+    FSYNC,
+    FSYNC_DIRECTORY,
+    FTRUNCATE,
+    FTRUNCATE_PREALLOCATE,
+    FULL_FILE_SYNC,
+    FLUSH_FILE_BUFFERS,
+    FLUSH_VIEW_OF_FILE,
+    HARDLINK,
+    LIST,
+    LOCK,
+    MAP_VIEW_OF_FILE,
+    MEMORY_MAP,
+    MEMORY_MAP_DIRECT_VIEW,
+    MEMORY_MAP_WINDOW_GET,
+    MEMORY_MAP_WINDOW_SET,
+    MKDIR,
+    MSYNC,
+    MUNMAP,
+    OPEN,
+    OPEN_ATOMIC_APPEND,
+    OPEN_DIRECTORY,
+    OPEN_DIRECTORY_LIST,
+    OPEN_POSIX_RAW_DIRECTORY,
+    OPENDIR,
+    POSIX_DIRECTORY_DESCRIPTOR,
+    POSIX_FALLOCATE,
+    POSIX_FILE_DESCRIPTOR,
+    PREAD,
+    PWRITE,
+    READ_EXACT,
+    READLINK,
+    REMOVE,
+    RENAME,
+    RENAME_ATOMIC,
+    REPLACE_FILE,
+    SAME_FILE,
+    SET_DOS_ATTRIBUTES,
+    SET_POSIX_PERMISSIONS,
+    SET_TIMESTAMPS,
+    SIZE,
+    STAT,
+    SYMLINK,
+    SYNC_DIRECTORY,
+    TRUNCATE,
+    TRY_LOCK,
+    UNLOCK,
+    VALIDATE_NO_SYMLINKS,
+    WALK,
+    WRITE_ALL_BYTES,
+    UNKNOWN,
+    ;
+
+    companion object {
+        fun fromLabel(label: String?): FilesystemOperation =
+            when (label) {
+                null -> UNKNOWN
+                "append" -> APPEND
+                "atomic-replace" -> ATOMIC_REPLACE
+                "atomic-replace-temp-verify" -> ATOMIC_REPLACE_TEMP_VERIFY
+                "close" -> CLOSE
+                "CloseHandle" -> CLOSE_HANDLE
+                "closed" -> CLOSED
+                "copy" -> COPY
+                "copy-metadata" -> COPY_METADATA
+                "CreateFileMappingW" -> CREATE_FILE_MAPPING
+                "create-temp" -> CREATE_TEMP_FILE
+                "create-temp-directory" -> CREATE_TEMP_DIRECTORY
+                "delete" -> DELETE
+                "DuplicateHandle" -> DUPLICATE_HANDLE
+                "fallocate-punch-hole" -> FALLOCATE_PUNCH_HOLE
+                "fcntl-unlock" -> FCNTL_UNLOCK
+                "fdatasync" -> FDATASYNC
+                "fdopendir" -> FDOPENDIR
+                "fstat" -> FSTAT
+                "fstat-open" -> FSTAT_OPEN
+                "F_PREALLOCATE" -> F_PREALLOCATE
+                "fsync" -> FSYNC
+                "fsync-directory" -> FSYNC_DIRECTORY
+                "ftruncate" -> FTRUNCATE
+                "ftruncate-preallocate" -> FTRUNCATE_PREALLOCATE
+                "F_FULLFSYNC" -> FULL_FILE_SYNC
+                "FlushFileBuffers" -> FLUSH_FILE_BUFFERS
+                "FlushViewOfFile" -> FLUSH_VIEW_OF_FILE
+                "hardlink" -> HARDLINK
+                "list" -> LIST
+                "lock" -> LOCK
+                "MapViewOfFile" -> MAP_VIEW_OF_FILE
+                "mmap" -> MEMORY_MAP
+                "mmap-direct-view" -> MEMORY_MAP_DIRECT_VIEW
+                "mmap-window-get" -> MEMORY_MAP_WINDOW_GET
+                "mmap-window-set" -> MEMORY_MAP_WINDOW_SET
+                "mkdir" -> MKDIR
+                "msync" -> MSYNC
+                "munmap" -> MUNMAP
+                "open" -> OPEN
+                "open-atomic-append" -> OPEN_ATOMIC_APPEND
+                "open-directory" -> OPEN_DIRECTORY
+                "open-directory-list" -> OPEN_DIRECTORY_LIST
+                "open-posix-raw-directory" -> OPEN_POSIX_RAW_DIRECTORY
+                "opendir" -> OPENDIR
+                "posix-directory-descriptor" -> POSIX_DIRECTORY_DESCRIPTOR
+                "posix_fallocate" -> POSIX_FALLOCATE
+                "posix-file-descriptor" -> POSIX_FILE_DESCRIPTOR
+                "pread" -> PREAD
+                "pwrite" -> PWRITE
+                "read-exact" -> READ_EXACT
+                "readlink" -> READLINK
+                "remove" -> REMOVE
+                "rename" -> RENAME
+                "rename-atomic" -> RENAME_ATOMIC
+                "replace-file" -> REPLACE_FILE
+                "same-file" -> SAME_FILE
+                "set-dos-attributes" -> SET_DOS_ATTRIBUTES
+                "set-posix-permissions" -> SET_POSIX_PERMISSIONS
+                "set-timestamps" -> SET_TIMESTAMPS
+                "size" -> SIZE
+                "stat" -> STAT
+                "symlink" -> SYMLINK
+                "sync-directory" -> SYNC_DIRECTORY
+                "truncate" -> TRUNCATE
+                "tryLock" -> TRY_LOCK
+                "unlock" -> UNLOCK
+                "validate-no-symlinks" -> VALIDATE_NO_SYMLINKS
+                "walk" -> WALK
+                "write-all-bytes" -> WRITE_ALL_BYTES
+                else -> UNKNOWN
+            }
+    }
 }
 
 /**
@@ -770,19 +949,33 @@ data class CopyOptions(
 /**
  * Structured filesystem failure.
  *
- * Use [code] for programmatic handling.
- * [operation] is diagnostic-only context and is not a stable cross-platform API:
- * it may reflect a high-level action, a backend-specific primitive, or a syscall label.
+ * Use [code] and [operationKind] for programmatic handling.
+ * [operation] remains a diagnostic label and may reflect a high-level action,
+ * a backend-specific primitive, or a syscall label.
+ * [platformError] carries raw platform diagnostics when the backend has them
+ * available, such as `errno`, Win32 error codes, or JVM exception type names.
  */
 open class FilesystemException(
     message: String,
     val path: Path? = null,
     val targetPath: Path? = null,
     val code: FilesystemErrorCode = FilesystemErrorCode.IO,
-    /** Diagnostic-only operation label; not stable for branching logic. */
+    /** Diagnostic label; use [operationKind] for stable branching logic. */
     val operation: String? = null,
+    val platformError: FilesystemPlatformError? = null,
     cause: Throwable? = null,
-) : RuntimeException(message, cause)
+) : RuntimeException(message, cause) {
+    val operationKind: FilesystemOperation = FilesystemOperation.fromLabel(operation)
+
+    val isRetryable: Boolean
+        get() = code.isRetryable
+
+    val isPermissionLike: Boolean
+        get() = code.isPermissionLike
+
+    val isNameResolutionLike: Boolean
+        get() = code.isNameResolutionLike
+}
 
 /**
  * Advisory range-lock semantics are platform dependent.

@@ -26,6 +26,7 @@ import platform.posix.system
 import platform.windows.CloseHandle
 import platform.windows.CreateFileW
 import platform.windows.ERROR_ACCESS_DENIED
+import platform.windows.ERROR_FILE_NOT_FOUND
 import platform.windows.FILE_ATTRIBUTE_REPARSE_POINT
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.FILETIME
@@ -45,6 +46,30 @@ class FilesystemWindowsNativeTest {
         assertTrue(rendered.isNotBlank())
         assertTrue(rendered.contains("win32=${ERROR_ACCESS_DENIED.toUInt()}"))
         assertTrue(rendered != "win32=${ERROR_ACCESS_DENIED.toUInt()}")
+    }
+
+    @Test
+    fun windowsErrorsExposeStructuredDiagnostics() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-diagnostics-")
+        try {
+            val missing = childOf(tempDir, "missing.bin")
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(missing)
+                }
+
+            assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
+            assertEquals(FilesystemOperation.OPEN, error.operationKind)
+            val platform = assertNotNull(error.platformError)
+            assertEquals(FilesystemPlatformErrorDomain.WINDOWS_WIN32, platform.domain)
+            assertEquals(ERROR_FILE_NOT_FOUND.toLong(), platform.rawCode)
+            assertTrue(error.isNameResolutionLike)
+            assertFalse(error.isPermissionLike)
+            assertFalse(error.isRetryable)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
     }
 
     @Test
@@ -113,7 +138,7 @@ class FilesystemWindowsNativeTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("symlink", error.operation)
+            assertEquals(FilesystemOperation.SYMLINK, error.operationKind)
             assertEquals(childOf(tempDir, "missing-target"), error.path)
             assertEquals(link, error.targetPath)
         } finally {
@@ -297,7 +322,7 @@ class FilesystemWindowsNativeTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("open", error.operation)
+            assertEquals(FilesystemOperation.OPEN, error.operationKind)
             assertEquals(link, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -357,7 +382,7 @@ class FilesystemWindowsNativeTest {
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertEquals("open-directory", error.operation)
+            assertEquals(FilesystemOperation.OPEN_DIRECTORY, error.operationKind)
             assertEquals(link, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -377,7 +402,7 @@ class FilesystemWindowsNativeTest {
                 }
 
             assertEquals(FilesystemErrorCode.IS_DIRECTORY, error.code)
-            assertEquals("open-atomic-append", error.operation)
+            assertEquals(FilesystemOperation.OPEN_ATOMIC_APPEND, error.operationKind)
             assertEquals(regionDir, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -401,7 +426,7 @@ class FilesystemWindowsNativeTest {
             }
 
         assertEquals(FilesystemErrorCode.ACCESS_DENIED, error.code)
-        assertEquals("stat", error.operation)
+        assertEquals(FilesystemOperation.STAT, error.operationKind)
         assertEquals(path, error.path)
     }
 
@@ -523,7 +548,7 @@ class FilesystemWindowsNativeTest {
             }
 
         assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
-        assertEquals("list", error.operation)
+        assertEquals(FilesystemOperation.LIST, error.operationKind)
         assertEquals(path, error.path)
     }
 

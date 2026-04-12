@@ -2772,6 +2772,11 @@ internal fun errnoException(
         targetPath = targetPath,
         code = filesystemErrorCodeForErrno(explicitErrno),
         operation = operation,
+        platformError =
+            FilesystemPlatformError(
+                domain = FilesystemPlatformErrorDomain.POSIX_ERRNO,
+                rawCode = explicitErrno.toLong(),
+            ),
     )
 }
 

@@ -2109,6 +2109,11 @@ private fun jvmFilesystemException(
         targetPath = targetPath,
         code = code,
         operation = operation,
+        platformError =
+            FilesystemPlatformError(
+                domain = FilesystemPlatformErrorDomain.JVM_EXCEPTION,
+                typeName = cause.javaClass.name,
+            ),
         cause = cause,
     )
 }
