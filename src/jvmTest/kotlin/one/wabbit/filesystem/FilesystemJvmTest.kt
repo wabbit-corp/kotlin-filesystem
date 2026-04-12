@@ -376,6 +376,59 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun windowsRootRelativePathsKeepTheirRootBoundary() {
+        assertEquals("\\", parentPathString("\\foo"))
+        assertEquals("\\foo", parentPathString("\\foo\\bar"))
+        assertNull(parentPathString("\\"))
+        assertEquals("foo", fileNameOfPathString("\\foo"))
+        assertEquals("\\foo", normalizeNofollowPathString("\\foo\\."))
+        assertEquals("\\foo\\child", childOf(Path("\\foo"), "child").toString())
+    }
+
+    @Test
+    fun windowsExtendedLengthRootsDoNotCollapsePastTheirBoundary() {
+        val driveRoot = "\\\\?\\C:\\"
+        val uncRoot = "\\\\?\\UNC\\server\\share"
+
+        assertEquals(driveRoot, parentPathString("${driveRoot}region"))
+        assertEquals("${driveRoot}region", parentPathString("${driveRoot}region\\r.0.0.mca"))
+        assertNull(parentPathString(driveRoot))
+        assertEquals("", fileNameOfPathString(driveRoot))
+
+        assertNull(parentPathString(uncRoot))
+        assertEquals("$uncRoot\\region", parentPathString("$uncRoot\\region\\r.0.0.mca"))
+        assertEquals("r.0.0.mca", fileNameOfPathString("$uncRoot\\region\\r.0.0.mca"))
+    }
+
+    @Test
+    fun windowsLexicalHelpersPreserveReservedNamesAndTrailingDotsAndSpaces() {
+        val parents =
+            listOf(
+                "C:\\region",
+                "\\\\server\\share\\region",
+                "\\\\?\\C:\\region",
+                "\\region",
+            )
+        val leaves =
+            listOf(
+                "CON",
+                "COM1.txt",
+                "trail.",
+                "trail ",
+                "name . ",
+            )
+
+        parents.forEach { parent ->
+            leaves.forEach { leaf ->
+                val path = childOf(Path(parent), leaf).toString()
+                assertEquals(parent, parentPathString(path), "$parent + $leaf")
+                assertEquals(leaf, fileNameOfPathString(path), "$parent + $leaf")
+                assertEquals(".$leaf.", defaultReplaceTempPrefixPathString(path, explicitPrefix = null), "$parent + $leaf")
+            }
+        }
+    }
+
+    @Test
     fun directoryOpsListAndWalkRegionTree() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-tree-")
         try {
@@ -1693,7 +1746,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun rejectAnyInPathIsHonoredByAllAncestorSensitivePathApis() {
+    fun rejectAnyInPathIsHonoredByAllPathBasedApisThatSupportIt() {
         data class Operation(
             val name: String,
             val run: (AncestorSymlinkFixture) -> Unit,
@@ -1702,6 +1755,9 @@ class FilesystemJvmTest {
 
         val operations =
             listOf(
+                Operation(name = "requireNoSymlinksInPath", run = { fixture ->
+                    Filesystem.requireNoSymlinksInPath(fixture.linkedFile)
+                }),
                 Operation(name = "stat", run = { fixture ->
                     Filesystem.stat(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
                 }),
@@ -1711,9 +1767,112 @@ class FilesystemJvmTest {
                 Operation(name = "stamp", run = { fixture ->
                     Filesystem.stamp(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
                 }),
+                Operation(name = "openDirectory", run = { fixture ->
+                    Filesystem.openDirectory(fixture.linkedDir, SymlinkPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openReadOnly", run = { fixture ->
+                    Filesystem.openReadOnly(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openReadWrite", run = { fixture ->
+                    Filesystem.openReadWrite(fixture.linkedFile, symlinkPolicy = SymlinkPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openWriteOnly", run = { fixture ->
+                    Filesystem.openWriteOnly(fixture.linkedFile, symlinkPolicy = SymlinkPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openAppend", run = { fixture ->
+                    Filesystem.openAppend(fixture.linkedFile, symlinkPolicy = SymlinkPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openAtomicAppend", run = { fixture ->
+                    Filesystem.openAtomicAppend(
+                        fixture.linkedFile,
+                        create = false,
+                        symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                    ).use {}
+                }),
+                Operation(name = "openRoot", run = { fixture ->
+                    Filesystem.openRoot(fixture.linkedDir, ResolutionPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "openAnchoredRoot", run = { fixture ->
+                    Filesystem.openAnchoredRoot(fixture.linkedDir, ResolutionPolicy.RejectAnyInPath).use {}
+                }),
+                Operation(name = "readAllBytes", run = { fixture ->
+                    Filesystem.readAllBytes(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
+                }),
                 Operation(name = "sameFile", run = { fixture ->
                     Filesystem.sameFile(fixture.linkedFile, fixture.realFile, SymlinkPolicy.RejectAnyInPath)
                 }),
+                Operation(
+                    name = "writeAllBytes",
+                    run = { fixture ->
+                        Filesystem.writeAllBytes(
+                            path = childOf(fixture.linkedDir, "written.bin"),
+                            bytes = "blocked".encodeToByteArray(),
+                            createParentDirectories = true,
+                            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("written.bin")))
+                    },
+                ),
+                Operation(
+                    name = "appendBytes",
+                    run = { fixture ->
+                        Filesystem.appendBytes(
+                            path = childOf(fixture.linkedDir, "append.bin"),
+                            bytes = "blocked".encodeToByteArray(),
+                            create = true,
+                            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("append.bin")))
+                    },
+                ),
+                Operation(
+                    name = "copyRejectSource",
+                    run = { fixture ->
+                        Filesystem.copy(
+                            source = fixture.linkedFile,
+                            target = Path(fixture.realFileNio.parent.resolve("copy-from-link.bin").toString()),
+                            options = CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("copy-from-link.bin")))
+                    },
+                ),
+                Operation(
+                    name = "copyRejectTarget",
+                    run = { fixture ->
+                        Filesystem.copy(
+                            source = fixture.realFile,
+                            target = childOf(fixture.linkedDir, "copy-to-link.bin"),
+                            options = CopyOptions(targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("copy-to-link.bin")))
+                    },
+                ),
+                Operation(
+                    name = "atomicReplace",
+                    run = { fixture ->
+                        Filesystem.atomicReplace(
+                            target = childOf(fixture.linkedDir, "atomic.bin"),
+                            options =
+                                ReplaceOptions(
+                                    createParentDirectories = true,
+                                    targetPathPolicy = ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH,
+                                ),
+                        ) { handle, _ ->
+                            handle.writeAllBytes("blocked".encodeToByteArray())
+                        }
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("atomic.bin")))
+                    },
+                ),
                 Operation(name = "setTimestamps", run = { fixture ->
                     Filesystem.setTimestamps(
                         fixture.linkedFile,
@@ -1742,6 +1901,26 @@ class FilesystemJvmTest {
                     ) {
                         error("listEach visitor should not run after ancestor symlink rejection")
                     }
+                }),
+                Operation(name = "listEntriesEach", run = { fixture ->
+                    Filesystem.listEntriesEach(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    ) {
+                        error("listEntriesEach visitor should not run after ancestor symlink rejection")
+                    }
+                }),
+                Operation(name = "listEntries", run = { fixture ->
+                    Filesystem.listEntries(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
+                }),
+                Operation(name = "listEntriesSorted", run = { fixture ->
+                    Filesystem.listEntriesSorted(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
                 }),
                 Operation(name = "list", run = { fixture ->
                     Filesystem.list(
@@ -3504,6 +3683,251 @@ class FilesystemJvmTest {
         assertEquals("verify-failure", error.message)
         assertTrue(calls.isEmpty())
         assertEquals(listOf("verify-failure"), error.suppressedExceptions.map { it.message })
+    }
+
+    @Test
+    fun atomicReplaceFailureMatrixCoversEachPrimaryPhase() {
+        val target = Path("/target/region/r.0.9.mca")
+        val temp = Path("/target/region/.r.0.9.mca.tmp")
+        val phases =
+            listOf(
+                "WRITER",
+                "METADATA",
+                "FILE_SYNC",
+                "VERIFY_BEFORE_MOVE",
+                "MOVE",
+                "DIRECTORY_SYNC",
+                "CLOSE_AFTER_MOVE",
+            )
+
+        phases.forEach { phase ->
+            val calls = mutableListOf<String>()
+            var verifyCalls = 0
+
+            val error =
+                assertFailsWith<IllegalStateException>("phase=$phase") {
+                    atomicReplaceImpl(
+                        target = target,
+                        options =
+                            ReplaceOptions(
+                                syncFile = phase == "FILE_SYNC",
+                                syncDirectory = phase == "DIRECTORY_SYNC",
+                                createParentDirectories = false,
+                                metadataPreservation =
+                                    if (phase == "METADATA") {
+                                        MetadataPreservationProfile.PERMISSIONS
+                                    } else {
+                                        MetadataPreservationProfile.NONE
+                                    },
+                            ),
+                        capabilities = {
+                            FilesystemCapabilities(
+                                dataOnlySync = CapabilitySupport.SUPPORTED,
+                                fullSync = CapabilitySupport.SUPPORTED,
+                                directorySync = CapabilitySupport.SUPPORTED,
+                                atomicReplace = CapabilitySupport.SUPPORTED,
+                                noReplaceMove = CapabilitySupport.SUPPORTED,
+                                atomicAppend = CapabilitySupport.SUPPORTED,
+                                noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                                replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                                preallocation = CapabilitySupport.UNSUPPORTED,
+                                holePunching = CapabilitySupport.UNSUPPORTED,
+                                rangeLocks = CapabilitySupport.UNSUPPORTED,
+                                memoryMap = CapabilitySupport.UNSUPPORTED,
+                                directMappedViews = CapabilitySupport.UNSUPPORTED,
+                                creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            )
+                        },
+                        stat = { path, _ ->
+                            when (path) {
+                                Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
+                                target ->
+                                    if (phase == "METADATA") {
+                                        FileMetadata(path, EntryType.FILE)
+                                    } else {
+                                        FileMetadata.missing(path)
+                                    }
+                                else -> FileMetadata.missing(path)
+                            }
+                        },
+                        createDirectories = { error("createDirectories should not run for phase $phase") },
+                        createTempFile = { _, _, _ ->
+                            TestAtomicReplaceTempFile(
+                                path = temp,
+                                onVerify = {
+                                    verifyCalls += 1
+                                    calls += "verify:$verifyCalls"
+                                    if (phase == "VERIFY_BEFORE_MOVE" && verifyCalls == 2) {
+                                        throw IllegalStateException("verify-before-move-failure")
+                                    }
+                                },
+                                delegate =
+                                    object : FileHandle {
+                                        override val path: Path = temp
+
+                                        override fun readAt(
+                                            offset: Long,
+                                            destination: ByteArray,
+                                            destinationOffset: Int,
+                                            byteCount: Int,
+                                        ): Int = 0
+
+                                        override fun writeAt(
+                                            offset: Long,
+                                            source: ByteArray,
+                                            sourceOffset: Int,
+                                            byteCount: Int,
+                                        ): Int = byteCount
+
+                                        override fun size(): Long = 0L
+
+                                        override fun truncate(size: Long) = Unit
+
+                                        override fun sync(mode: SyncMode) {
+                                            calls += "sync:$mode"
+                                            if (phase == "FILE_SYNC") {
+                                                throw IllegalStateException("file-sync-failure")
+                                            }
+                                        }
+
+                                        override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+                                        override fun punchHole(offset: Long, length: Long): HolePunchResult =
+                                            HolePunchResult.UNSUPPORTED
+
+                                        override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+                                        override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock =
+                                            error("not needed for test")
+
+                                        override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion =
+                                            error("not needed for test")
+
+                                        override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion =
+                                            error("not needed for test")
+
+                                        override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion =
+                                            error("not needed for test")
+
+                                        override fun close() {
+                                            calls += "close"
+                                            if (phase == "CLOSE_AFTER_MOVE") {
+                                                throw IllegalStateException("close-after-move-failure")
+                                            }
+                                        }
+                                    },
+                            )
+                        },
+                        copyFileMetadataToOpenHandle = { _, _, _, _, _, _ ->
+                            calls += "metadata"
+                            if (phase == "METADATA") {
+                                throw IllegalStateException("metadata-failure")
+                            }
+                            MetadataPreservationProfile.PERMISSIONS
+                        },
+                        move = { _, _, _, _ ->
+                            calls += "move"
+                            if (phase == "MOVE") {
+                                throw IllegalStateException("move-failure")
+                            }
+                        },
+                        syncDirectory = { path ->
+                            calls += "dirsync:$path"
+                            if (phase == "DIRECTORY_SYNC") {
+                                throw IllegalStateException("directory-sync-failure")
+                            }
+                        },
+                        delete = { path, _, _ ->
+                            calls += "delete:$path"
+                        },
+                    ) { _, _ ->
+                        calls += "writer"
+                        if (phase == "WRITER") {
+                            throw IllegalStateException("writer-failure")
+                        }
+                    }
+                }
+
+            val expectedMessage =
+                when (phase) {
+                    "WRITER" -> "writer-failure"
+                    "METADATA" -> "metadata-failure"
+                    "FILE_SYNC" -> "file-sync-failure"
+                    "VERIFY_BEFORE_MOVE" -> "verify-before-move-failure"
+                    "MOVE" -> "move-failure"
+                    "DIRECTORY_SYNC" -> "directory-sync-failure"
+                    "CLOSE_AFTER_MOVE" -> "close-after-move-failure"
+                    else -> error("Unexpected phase $phase")
+                }
+            assertEquals(expectedMessage, error.message, "phase=$phase")
+
+            val expectedCalls =
+                when (phase) {
+                    "WRITER" ->
+                        listOf(
+                            "writer",
+                            "close",
+                            "verify:1",
+                            "delete:$temp",
+                        )
+                    "METADATA" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "metadata",
+                            "close",
+                            "verify:2",
+                            "delete:$temp",
+                        )
+                    "FILE_SYNC" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "sync:FULL",
+                            "close",
+                            "verify:2",
+                            "delete:$temp",
+                        )
+                    "VERIFY_BEFORE_MOVE" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "verify:2",
+                            "close",
+                            "verify:3",
+                            "delete:$temp",
+                        )
+                    "MOVE" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "verify:2",
+                            "move",
+                            "close",
+                            "verify:3",
+                            "delete:$temp",
+                        )
+                    "DIRECTORY_SYNC" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "verify:2",
+                            "move",
+                            "dirsync:/target/region",
+                            "close",
+                        )
+                    "CLOSE_AFTER_MOVE" ->
+                        listOf(
+                            "writer",
+                            "verify:1",
+                            "verify:2",
+                            "move",
+                            "close",
+                        )
+                    else -> error("Unexpected phase $phase")
+                }
+            assertEquals(expectedCalls, calls, "phase=$phase")
+        }
     }
 
     @Test

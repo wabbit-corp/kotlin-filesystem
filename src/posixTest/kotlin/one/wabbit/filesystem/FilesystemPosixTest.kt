@@ -41,6 +41,7 @@ import platform.posix.O_WRONLY
 import platform.posix.SEEK_SET
 import platform.posix._exit
 import platform.posix.close as posixClose
+import platform.posix.dup2
 import platform.posix.errno
 import platform.posix.fcntl
 import platform.posix.fork
@@ -51,6 +52,7 @@ import platform.posix.open
 import platform.posix.pipe
 import platform.posix.read
 import platform.posix.symlink
+import platform.posix.system
 import platform.posix.usleep
 import platform.posix.waitpid
 import platform.posix.write
@@ -472,6 +474,37 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun anchoredDirectoryHandleContinuesToAddressTheOpenedDirectoryAfterRename() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-rename-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val renamedDir = childOf(tempDir, "region-old")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            val replacementFile = childOf(regionDir, "replacement.mca")
+            Filesystem.createDirectories(regionDir)
+            Filesystem.atomicReplaceBytes(regionFile, "original".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                Filesystem.move(regionDir, renamedDir, replaceExisting = false, atomic = false)
+                Filesystem.createDirectories(regionDir)
+                Filesystem.atomicReplaceBytes(replacementFile, "replacement".encodeToByteArray())
+
+                assertEquals(listOf(Path("r.0.0.mca")), directory.listSorted())
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("original".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("original", bytes.decodeToString())
+                }
+            }
+
+            assertTrue(Filesystem.exists(childOf(renamedDir, "r.0.0.mca")))
+            assertTrue(Filesystem.exists(replacementFile))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun posixOpenPathsSetCloseOnExecOnReturnedDescriptors() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-cloexec-")
         try {
@@ -508,6 +541,49 @@ class FilesystemPosixTest {
 
             PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
                 assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun posixOpenPathsDoNotLeakDescriptorsAcrossExec() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-exec-cloexec-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+
+            Filesystem.openReadWrite(regionFile).use { handle ->
+                assertFdClosedAcrossExec(handle.requirePosixFileDescriptor(), regionFile)
+            }
+            Filesystem.openAtomicAppend(regionFile).use { handle ->
+                assertFdClosedAcrossExec(handle.requirePosixFileDescriptor(), regionFile)
+            }
+            Filesystem.openPosixRawReadOnly(PosixRawPath.utf8(regionFile.toString())).use { handle ->
+                assertFdClosedAcrossExec(handle.requirePosixFileDescriptor(), regionFile)
+            }
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertFdClosedAcrossExec(directory.requirePosixDirectoryDescriptor(), regionDir)
+
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    assertFdClosedAcrossExec(handle.requirePosixFileDescriptor(), regionFile)
+                }
+                directory.openDirectory(Path("nested")).use { nested ->
+                    assertFdClosedAcrossExec(nested.requirePosixDirectoryDescriptor(), nestedDir)
+                }
+            }
+
+            Filesystem.openPosixRawDirectory(PosixRawPath.utf8(regionDir.toString())).use { directory ->
+                assertFdClosedAcrossExec(directory.requirePosixDirectoryDescriptor(), regionDir)
+            }
+
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+                assertFdClosedAcrossExec(tempFile.requirePosixFileDescriptor(), tempFile.path)
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -1372,6 +1448,46 @@ private fun assertFdClosed(fd: Int) {
     val flags = fcntl(fd, F_GETFD)
     assertEquals(-1, flags, "descriptor $fd should be closed")
     assertEquals(EBADF, errno, "descriptor $fd should fail with EBADF")
+}
+
+private fun assertFdClosedAcrossExec(
+    fd: Int,
+    file: Path,
+) {
+    val reportPipe = createPipePair()
+    val pid = fork()
+    when {
+        pid < 0 -> {
+            closePipePair(reportPipe)
+            throw FilesystemException(
+                "fork failed for $file",
+                path = file,
+                code = FilesystemErrorCode.IO,
+                operation = "fork-test-exec",
+            )
+        }
+
+        pid == 0 -> {
+            posixClose(reportPipe[0])
+            if (dup2(reportPipe[1], 1) < 0) {
+                _exit(1)
+            }
+            posixClose(reportPipe[1])
+
+            val status = system("if [ -e /dev/fd/$fd ]; then printf O; else printf C; fi")
+            _exit(if (status == 0) 0 else 1)
+        }
+
+        else -> {
+            posixClose(reportPipe[1])
+            try {
+                assertEquals('C'.code.toByte(), readPipeByte(reportPipe[0]), "descriptor $fd leaked across exec for $file")
+                waitForChildExit(pid, file)
+            } finally {
+                posixClose(reportPipe[0])
+            }
+        }
+    }
 }
 
 private fun setNonBlocking(fd: Int) {

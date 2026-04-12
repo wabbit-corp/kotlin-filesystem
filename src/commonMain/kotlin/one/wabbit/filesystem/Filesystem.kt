@@ -6545,7 +6545,8 @@ private fun lexicalPathStyle(path: String): LexicalPathStyle =
 private fun looksLikeWindowsPath(path: String): Boolean =
     isWindowsDevicePrefix(path) ||
         (path.length >= 2 && path[1] == ':') ||
-        (path.length >= 2 && isWindowsUncPrefix(path))
+        (path.length >= 2 && isWindowsUncPrefix(path)) ||
+        path.startsWith('\\')
 
 private fun isPathSeparator(
     value: Char,

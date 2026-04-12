@@ -422,6 +422,34 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun verifiedPathFallbackDirectoryHandleRejectsRetargetedPathsAfterRename() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-dir-handle-stale-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val renamedDir = childOf(tempDir, "region-old")
+            val originalFile = childOf(regionDir, "r.0.0.mca")
+            val replacementFile = childOf(regionDir, "replacement.mca")
+            Filesystem.createDirectories(regionDir)
+            Filesystem.atomicReplaceBytes(originalFile, "original".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                Filesystem.move(regionDir, renamedDir, replaceExisting = false, atomic = false)
+                Filesystem.createDirectories(regionDir)
+                Filesystem.atomicReplaceBytes(replacementFile, "replacement".encodeToByteArray())
+
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        directory.listSorted()
+                    }
+                assertEquals(FilesystemErrorCode.IO, error.code)
+                assertTrue(error.message?.contains("stale") == true)
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun openAtomicAppendReportsItsOwnOperationForDirectoryFailures() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-atomic-append-dir-")
         try {
