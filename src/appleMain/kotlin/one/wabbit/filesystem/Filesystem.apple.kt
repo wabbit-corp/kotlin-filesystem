@@ -226,13 +226,15 @@ private fun appleSetTimestamps(
             operation = "set-timestamps",
         )
     }
+    val accessed = accessedAt.toUnixTimestamp()
+    val modified = modifiedAt.toUnixTimestamp()
     if (
         kotlin_filesystem_apple_utimensat_set(
             path.toString(),
-            accessedAt.toEpochMilliseconds() / 1_000L,
-            (accessedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
-            modifiedAt.toEpochMilliseconds() / 1_000L,
-            (modifiedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
+            accessed.seconds,
+            accessed.nanoseconds,
+            modified.seconds,
+            modified.nanoseconds,
         ) != 0
     ) {
         throw errnoException("set-timestamps", path)

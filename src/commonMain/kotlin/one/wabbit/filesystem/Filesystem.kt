@@ -244,6 +244,32 @@ data class FileTimestamps(
     val changedAt: Instant? = null,
 )
 
+internal data class UnixTimestamp(
+    val seconds: Long,
+    val nanoseconds: Long,
+)
+
+internal fun Instant.toUnixTimestamp(): UnixTimestamp =
+    UnixTimestamp(
+        seconds = epochSeconds,
+        nanoseconds = nanosecondsOfSecond.toLong(),
+    )
+
+internal fun floorDivLong(
+    dividend: Long,
+    divisor: Long,
+): Long {
+    require(divisor > 0L) { "divisor must be > 0, got $divisor" }
+    val quotient = dividend / divisor
+    val remainder = dividend % divisor
+    return if (remainder != 0L && dividend < 0L) quotient - 1L else quotient
+}
+
+internal fun floorModLong(
+    dividend: Long,
+    divisor: Long,
+): Long = dividend - floorDivLong(dividend, divisor) * divisor
+
 data class FileTimestampUpdate(
     val createdAt: Instant? = null,
     val modifiedAt: Instant? = null,

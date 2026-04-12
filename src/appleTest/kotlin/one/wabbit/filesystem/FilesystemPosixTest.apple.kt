@@ -10,10 +10,16 @@ internal actual fun setPosixFileTimes(
     path: Path,
     instant: Instant,
 ) {
-    val epochMillis = instant.toEpochMilliseconds()
-    val seconds = epochMillis / 1_000L
-    val nanos = (epochMillis % 1_000L) * 1_000_000L
-    if (kotlin_filesystem_apple_utimensat_set(path.toString(), seconds, nanos, seconds, nanos) != 0) {
+    val timestamp = instant.toUnixTimestamp()
+    if (
+        kotlin_filesystem_apple_utimensat_set(
+            path.toString(),
+            timestamp.seconds,
+            timestamp.nanoseconds,
+            timestamp.seconds,
+            timestamp.nanoseconds,
+        ) != 0
+    ) {
         throw FilesystemException(
             "utimensat failed for $path",
             path = path,

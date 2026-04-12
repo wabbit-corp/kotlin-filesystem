@@ -1450,6 +1450,34 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun unixTimestampPreservesSubMillisecondAndPreEpochInstants() {
+        assertEquals(
+            UnixTimestamp(
+                seconds = -1L,
+                nanoseconds = 999_123_456L,
+            ),
+            Instant.fromEpochSeconds(-1L, 999_123_456L).toUnixTimestamp(),
+        )
+        assertEquals(
+            UnixTimestamp(
+                seconds = 1_700_000_000L,
+                nanoseconds = 123_456_789L,
+            ),
+            Instant.fromEpochSeconds(1_700_000_000L, 123_456_789L).toUnixTimestamp(),
+        )
+    }
+
+    @Test
+    fun jvmFileTimeConversionsPreserveSubMillisecondAndPreEpochInstants() {
+        val instant = Instant.fromEpochSeconds(-1L, 999_123_456L)
+
+        val fileTime = instant.toFileTime()
+
+        assertEquals(java.time.Instant.ofEpochSecond(-1L, 999_123_456L), fileTime.toInstant())
+        assertEquals(instant, fileTime.toInstantOrNull())
+    }
+
+    @Test
     fun openOptionsRejectReadOnlyCreateCombinations() {
         val createError =
             assertFailsWith<IllegalArgumentException> {

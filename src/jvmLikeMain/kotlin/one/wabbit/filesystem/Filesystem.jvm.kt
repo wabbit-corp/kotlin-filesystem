@@ -1837,10 +1837,16 @@ private fun tryReadJvmOpenMetadata(path: Path): FileMetadata? =
         null
     }
 
-private fun java.nio.file.attribute.FileTime.toInstantOrNull(): Instant? =
-    runCatching { Instant.fromEpochMilliseconds(toMillis()) }.getOrNull()
+internal fun java.nio.file.attribute.FileTime.toInstantOrNull(): Instant? =
+    runCatching {
+        val instant = toInstant()
+        Instant.fromEpochSeconds(instant.epochSecond, instant.nano.toLong())
+    }.getOrNull()
 
-private fun Instant.toFileTime(): FileTime = FileTime.fromMillis(toEpochMilliseconds())
+internal fun Instant.toFileTime(): FileTime =
+    FileTime.from(
+        java.time.Instant.ofEpochSecond(epochSeconds, nanosecondsOfSecond.toLong()),
+    )
 
 private fun jvmModeBitsFromPosixPermissions(permissions: Set<PosixFilePermission>): Int {
     var modeBits = 0

@@ -2609,12 +2609,16 @@ private fun fileTimeToInstant(
     if (fileTime == 0L) {
         return null
     }
-    val millis = (fileTime - WINDOWS_EPOCH_OFFSET_100NS) / 10_000L
-    return runCatching { Instant.fromEpochMilliseconds(millis) }.getOrNull()
+    val unixTicks = fileTime - WINDOWS_EPOCH_OFFSET_100NS
+    val seconds = floorDivLong(unixTicks, 10_000_000L)
+    val tickRemainder = floorModLong(unixTicks, 10_000_000L)
+    return runCatching { Instant.fromEpochSeconds(seconds, tickRemainder * 100L) }.getOrNull()
 }
 
 private fun instantToWindowsFileTime(instant: Instant): Long =
-    (instant.toEpochMilliseconds() * 10_000L) + WINDOWS_EPOCH_OFFSET_100NS
+    WINDOWS_EPOCH_OFFSET_100NS +
+        (instant.epochSeconds * 10_000_000L) +
+        (instant.nanosecondsOfSecond.toLong() / 100L)
 
 private fun windowsDosAttributes(attributes: UInt): DosFileAttributes =
     DosFileAttributes(
