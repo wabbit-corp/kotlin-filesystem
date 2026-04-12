@@ -127,8 +127,9 @@ Public mutation is intentionally narrower than inspection:
 - `DirectoryHandle` is the first step toward handle-based traversal, but strong race-resistant path
   security is not universal yet:
   - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise falls back to path-based child operations.
-  - Native POSIX currently keeps a real directory handle for enumeration and sync, but child opens/stat/create still route through lexical child paths.
+  - Native POSIX now routes directory-handle child stat/open/create work through handle-relative `openat`/`fstatat`/`mkdirat` operations, including the raw-name POSIX escape hatch for non-Unicode filenames.
   - Native Windows keeps a real directory handle, but child operations are still path-based until NT root-directory-relative opens are added.
+- Native Windows file identity now prefers `GetFileInformationByHandleEx(FileIdInfo)` and falls back to legacy handle indexes when the newer query is unavailable.
 - `CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself)` now copies the link entry itself instead of treating “no follow” as a path that usually fails at open time.
 - JVM/Android, POSIX, and native Windows all implement `createSymbolicLink(...)`, `readLink(...)`, and `createHardLink(...)`. Native Windows `readLink(...)` supports symbolic links and junctions by reading the underlying reparse-point target.
 
