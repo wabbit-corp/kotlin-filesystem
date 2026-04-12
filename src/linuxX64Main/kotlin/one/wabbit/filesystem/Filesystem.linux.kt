@@ -5,24 +5,38 @@ package one.wabbit.filesystem
 import one.wabbit.filesystem.linux_clone.kotlin_filesystem_linux_ficlone
 import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_empty_path
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_follow
 import kotlinx.cinterop.ULongVar
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.get
 import kotlinx.cinterop.set
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
+import kotlin.random.Random
 import kotlin.time.Instant
 import one.wabbit.filesystem.statx.kotlin_filesystem_statx_btime
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_linkat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_o_tmpfile
+import platform.posix.EACCES
+import platform.posix.EEXIST
+import platform.posix.EISDIR
 import platform.posix.EINVAL
 import platform.posix.ELOOP
+import platform.posix.ENOENT
 import platform.posix.ENOTSUP
 import platform.posix.ENOTTY
 import platform.posix.ENOSYS
 import platform.posix.EOPNOTSUPP
+import platform.posix.EPERM
 import platform.posix.EXDEV
 import platform.posix.O_APPEND
 import platform.posix.O_CLOEXEC
@@ -37,15 +51,19 @@ import platform.posix.O_WRONLY
 import platform.posix.close as posixClose
 import platform.posix.errno
 import platform.posix.fdatasync
+import platform.posix.fstat
 import platform.posix.open as posixOpen
 import platform.posix.posix_fallocate
 import platform.posix.syscall
 import platform.posix.stat as PosixStat
 
 private const val SYS_FALLOCATE_LINUX_X64: Long = 285L
+private const val SYS_GETRANDOM_LINUX_X64: Long = 318L
 private const val SYS_OPENAT2_LINUX_X64: Long = 437L
 private const val FALLOC_FL_KEEP_SIZE: Int = 0x01
 private const val FALLOC_FL_PUNCH_HOLE: Int = 0x02
+private const val LINUX_TEMP_TOKEN_BYTE_COUNT: Int = 16
+private const val LINUX_TMPFILE_LINK_ATTEMPTS: Int = 128
 private const val RESOLVE_NO_SYMLINKS_LINUX: ULong = 0x04u
 private const val RESOLVE_BENEATH_LINUX: ULong = 0x08u
 private const val RESOLVE_IN_ROOT_LINUX: ULong = 0x10u
@@ -143,7 +161,8 @@ internal actual object PlatformFilesystem {
         suffix: String,
         creationAttributes: CreationAttributes,
     ): AtomicReplaceTempFile =
-        delegate.createAtomicReplaceTempFile(directory, prefix, suffix, creationAttributes)
+        linuxCreateAtomicReplaceTempFileOrNull(directory, prefix, suffix, creationAttributes)
+            ?: delegate.createAtomicReplaceTempFile(directory, prefix, suffix, creationAttributes)
 
     actual fun openAtomicAppend(
         path: Path,
@@ -458,6 +477,49 @@ private fun linuxOpenAt2(
     }
 }
 
+private fun linuxCreateAtomicReplaceTempFileOrNull(
+    directory: Path,
+    prefix: String,
+    suffix: String,
+    creationAttributes: CreationAttributes,
+): AtomicReplaceTempFile? {
+    val tmpfileFlag = kotlin_filesystem_posix_o_tmpfile()
+    if (tmpfileFlag == 0) {
+        return null
+    }
+
+    val advisoryPath = linuxTempCandidatePath(directory, prefix, suffix)
+    val creationMode = posixFileCreationMode(advisoryPath, creationAttributes, "create-temp")
+    val fd =
+        openPosixDescriptorWithCloseOnExec(
+            path = directory,
+            flags = O_RDWR or tmpfileFlag,
+            operation = "create-temp",
+        ) { openFlags ->
+            posixOpen(directory.toString(), openFlags, creationMode)
+        }
+    if (fd < 0) {
+        val error = errno
+        if (linuxTmpfileFallbackError(error)) {
+            return null
+        }
+        throw errnoException("create-temp", advisoryPath, error)
+    }
+
+    try {
+        return LinuxUnnamedAtomicReplaceTempFile(
+            delegate = PosixFileHandle(advisoryPath, fd, ::linuxDataSync, ::linuxFullSync, ::linuxPreallocate, ::linuxPunchHole),
+            initialIdentity = linuxHandleIdentity(advisoryPath, fd),
+            directory = directory,
+            prefix = prefix,
+            suffix = suffix,
+        )
+    } catch (t: Throwable) {
+        posixClose(fd)
+        throw t
+    }
+}
+
 private fun linuxCloneFileToOpenHandle(
     source: Path,
     sourceHandle: ReadableFileHandle,
@@ -479,6 +541,75 @@ private fun linuxCloneFileToOpenHandle(
         EXDEV,
         -> false
         else -> throw errnoException("clone", source, error, targetPath = target)
+    }
+}
+
+private fun linuxHandleIdentity(
+    path: Path,
+    fd: Int,
+): FileIdentity? =
+    memScoped {
+        val info = alloc<PosixStat>()
+        if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
+            throw errnoException("fstat", path)
+        }
+        linuxMetadata(path, info, true).fileIdentity
+    }
+
+private class LinuxUnnamedAtomicReplaceTempFile(
+    internal val delegate: PosixFileHandle,
+    private val initialIdentity: FileIdentity?,
+    private val directory: Path,
+    private val prefix: String,
+    private val suffix: String,
+) : AtomicReplaceTempFile, PosixDescriptorHandle, FileHandle by delegate {
+    private var materializedPath: Path? = null
+
+    override val fd: Int
+        get() = delegate.fd
+
+    override val namespacePathOrNull: Path?
+        get() = materializedPath
+
+    override fun verifyPathStillMatches() {
+        val currentPath = materializedPath ?: return
+        val current = PlatformFilesystem.stat(currentPath, followSymlinks = false)
+        if (!current.exists) {
+            throw FilesystemException(
+                "Atomic replace temp file no longer exists at $currentPath",
+                path = currentPath,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+        if (initialIdentity != null && current.fileIdentity != initialIdentity) {
+            throw FilesystemException(
+                "Atomic replace temp path no longer refers to the opened file: $currentPath",
+                path = currentPath,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+    }
+
+    override fun publishToTarget(
+        target: Path,
+        capability: CapabilityGuarantee,
+        fallback: AtomicMoveFallback,
+        move: (Path, Path, Boolean, Boolean) -> Unit,
+    ): AtomicReplaceResult {
+        val source =
+            materializedPath ?: linuxMaterializeUnnamedTempFile(delegate.fd, directory, prefix, suffix).also {
+                materializedPath = it
+            }
+        verifyPathStillMatches()
+        return performAtomicReplaceMove(
+            source = source,
+            target = target,
+            capability = capability,
+            fallback = fallback,
+            move = move,
+        )
     }
 }
 
@@ -728,4 +859,151 @@ private fun linuxPunchHole(
             HolePunchResult.UNSUPPORTED
         else -> throw errnoException("fallocate-punch-hole", path)
     }
+}
+
+private fun linuxTmpfileFallbackError(error: Int): Boolean =
+    error == ENOSYS ||
+        error == EOPNOTSUPP ||
+        error == ENOTSUP ||
+        error == EINVAL ||
+        error == ENOENT ||
+        error == EISDIR
+
+private fun linuxMaterializeUnnamedTempFile(
+    fd: Int,
+    directory: Path,
+    prefix: String,
+    suffix: String,
+): Path {
+    repeat(LINUX_TMPFILE_LINK_ATTEMPTS) {
+        val candidate = linuxTempCandidatePath(directory, prefix, suffix)
+        val linked = linuxLinkUnnamedTempFile(fd, candidate)
+        if (linked) {
+            return candidate
+        }
+    }
+
+    throw FilesystemException(
+        "Failed to materialize unnamed temp file under $directory after $LINUX_TMPFILE_LINK_ATTEMPTS attempts",
+        path = directory,
+        code = FilesystemErrorCode.IO,
+        operation = "atomic-replace-publish",
+    )
+}
+
+private fun linuxLinkUnnamedTempFile(
+    fd: Int,
+    candidate: Path,
+): Boolean {
+    if (linuxLinkUnnamedTempViaEmptyPath(fd, candidate)) {
+        return true
+    }
+    return linuxLinkUnnamedTempViaProcFd(fd, candidate)
+}
+
+private fun linuxLinkUnnamedTempViaEmptyPath(
+    fd: Int,
+    candidate: Path,
+): Boolean {
+    val emptyPath = byteArrayOf(0)
+    val candidateBytes = candidate.toString().encodeToByteArray() + byteArrayOf(0)
+    val rc =
+        emptyPath.usePinned { emptyPinned ->
+            candidateBytes.usePinned { candidatePinned ->
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_linkat(
+                        fd,
+                        emptyPinned.addressOf(0).reinterpret(),
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        candidatePinned.addressOf(0).reinterpret(),
+                        kotlin_filesystem_posix_at_empty_path(),
+                    )
+                }
+            }
+        }
+    if (rc == 0) {
+        return true
+    }
+
+    return when (val error = errno) {
+        EEXIST -> false
+        EPERM, EACCES, EINVAL, ENOENT -> false
+        else -> throw errnoException("atomic-replace-publish", candidate, error)
+    }
+}
+
+private fun linuxLinkUnnamedTempViaProcFd(
+    fd: Int,
+    candidate: Path,
+): Boolean {
+    val sourcePath = "/proc/self/fd/$fd"
+    val sourceBytes = sourcePath.encodeToByteArray() + byteArrayOf(0)
+    val candidateBytes = candidate.toString().encodeToByteArray() + byteArrayOf(0)
+    val rc =
+        sourceBytes.usePinned { sourcePinned ->
+            candidateBytes.usePinned { candidatePinned ->
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_linkat(
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        sourcePinned.addressOf(0).reinterpret(),
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        candidatePinned.addressOf(0).reinterpret(),
+                        kotlin_filesystem_posix_at_symlink_follow(),
+                    )
+                }
+            }
+        }
+    if (rc == 0) {
+        return true
+    }
+
+    return when (val error = errno) {
+        EEXIST -> false
+        else -> throw errnoException("atomic-replace-publish", Path(sourcePath), error, targetPath = candidate)
+    }
+}
+
+private fun linuxTempCandidatePath(
+    directory: Path,
+    prefix: String,
+    suffix: String,
+): Path = childOf(directory, "$prefix${linuxRandomHexToken()}$suffix")
+
+private fun linuxRandomHexToken(): String {
+    val bytes = ByteArray(LINUX_TEMP_TOKEN_BYTE_COUNT)
+    if (!linuxFillRandom(bytes)) {
+        Random.Default.nextBytes(bytes)
+    }
+    return buildString(bytes.size * 2) {
+        bytes.forEach { value ->
+            append((value.toInt() and 0xFF).toString(16).padStart(2, '0'))
+        }
+    }
+}
+
+private fun linuxFillRandom(bytes: ByteArray): Boolean {
+    var offset = 0
+    while (offset < bytes.size) {
+        val count =
+            bytes.usePinned { pinned ->
+                retryPosixSsizeCall {
+                    syscall(
+                        SYS_GETRANDOM_LINUX_X64,
+                        pinned.addressOf(offset),
+                        (bytes.size - offset).toLong(),
+                        0,
+                    )
+                }
+            }
+        if (count < 0L) {
+            return when (errno) {
+                ENOSYS,
+                EINVAL,
+                -> false
+                else -> throw errnoException("getrandom", Path("/dev/urandom"))
+            }
+        }
+        offset += count.toInt()
+    }
+    return true
 }

@@ -22,7 +22,7 @@ Current feature set:
 - convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
 - `copyResult(...)`, sparse-aware `copySparseResult(...)`, and best-effort `cloneOrCopyResult(...)` helpers with `CopyResult` reporting
 - first-class `copyTree(...)`, `syncTree(...)`, and `replaceTree(...)` helpers with `TreeTransferOptions` / `TreeTransferResult` reporting
-- crash-safe temp-file replace with atomic rename where supported
+- crash-safe temp-file replace with atomic rename where supported; Linux now prefers unnamed `O_TMPFILE` staging when the running kernel and filesystem allow it
 - file sync, data sync, and directory sync with explicit capability reporting
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
 - replace durability reporting that distinguishes full crash durability from platforms without parent-directory durability
@@ -65,6 +65,11 @@ Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the calle
 which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
 was atomic or whether a non-atomic fallback was used after an atomic attempt, and also reports the
 requested-vs-applied metadata preservation outcome for the temp-file replay phase.
+
+The primary `atomicReplace(...)` writer overload is now handle-only. The older `(handle, tempPath)`
+overload still exists for compatibility, but that `tempPath` is advisory only and may not name a
+visible filesystem entry. On Linux, unnamed `O_TMPFILE` staging means the replacement inode can
+stay out of the directory namespace until the final publish step.
 
 `ReplaceOptions.targetPathPolicy` is the symlink-sensitive replace knob. The default
 `REPLACE_PATH_ENTRY` matches actual rename/replace semantics: the library replaces the target
@@ -170,6 +175,7 @@ Public mutation is intentionally narrower than inspection:
   - directory sync
   - `statx`-backed creation timestamps where available
   - `FICLONE`-backed clone/reflink attempts in `cloneOrCopy(...)` when the mounted filesystem supports them
+  - unnamed `O_TMPFILE` staging for `atomicReplace(...)` when the mounted filesystem supports it, with late `linkat(...)` publication
   - sparse hole punching
 - Native Windows reports directory sync as unsupported. `atomicReplace` is available there, but `replaceDurability` is `NO_DIRECTORY_DURABILITY` because native replace cannot be paired with an honest parent-directory sync.
 - Native Windows and Windows-hosted JVM still attempt atomic replace moves first when the runtime

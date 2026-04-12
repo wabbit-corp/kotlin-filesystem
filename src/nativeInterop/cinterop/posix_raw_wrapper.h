@@ -54,12 +54,46 @@ static inline int kotlin_filesystem_posix_symlink(
     return symlink((const char *)target, (const char *)linkpath);
 }
 
+static inline int kotlin_filesystem_posix_linkat(
+    int olddirfd,
+    const uint8_t *oldpath,
+    int newdirfd,
+    const uint8_t *newpath,
+    int flags
+) {
+    return linkat(olddirfd, (const char *)oldpath, newdirfd, (const char *)newpath, flags);
+}
+
 static inline int kotlin_filesystem_posix_at_symlink_nofollow(void) {
     return AT_SYMLINK_NOFOLLOW;
 }
 
+static inline int kotlin_filesystem_posix_at_symlink_follow(void) {
+#ifdef AT_SYMLINK_FOLLOW
+    return AT_SYMLINK_FOLLOW;
+#else
+    return 0;
+#endif
+}
+
+static inline int kotlin_filesystem_posix_at_empty_path(void) {
+#ifdef AT_EMPTY_PATH
+    return AT_EMPTY_PATH;
+#else
+    return 0;
+#endif
+}
+
 static inline int kotlin_filesystem_posix_at_fdcwd(void) {
     return AT_FDCWD;
+}
+
+static inline int kotlin_filesystem_posix_o_tmpfile(void) {
+#ifdef O_TMPFILE
+    return O_TMPFILE;
+#else
+    return 0;
+#endif
 }
 
 static inline int kotlin_filesystem_posix_mkstemp(

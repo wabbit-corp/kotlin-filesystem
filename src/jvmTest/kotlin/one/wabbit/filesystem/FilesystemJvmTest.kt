@@ -3319,6 +3319,84 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun atomicReplaceSupportsTempFilesWithoutVisibleNamespacePathUntilPublish() {
+        val advisoryTemp = Path("/target/region/.advisory-only.tmp")
+        val latePublishedTemp = Path("/target/region/.late-published.tmp")
+        val target = Path("/target/region/r.0.5.mca")
+        val calls = mutableListOf<String>()
+
+        val result =
+            atomicReplaceImpl(
+                target = target,
+                options =
+                    ReplaceOptions(
+                        syncFile = false,
+                        syncDirectory = false,
+                        createParentDirectories = false,
+                    ),
+                capabilities = {
+                    FilesystemCapabilities(
+                        dataOnlySync = CapabilitySupport.SUPPORTED,
+                        fullSync = CapabilitySupport.SUPPORTED,
+                        directorySync = CapabilitySupport.UNSUPPORTED,
+                        atomicReplace = CapabilitySupport.SUPPORTED,
+                        noReplaceMove = CapabilitySupport.SUPPORTED,
+                        atomicAppend = CapabilitySupport.SUPPORTED,
+                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                        preallocation = CapabilitySupport.UNSUPPORTED,
+                        holePunching = CapabilitySupport.UNSUPPORTED,
+                        rangeLocks = CapabilitySupport.UNSUPPORTED,
+                        memoryMap = CapabilitySupport.UNSUPPORTED,
+                        directMappedViews = CapabilitySupport.UNSUPPORTED,
+                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    )
+                },
+                createDirectories = { error("not expected") },
+                createTempFile = { _, _, _ ->
+                    TestAtomicReplaceTempFile(
+                        path = advisoryTemp,
+                        namespacePath = null,
+                        onPublish = { publishTarget, capability, fallback, move ->
+                            calls += "publish:$publishTarget"
+                            performAtomicReplaceMove(
+                                source = latePublishedTemp,
+                                target = publishTarget,
+                                capability = capability,
+                                fallback = fallback,
+                                move = move,
+                            )
+                        },
+                        onCleanup = {
+                            calls += "cleanup"
+                        },
+                    ).also {
+                        calls += "temp"
+                    }
+                },
+                move = { source, destination, _, atomic ->
+                    calls += "move:$source->$destination:$atomic"
+                },
+                syncDirectory = { error("directory sync should be skipped") },
+                delete = { path, _, _ -> calls += "delete:$path" },
+            ) { handle ->
+                calls += "writer:${handle.path}"
+            }
+
+        assertEquals(
+            listOf(
+                "temp",
+                "writer:/target/region/.advisory-only.tmp",
+                "publish:/target/region/r.0.5.mca",
+                "move:/target/region/.late-published.tmp->/target/region/r.0.5.mca:true",
+            ),
+            calls,
+        )
+        assertEquals(AtomicReplaceMoveMode.ATOMIC, result.moveMode)
+        assertTrue(result.attemptedAtomicMove)
+    }
+
+    @Test
     fun atomicReplaceReportsRequestedButUnappliedMetadataWhenExistingTargetIsNotRegularFile() {
         data class Case(
             val name: String,
@@ -4696,10 +4774,36 @@ private class TestFailureFileHandle(
 private class TestAtomicReplaceTempFile(
     override val path: Path,
     private val delegate: FileHandle = TestFailureFileHandle(),
+    private val namespacePath: Path? = path,
     private val onVerify: () -> Unit = {},
+    private val onPublish:
+        (
+            target: Path,
+            capability: CapabilityGuarantee,
+            fallback: AtomicMoveFallback,
+            move: (Path, Path, Boolean, Boolean) -> Unit,
+        ) -> AtomicReplaceResult = { target, capability, fallback, move ->
+            performAtomicReplaceMove(path, target, capability, fallback, move)
+        },
+    private val onCleanup: () -> Unit = {},
 ) : AtomicReplaceTempFile, FileHandle by delegate {
+    override val namespacePathOrNull: Path?
+        get() = namespacePath
+
     override fun verifyPathStillMatches() {
         onVerify()
+    }
+
+    override fun publishToTarget(
+        target: Path,
+        capability: CapabilityGuarantee,
+        fallback: AtomicMoveFallback,
+        move: (Path, Path, Boolean, Boolean) -> Unit,
+    ): AtomicReplaceResult = onPublish(target, capability, fallback, move)
+
+    override fun cleanupAfterFailure(delete: (Path, Boolean, Boolean) -> Unit) {
+        onCleanup()
+        super.cleanupAfterFailure(delete)
     }
 }
 

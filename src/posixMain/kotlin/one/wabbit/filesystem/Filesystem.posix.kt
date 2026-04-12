@@ -381,10 +381,7 @@ internal fun DirectoryHandle.requirePosixDirectoryDescriptor(): Int =
 
 private fun posixFileDescriptorOf(handle: OpenFileHandle): Int? =
     when (handle) {
-        is PosixFileHandle -> handle.fd
-        is PosixRawFileHandleDelegate -> handle.delegate.fd
-        is PosixAtomicAppendingFileHandle -> handle.fd
-        is PosixAtomicReplaceTempFile -> handle.delegate.fd
+        is PosixDescriptorHandle -> handle.fd
         else -> null
     }
 
@@ -1723,9 +1720,12 @@ internal class PosixDirectoryHandle(
 private class PosixRawFileHandleDelegate(
     internal val delegate: PosixFileHandle,
     override val rawPath: PosixRawPath,
-) : PosixRawFileHandle, FileHandle by delegate {
+) : PosixRawFileHandle, PosixDescriptorHandle, FileHandle by delegate {
     override val path: Path
         get() = delegate.path
+
+    override val fd: Int
+        get() = delegate.fd
 }
 
 private fun importPosixReadableDescriptor(
@@ -2002,7 +2002,7 @@ internal class PosixFileHandle(
 
 internal class PosixAtomicAppendingFileHandle(
     override val path: Path,
-    internal val fd: Int,
+    override val fd: Int,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
     private val closeAction: (Int) -> Unit = { importedFd ->
@@ -2010,7 +2010,7 @@ internal class PosixAtomicAppendingFileHandle(
             throw errnoException("close", path)
         }
     },
-) : AtomicAppendingFileHandle {
+) : AtomicAppendingFileHandle, PosixDescriptorHandle {
     private val lifecycle = HandleLifecycleState()
 
     override fun size(): Long {
@@ -2064,7 +2064,10 @@ internal class PosixAtomicAppendingFileHandle(
 private class PosixAtomicReplaceTempFile(
     internal val delegate: PosixFileHandle,
     private val initialIdentity: FileIdentity?,
-) : AtomicReplaceTempFile, FileHandle by delegate {
+) : AtomicReplaceTempFile, PosixDescriptorHandle, FileHandle by delegate {
+    override val fd: Int
+        get() = delegate.fd
+
     override fun verifyPathStillMatches() {
         val current = PlatformFilesystem.stat(path, followSymlinks = false)
         if (!current.exists) {
@@ -2949,7 +2952,13 @@ internal inline fun openPosixDescriptorWithCloseOnExec(
 ): Int {
     val cloexecFd = retryPosixIntCall { openWithFlags(flags or O_CLOEXEC) }
     if (cloexecFd >= 0) {
-        return cloexecFd
+        try {
+            ensurePosixCloseOnExec(path, cloexecFd, operation)
+            return cloexecFd
+        } catch (t: Throwable) {
+            posixClose(cloexecFd)
+            throw t
+        }
     }
     if (errno != EINVAL) {
         return -1
@@ -3164,8 +3173,7 @@ private fun posixTempTemplateResultPath(buffer: ByteArray): Path {
 
 private fun posixFileDescriptorOf(handle: OpenFileHandle?): Int? =
     when (handle) {
-        is PosixFileHandle -> handle.fd
-        is PosixAtomicReplaceTempFile -> handle.delegate.fd
+        is PosixDescriptorHandle -> handle.fd
         else -> null
     }
 

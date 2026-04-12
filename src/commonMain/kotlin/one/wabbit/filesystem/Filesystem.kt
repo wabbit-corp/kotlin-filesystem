@@ -2511,9 +2511,29 @@ interface FilesystemProvider {
     fun atomicReplace(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle) -> Unit,
+    )
+
+    @Deprecated(
+        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
+        replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
+    )
+    fun atomicReplace(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle, Path) -> Unit,
     )
 
+    fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle) -> Unit,
+    ): AtomicReplaceResult
+
+    @Deprecated(
+        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
+        replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
+    )
     fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
@@ -3515,13 +3535,25 @@ object Filesystem {
     fun atomicReplace(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
+        writer: (FileHandle) -> Unit,
     ) {
         atomicReplaceResult(
             target = target,
             options = options,
             writer = writer,
         )
+    }
+
+    @Deprecated(
+        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
+        replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
+    )
+    fun atomicReplace(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle, Path) -> Unit,
+    ) {
+        atomicReplace(target, options) { handle -> writer(handle, handle.path) }
     }
 
     /**
@@ -3536,7 +3568,7 @@ object Filesystem {
     fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
+        writer: (FileHandle) -> Unit,
     ): AtomicReplaceResult =
         atomicReplaceImpl(
             target = target,
@@ -3550,6 +3582,17 @@ object Filesystem {
             delete = ::delete,
             writer = writer,
         )
+
+    @Deprecated(
+        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
+        replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
+    )
+    fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle, Path) -> Unit,
+    ): AtomicReplaceResult =
+        atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }
 
     /**
      * Convenience wrapper around [atomicReplace] that writes [bytes] to the replacement temp file.
@@ -3570,7 +3613,7 @@ object Filesystem {
         bytes: ByteArray,
         options: ReplaceOptions = ReplaceOptions(),
     ): AtomicReplaceResult =
-        atomicReplaceResult(target, options) { handle, _ ->
+        atomicReplaceResult(target, options) { handle ->
             handle.writeFullyAt(0L, bytes)
             handle.truncate(bytes.size.toLong())
         }
@@ -4106,10 +4149,24 @@ object LocalFileSystem : FilesystemProvider {
     override fun atomicReplace(
         target: Path,
         options: ReplaceOptions,
+        writer: (FileHandle) -> Unit,
+    ) {
+        Filesystem.atomicReplace(target, options, writer)
+    }
+
+    override fun atomicReplace(
+        target: Path,
+        options: ReplaceOptions,
         writer: (FileHandle, Path) -> Unit,
     ) {
         Filesystem.atomicReplace(target, options, writer)
     }
+
+    override fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions,
+        writer: (FileHandle) -> Unit,
+    ): AtomicReplaceResult = Filesystem.atomicReplaceResult(target, options, writer)
 
     override fun atomicReplaceResult(
         target: Path,
@@ -4207,7 +4264,34 @@ internal class DefaultAppendingFileHandle(
 }
 
 internal interface AtomicReplaceTempFile : FileHandle {
+    val namespacePathOrNull: Path?
+        get() = path
+
     fun verifyPathStillMatches()
+
+    fun publishToTarget(
+        target: Path,
+        capability: CapabilityGuarantee,
+        fallback: AtomicMoveFallback,
+        move: (Path, Path, Boolean, Boolean) -> Unit,
+    ): AtomicReplaceResult {
+        val source = checkNotNull(namespacePathOrNull) {
+            "Atomic replace temp file for $path does not have a visible namespace path to publish"
+        }
+        return performAtomicReplaceMove(
+            source = source,
+            target = target,
+            capability = capability,
+            fallback = fallback,
+            move = move,
+        )
+    }
+
+    fun cleanupAfterFailure(delete: (Path, Boolean, Boolean) -> Unit) {
+        val cleanupPath = namespacePathOrNull ?: return
+        verifyPathStillMatches()
+        delete(cleanupPath, false, true)
+    }
 }
 
 internal fun preserveCopiedFileMetadata(
@@ -4262,6 +4346,67 @@ internal fun preserveCopiedFileMetadata(
                 target,
                 followSourceSymlinks,
                 followTargetSymlinks,
+                preservation,
+            ).intersect(preservation),
+    )
+}
+
+internal fun preserveAtomicReplaceTempMetadata(
+    source: Path,
+    targetTemp: AtomicReplaceTempFile,
+    targetHandle: WritableFileHandle,
+    preservation: MetadataPreservationProfile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadataByPath:
+        (
+            Path,
+            Path,
+            Boolean,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+): MetadataPreservationResult {
+    if (preservation.isEmpty) {
+        return MetadataPreservationResult.NONE
+    }
+    val appliedByHandle =
+        copyFileMetadataToOpenHandle(
+            source,
+            null,
+            targetTemp.path,
+            targetHandle,
+            false,
+            preservation,
+        )
+    if (appliedByHandle != null) {
+        return MetadataPreservationResult(
+            requested = preservation,
+            applied = appliedByHandle.intersect(preservation),
+        )
+    }
+    val targetPath = targetTemp.namespacePathOrNull
+    if (targetPath == null) {
+        return MetadataPreservationResult(
+            requested = preservation,
+            applied = MetadataPreservationProfile.NONE,
+        )
+    }
+    return MetadataPreservationResult(
+        requested = preservation,
+        applied =
+            copyFileMetadataByPath(
+                source,
+                targetPath,
+                false,
+                true,
                 preservation,
             ).intersect(preservation),
     )
@@ -4510,6 +4655,43 @@ internal fun atomicReplaceImpl(
         capabilities = capabilities,
         stat = stat,
         createDirectories = createDirectories,
+        createTempFile = createTempFile,
+        copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
+        copyFileMetadata = copyFileMetadata,
+        move = move,
+        syncDirectory = syncDirectory,
+        delete = delete,
+        writer = { handle -> writer(handle, handle.path) },
+    )
+
+internal fun atomicReplaceImpl(
+    target: Path,
+    options: ReplaceOptions,
+    capabilities: () -> FilesystemCapabilities,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
+    createDirectories: (Path) -> Unit,
+    createTempFile: (Path, String, String) -> AtomicReplaceTempFile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    move: (Path, Path, Boolean, Boolean) -> Unit,
+    syncDirectory: (Path) -> Unit,
+    delete: (Path, Boolean, Boolean) -> Unit,
+    writer: (FileHandle) -> Unit,
+): AtomicReplaceResult =
+    atomicReplaceImpl(
+        target = target,
+        options = options,
+        capabilities = capabilities,
+        stat = stat,
+        createDirectories = createDirectories,
         createTempFile = { directory, prefix, suffix, _ ->
             createTempFile(directory, prefix, suffix)
         },
@@ -4542,6 +4724,43 @@ internal fun atomicReplaceImpl(
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
     writer: (FileHandle, Path) -> Unit,
+): AtomicReplaceResult =
+    atomicReplaceImpl(
+        target = target,
+        options = options,
+        capabilities = capabilities,
+        stat = stat,
+        createDirectories = createDirectories,
+        createTempFile = createTempFile,
+        copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
+        copyFileMetadata = copyFileMetadata,
+        move = move,
+        syncDirectory = syncDirectory,
+        delete = delete,
+        writer = { handle -> writer(handle, handle.path) },
+    )
+
+internal fun atomicReplaceImpl(
+    target: Path,
+    options: ReplaceOptions,
+    capabilities: () -> FilesystemCapabilities,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
+    createDirectories: (Path) -> Unit,
+    createTempFile: (Path, String, String, CreationAttributes) -> AtomicReplaceTempFile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    move: (Path, Path, Boolean, Boolean) -> Unit,
+    syncDirectory: (Path) -> Unit,
+    delete: (Path, Boolean, Boolean) -> Unit,
+    writer: (FileHandle) -> Unit,
 ): AtomicReplaceResult {
     val filesystemCapabilities = capabilities()
     val parent = defaultReplaceParent(target)
@@ -4578,7 +4797,6 @@ internal fun atomicReplaceImpl(
             FileMetadata.missing(target)
     }
     val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix, options.tempCreationAttributes)
-    val tempPath = tempFile.path
     var metadataResult =
         if (metadataPreservation.isNotEmpty) {
             MetadataPreservationResult(
@@ -4594,21 +4812,18 @@ internal fun atomicReplaceImpl(
     try {
         try {
             try {
-                writer(tempFile, tempPath)
+                writer(tempFile)
                 tempFile.verifyPathStillMatches()
                 if (metadataPreservation.isNotEmpty && existingTargetMetadata.isRegularFile) {
                     metadataResult =
-                        preserveCopiedFileMetadata(
-                        source = target,
-                        sourceHandle = null,
-                        target = tempPath,
-                        targetHandle = tempFile,
-                        followSourceSymlinks = false,
-                        followTargetSymlinks = true,
-                        preservation = metadataPreservation,
-                        copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
-                        copyFileMetadataByPath = copyFileMetadata,
-                    )
+                        preserveAtomicReplaceTempMetadata(
+                            source = target,
+                            targetTemp = tempFile,
+                            targetHandle = tempFile,
+                            preservation = metadataPreservation,
+                            copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
+                            copyFileMetadataByPath = copyFileMetadata,
+                        )
                 }
                 if (options.syncFile) {
                     tempFile.sync(options.fileSyncMode)
@@ -4626,8 +4841,7 @@ internal fun atomicReplaceImpl(
         }
 
         replaceResult =
-            performAtomicReplaceMove(
-                source = tempPath,
+            tempFile.publishToTarget(
                 target = target,
                 capability = filesystemCapabilities.atomicReplace,
                 fallback = options.atomicMoveFallback,
@@ -4655,27 +4869,14 @@ internal fun atomicReplaceImpl(
             primary.addSuppressed(closeFailure)
         }
         if (!movedSuccessfully) {
-            var canDeleteTempPath = true
             try {
-                tempFile.verifyPathStillMatches()
-            } catch (verifyFailure: Throwable) {
-                canDeleteTempPath = false
+                tempFile.cleanupAfterFailure(delete)
+            } catch (cleanupFailure: Throwable) {
                 val primary = failure
                 if (primary == null) {
-                    throw verifyFailure
+                    throw cleanupFailure
                 }
-                primary.addSuppressed(verifyFailure)
-            }
-            if (canDeleteTempPath) {
-                try {
-                    delete(tempPath, false, true)
-                } catch (deleteFailure: Throwable) {
-                    val primary = failure
-                    if (primary == null) {
-                        throw deleteFailure
-                    }
-                    primary.addSuppressed(deleteFailure)
-                }
+                primary.addSuppressed(cleanupFailure)
             }
         }
     }
@@ -4684,7 +4885,7 @@ internal fun atomicReplaceImpl(
     }
 }
 
-private fun performAtomicReplaceMove(
+internal fun performAtomicReplaceMove(
     source: Path,
     target: Path,
     capability: CapabilityGuarantee,
