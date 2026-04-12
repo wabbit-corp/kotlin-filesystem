@@ -3383,6 +3383,8 @@ private fun windowsException(
 
 internal fun windowsErrorMessageForTesting(error: UInt): String = windowsErrorMessage(error)
 
+internal fun windowsErrorCodeForTesting(error: UInt): FilesystemErrorCode = windowsErrorCode(error)
+
 private fun classifyWindowsDirectoryOpenFailure(
     path: Path,
     followSymlinks: Boolean,
@@ -3500,8 +3502,8 @@ private fun windowsErrorCode(error: UInt): FilesystemErrorCode =
             -> FilesystemErrorCode.INVALID_ARGUMENT
         ERROR_NOT_SUPPORTED.toUInt(),
         ERROR_INVALID_FUNCTION.toUInt(),
-        ERROR_INVALID_HANDLE.toUInt(),
             -> FilesystemErrorCode.UNSUPPORTED
+        ERROR_INVALID_HANDLE.toUInt() -> FilesystemErrorCode.IO
         ERROR_NOT_SAME_DEVICE.toUInt() -> FilesystemErrorCode.CROSS_DEVICE
         ERROR_DISK_FULL.toUInt(),
         ERROR_HANDLE_DISK_FULL.toUInt(),

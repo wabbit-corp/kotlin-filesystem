@@ -28,6 +28,7 @@ import platform.windows.CreateFileW
 import platform.windows.FILE_ATTRIBUTE_DIRECTORY
 import platform.windows.ERROR_ACCESS_DENIED
 import platform.windows.ERROR_FILE_NOT_FOUND
+import platform.windows.ERROR_INVALID_HANDLE
 import platform.windows.FILE_ATTRIBUTE_REPARSE_POINT
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.FILETIME
@@ -71,6 +72,11 @@ class FilesystemWindowsNativeTest {
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
+    }
+
+    @Test
+    fun invalidHandleMapsToIoInsteadOfUnsupported() {
+        assertEquals(FilesystemErrorCode.IO, windowsErrorCodeForTesting(ERROR_INVALID_HANDLE.toUInt()))
     }
 
     @Test
