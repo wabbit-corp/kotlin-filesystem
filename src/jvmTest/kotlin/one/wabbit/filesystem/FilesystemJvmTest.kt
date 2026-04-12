@@ -2189,7 +2189,7 @@ class FilesystemJvmTest {
                     target = Path("/target/link/r.0.4.mca"),
                     options =
                         ReplaceOptions(
-                            targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                            targetPathPolicy = ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH,
                             createParentDirectories = true,
                         ),
                     capabilities = {
@@ -2234,6 +2234,31 @@ class FilesystemJvmTest {
         assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
         assertTrue(statCalls.all { it.endsWith(":false") })
         assertFalse(createDirectoriesCalled)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun replaceOptionsRejectLegacyFollowTargetSymlinkPolicy() {
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                ReplaceOptions(targetSymlinkPolicy = SymlinkPolicy.Follow)
+            }
+
+        assertTrue(error.message.orEmpty().contains("targetPathPolicy"))
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun replaceOptionsRejectConflictingLegacyRejectAnyInPathAndTargetPathPolicy() {
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                ReplaceOptions(
+                    targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                    targetPathPolicy = ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY,
+                )
+            }
+
+        assertTrue(error.message.orEmpty().contains("targetPathPolicy"))
     }
 
     @Test

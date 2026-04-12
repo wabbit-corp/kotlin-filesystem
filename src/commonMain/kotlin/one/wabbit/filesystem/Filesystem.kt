@@ -330,6 +330,15 @@ internal fun requireNoCopyLinkItself(
     }
 }
 
+internal fun defaultReplaceTargetPathPolicy(policy: SymlinkPolicy): ReplaceTargetPathPolicy =
+    when (policy) {
+        SymlinkPolicy.RejectAnyInPath -> ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
+        SymlinkPolicy.Follow,
+        SymlinkPolicy.NoFollowFinal,
+        SymlinkPolicy.CopyLinkItself,
+        -> ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY
+    }
+
 internal fun logicalMetadataSize(
     type: EntryType,
     rawSize: Long?,
@@ -451,6 +460,7 @@ data class OpenOptions(
     }
 }
 
+@Suppress("DEPRECATION")
 data class ReplaceOptions(
     val fileSyncMode: SyncMode = SyncMode.FULL,
     val syncFile: Boolean = true,
@@ -458,17 +468,41 @@ data class ReplaceOptions(
     val createParentDirectories: Boolean = true,
     val preservePermissions: Boolean = true,
     val preserveTimestamps: Boolean = false,
+    @Deprecated(
+        message = "atomicReplace always replaces the target path entry. Use targetPathPolicy instead.",
+        replaceWith = ReplaceWith("targetPathPolicy"),
+    )
     val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    val targetPathPolicy: ReplaceTargetPathPolicy = defaultReplaceTargetPathPolicy(targetSymlinkPolicy),
     val atomicMoveFallback: AtomicMoveFallback = AtomicMoveFallback.FALLBACK_TO_NON_ATOMIC,
     val tempPrefix: String? = null,
     val tempSuffix: String = ".tmp",
 ) {
     init {
         requireNoCopyLinkItself(targetSymlinkPolicy, "ReplaceOptions.targetSymlinkPolicy")
+        require(targetSymlinkPolicy != SymlinkPolicy.Follow) {
+            "ReplaceOptions.targetSymlinkPolicy=Follow is unsupported because atomicReplace always " +
+                "replaces the target path entry; use targetPathPolicy instead."
+        }
+        if (targetSymlinkPolicy == SymlinkPolicy.RejectAnyInPath) {
+            require(targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH) {
+                "ReplaceOptions.targetPathPolicy must be REJECT_ANY_IN_PATH when " +
+                    "targetSymlinkPolicy=RejectAnyInPath"
+            }
+        }
     }
 
     val rejectSymlinksInTargetPath: Boolean
-        get() = targetSymlinkPolicy.rejectsAnyInPath
+        get() = targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
+}
+
+/**
+ * Atomic replace always targets the pathname entry itself. The only symlink-sensitive choice is
+ * whether the library should reject any symlink encountered while resolving the parent path.
+ */
+enum class ReplaceTargetPathPolicy {
+    REPLACE_PATH_ENTRY,
+    REJECT_ANY_IN_PATH,
 }
 
 /**

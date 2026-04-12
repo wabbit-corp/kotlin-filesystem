@@ -60,6 +60,13 @@ Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the calle
 which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
 was atomic or whether a non-atomic fallback was used after an atomic attempt.
 
+`ReplaceOptions.targetPathPolicy` is the symlink-sensitive replace knob. The default
+`REPLACE_PATH_ENTRY` matches actual rename/replace semantics: the library replaces the target
+pathname entry itself and does not “follow the final symlink.” Use `REJECT_ANY_IN_PATH` if you
+want a best-effort preflight rejection of symlinks while resolving the target path. The older
+`targetSymlinkPolicy` compatibility field is deprecated because replace never had a meaningful
+follow-vs-nofollow final-component distinction.
+
 By default, `atomicReplace(...)` also does a best-effort permission-preservation pass when the
 target already exists. That keeps basic mode bits such as executability from being reset to temp
 file defaults on POSIX filesystems. Set `ReplaceOptions(preservePermissions = false)` if you want
