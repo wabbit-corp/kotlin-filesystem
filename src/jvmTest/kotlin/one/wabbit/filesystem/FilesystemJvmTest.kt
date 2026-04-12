@@ -666,7 +666,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun copyOptionsCanPreservePermissionsAndTimestamps() {
+    fun copyOptionsMetadataPreservationCanPreservePermissionsAndTimestamps() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-metadata-")
         try {
             val source = tempDir.resolve("source.bin")
@@ -695,7 +695,12 @@ class FilesystemJvmTest {
             Filesystem.copy(
                 source = Path(source.toString()),
                 target = target,
-                options = CopyOptions(preservePermissions = true, preserveTimestamps = true),
+                options =
+                    CopyOptions(
+                        metadataPreservation =
+                            MetadataPreservationProfile.PERMISSIONS +
+                                MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                    ),
             )
 
             assertEquals("copy-with-metadata", Filesystem.readAllBytes(target).decodeToString())
@@ -736,7 +741,7 @@ class FilesystemJvmTest {
                 target = Path(target.toString()),
                 options =
                     CopyOptions(
-                        preserveTimestamps = true,
+                        metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
                         sourceSymlinkPolicy = SymlinkPolicy.Follow,
                     ),
             )
@@ -746,6 +751,27 @@ class FilesystemJvmTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun metadataPreservationProfileKeepsLegacyCompatibilityAndExplicitOverride() {
+        assertEquals(
+            MetadataPreservationProfile.PERMISSIONS + MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+            ReplaceOptions(
+                preservePermissions = true,
+                preserveTimestamps = true,
+            ).effectiveMetadataPreservation,
+        )
+
+        assertEquals(
+            MetadataPreservationProfile.TIMESTAMPS,
+            CopyOptions(
+                preservePermissions = true,
+                preserveTimestamps = true,
+                metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
+            ).effectiveMetadataPreservation,
+        )
     }
 
     @Test
@@ -2187,11 +2213,11 @@ class FilesystemJvmTest {
                     replacementTemp,
                     followSourceSymlinks,
                     followTargetSymlinks,
-                    preservePermissions,
-                    preserveTimestamps,
+                    preservation,
                 ->
+                val aspectNames = preservation.aspects.map { it.name }.sorted().joinToString(",")
                 calls +=
-                    "preserve:$existingTarget->$replacementTemp:$followSourceSymlinks:$followTargetSymlinks:$preservePermissions:$preserveTimestamps"
+                    "preserve:$existingTarget->$replacementTemp:$followSourceSymlinks:$followTargetSymlinks:$aspectNames"
             },
             move = { source, destination, _, _ ->
                 calls += "move:$source->$destination"
@@ -2206,7 +2232,7 @@ class FilesystemJvmTest {
             listOf(
                 "temp",
                 "write",
-                "preserve:/target/region/r.0.5.mca->/target/region/.r.0.5.mca.tmp:false:true:true:false",
+                "preserve:/target/region/r.0.5.mca->/target/region/.r.0.5.mca.tmp:false:true:DOS_ATTRIBUTES,POSIX_MODE",
                 "sync:FULL",
                 "move:/target/region/.r.0.5.mca.tmp->/target/region/r.0.5.mca",
             ),
@@ -2265,7 +2291,12 @@ class FilesystemJvmTest {
 
             Filesystem.atomicReplace(
                 target = targetPath,
-                options = ReplaceOptions(preservePermissions = true, preserveTimestamps = true),
+                options =
+                    ReplaceOptions(
+                        metadataPreservation =
+                            MetadataPreservationProfile.PERMISSIONS +
+                                MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                    ),
             ) { handle, _ ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
@@ -2293,7 +2324,10 @@ class FilesystemJvmTest {
 
             Filesystem.atomicReplace(
                 target = targetPath,
-                options = ReplaceOptions(preservePermissions = false, preserveTimestamps = true),
+                options =
+                    ReplaceOptions(
+                        metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
+                    ),
             ) { handle, _ ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)

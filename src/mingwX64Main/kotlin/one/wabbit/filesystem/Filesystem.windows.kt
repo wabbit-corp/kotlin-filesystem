@@ -140,6 +140,11 @@ private const val WINDOWS_FSCTL_GET_REPARSE_POINT: UInt = 0x000900A8u
 private const val WINDOWS_IO_REPARSE_TAG_MOUNT_POINT: UInt = 0xA0000003u
 private const val WINDOWS_IO_REPARSE_TAG_SYMLINK: UInt = 0xA000000Cu
 private const val WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE: Int = 16 * 1024
+private val WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK: UInt =
+    FILE_ATTRIBUTE_READONLY.toUInt() or
+        FILE_ATTRIBUTE_HIDDEN.toUInt() or
+        FILE_ATTRIBUTE_SYSTEM.toUInt() or
+        FILE_ATTRIBUTE_ARCHIVE.toUInt()
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
@@ -654,10 +659,9 @@ internal actual object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) {
-        if (!preservePermissions && !preserveTimestamps) {
+        if (preservation.isEmpty) {
             return
         }
 
@@ -692,19 +696,16 @@ internal actual object PlatformFilesystem {
             throw windowsException("copy-metadata", source, GetLastError(), target)
         }
 
-        if (preservePermissions) {
+        if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
             val updatedAttributes =
-                if (hasAttribute(sourceAttributes, FILE_ATTRIBUTE_READONLY)) {
-                    targetAttributes or FILE_ATTRIBUTE_READONLY.toUInt()
-                } else {
-                    targetAttributes and FILE_ATTRIBUTE_READONLY.toUInt().inv()
-                }
+                (targetAttributes and WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK.inv()) or
+                    (sourceAttributes and WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK)
             if (SetFileAttributesW(targetPath, updatedAttributes) == 0) {
                 throw windowsException("copy-metadata", source, GetLastError(), target)
             }
         }
 
-        if (!preserveTimestamps) {
+        if (!preservation.preservesAnyTimestamp) {
             return
         }
 
@@ -718,9 +719,24 @@ internal actual object PlatformFilesystem {
         var failure: Throwable? = null
         try {
             memScoped {
-                val creationTime = allocWindowsFileTime(sourceMetadata.createdAt)
-                val accessTime = allocWindowsFileTime(sourceMetadata.accessedAt)
-                val writeTime = allocWindowsFileTime(sourceMetadata.modifiedAt)
+                val creationTime =
+                    allocWindowsFileTime(
+                        sourceMetadata.createdAt?.takeIf {
+                            MetadataPreservationAspect.CREATION_TIME in preservation
+                        },
+                    )
+                val accessTime =
+                    allocWindowsFileTime(
+                        sourceMetadata.accessedAt?.takeIf {
+                            MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
+                        },
+                    )
+                val writeTime =
+                    allocWindowsFileTime(
+                        sourceMetadata.modifiedAt?.takeIf {
+                            MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
+                        },
+                    )
                 if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
                     throw windowsException("copy-metadata", source, GetLastError(), target)
                 }

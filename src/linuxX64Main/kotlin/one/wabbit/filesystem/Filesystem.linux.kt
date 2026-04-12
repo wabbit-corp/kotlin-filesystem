@@ -120,16 +120,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) {
         delegate.copyFileMetadata(
             source,
             target,
             followSourceSymlinks,
             followTargetSymlinks,
-            preservePermissions,
-            preserveTimestamps,
+            preservation,
         )
     }
 
@@ -242,7 +240,14 @@ private fun linuxCopyTimestamps(
     stat: PosixStat,
     target: Path,
     followTargetSymlinks: Boolean,
+    preservation: MetadataPreservationProfile,
 ) {
+    if (
+        MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
+        MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
+    ) {
+        return
+    }
     val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
     if (
         retryPosixIntCall {
@@ -250,10 +255,10 @@ private fun linuxCopyTimestamps(
                 targetPath.toString(),
                 stat.st_atim.tv_sec,
                 stat.st_atim.tv_nsec,
-                0,
+                if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) 0 else 1,
                 stat.st_mtim.tv_sec,
                 stat.st_mtim.tv_nsec,
-                0,
+                if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) 0 else 1,
                 if (followTargetSymlinks) 1 else 0,
             )
         } != 0

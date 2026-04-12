@@ -397,10 +397,9 @@ internal class JvmFilesystemDelegate(
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) {
-        if (!preservePermissions && !preserveTimestamps) {
+        if (preservation.isEmpty) {
             return
         }
 
@@ -426,7 +425,7 @@ internal class JvmFilesystemDelegate(
         }
 
         try {
-            if (preservePermissions) {
+            if (MetadataPreservationAspect.POSIX_MODE in preservation) {
                 val sourcePosix =
                     Files.getFileAttributeView(
                         sourcePath,
@@ -441,26 +440,32 @@ internal class JvmFilesystemDelegate(
                     )
                 if (sourcePosix != null && destinationPosix != null) {
                     destinationPosix.setPermissions(sourcePosix.readAttributes().permissions())
-                } else {
-                    val sourceDos =
-                        Files.getFileAttributeView(
-                            sourcePath,
-                            DosFileAttributeView::class.java,
-                            *sourceLinkOptions,
-                        )
-                    val destinationDos =
-                        Files.getFileAttributeView(
-                            targetPath,
-                            DosFileAttributeView::class.java,
-                            *targetLinkOptions,
-                        )
-                    if (sourceDos != null && destinationDos != null) {
-                        destinationDos.setReadOnly(sourceDos.readAttributes().isReadOnly)
-                    }
                 }
             }
 
-            if (preserveTimestamps) {
+            if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
+                val sourceDos =
+                    Files.getFileAttributeView(
+                        sourcePath,
+                        DosFileAttributeView::class.java,
+                        *sourceLinkOptions,
+                    )
+                val destinationDos =
+                    Files.getFileAttributeView(
+                        targetPath,
+                        DosFileAttributeView::class.java,
+                        *targetLinkOptions,
+                    )
+                if (sourceDos != null && destinationDos != null) {
+                    val sourceDosAttributes = sourceDos.readAttributes()
+                    destinationDos.setReadOnly(sourceDosAttributes.isReadOnly)
+                    destinationDos.setHidden(sourceDosAttributes.isHidden)
+                    destinationDos.setSystem(sourceDosAttributes.isSystem)
+                    destinationDos.setArchive(sourceDosAttributes.isArchive)
+                }
+            }
+
+            if (preservation.preservesAnyTimestamp) {
                 val targetBasic =
                     Files.getFileAttributeView(
                         targetPath,
@@ -468,9 +473,15 @@ internal class JvmFilesystemDelegate(
                         *targetLinkOptions,
                     )
                 targetBasic?.setTimes(
-                    attributes.lastModifiedTime(),
-                    attributes.lastAccessTime(),
-                    attributes.creationTime(),
+                    attributes.lastModifiedTime().takeIf {
+                        MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
+                    },
+                    attributes.lastAccessTime().takeIf {
+                        MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
+                    },
+                    attributes.creationTime().takeIf {
+                        MetadataPreservationAspect.CREATION_TIME in preservation
+                    },
                 )
             }
         } catch (e: Exception) {

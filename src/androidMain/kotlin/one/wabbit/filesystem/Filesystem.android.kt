@@ -108,16 +108,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) {
         delegate.copyFileMetadata(
             source,
             target,
             followSourceSymlinks,
             followTargetSymlinks,
-            preservePermissions,
-            preserveTimestamps,
+            preservation,
         )
     }
 

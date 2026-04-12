@@ -159,7 +159,7 @@ class FilesystemPosixTest {
                 target = target,
                 options =
                     CopyOptions(
-                        preserveTimestamps = true,
+                        metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
                         sourceSymlinkPolicy = SymlinkPolicy.Follow,
                     ),
             )
@@ -183,7 +183,10 @@ class FilesystemPosixTest {
 
             Filesystem.atomicReplace(
                 target = target,
-                options = ReplaceOptions(preservePermissions = false, preserveTimestamps = true),
+                options =
+                    ReplaceOptions(
+                        metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
+                    ),
             ) { handle, _ ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)

@@ -24,6 +24,7 @@ import platform.posix.F_ALLOCATECONTIG
 import platform.posix.F_FULLFSYNC
 import platform.posix.F_PEOFPOSMODE
 import platform.posix.F_PREALLOCATE
+import platform.posix.UTIME_OMIT
 import platform.posix.errno
 import platform.posix.fcntl
 import platform.posix.fsync
@@ -132,16 +133,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) {
         delegate.copyFileMetadata(
             source,
             target,
             followSourceSymlinks,
             followTargetSymlinks,
-            preservePermissions,
-            preserveTimestamps,
+            preservation,
         )
     }
 
@@ -225,12 +224,25 @@ private fun appleCopyTimestamps(
     stat: PosixStat,
     target: Path,
     followTargetSymlinks: Boolean,
+    preservation: MetadataPreservationProfile,
 ) = memScoped {
+    if (
+        MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
+        MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
+    ) {
+        return@memScoped
+    }
     val times = allocArray<timespec>(2)
     times[0].tv_sec = stat.st_atimespec.tv_sec
     times[0].tv_nsec = stat.st_atimespec.tv_nsec
     times[1].tv_sec = stat.st_mtimespec.tv_sec
     times[1].tv_nsec = stat.st_mtimespec.tv_nsec
+    if (MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation) {
+        times[0].tv_nsec = UTIME_OMIT.convert()
+    }
+    if (MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation) {
+        times[1].tv_nsec = UTIME_OMIT.convert()
+    }
     val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
     val flags = if (followTargetSymlinks) 0 else AT_SYMLINK_NOFOLLOW
     if (retryPosixIntCall { utimensat(AT_FDCWD, targetPath.toString(), times, flags) } != 0) {

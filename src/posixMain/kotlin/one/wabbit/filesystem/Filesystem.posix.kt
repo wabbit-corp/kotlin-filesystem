@@ -482,7 +482,7 @@ internal class PosixFilesystemDelegate(
     private val fullSync: (Path, Int) -> Unit,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
     private val setTimestampsImpl: (Path, FileTimestampUpdate, Boolean) -> Unit,
-    private val copyTimestamps: (Path, PosixStat, Path, Boolean) -> Unit,
+    private val copyTimestamps: (Path, PosixStat, Path, Boolean, MetadataPreservationProfile) -> Unit,
     private val moveNoReplace: (Path, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
@@ -1035,10 +1035,9 @@ internal class PosixFilesystemDelegate(
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     ) = memScoped {
-        if (!preservePermissions && !preserveTimestamps) {
+        if (preservation.isEmpty) {
             return@memScoped
         }
         val info = alloc<PosixStat>()
@@ -1060,14 +1059,14 @@ internal class PosixFilesystemDelegate(
             return@memScoped
         }
 
-        if (preservePermissions) {
+        if (MetadataPreservationAspect.POSIX_MODE in preservation) {
             val permissionBits = info.st_mode.toInt() and 0x0FFF
             if (retryPosixIntCall { chmod(target.toString(), permissionBits.convert()) } != 0) {
                 throw errnoException("copy-metadata", source, targetPath = target)
             }
         }
-        if (preserveTimestamps) {
-            copyTimestamps(source, info, target, followTargetSymlinks)
+        if (preservation.preservesAnyTimestamp) {
+            copyTimestamps(source, info, target, followTargetSymlinks, preservation)
         }
     }
 

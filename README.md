@@ -69,18 +69,20 @@ follow-vs-nofollow final-component distinction.
 
 By default, `atomicReplace(...)` also does a best-effort permission-preservation pass when the
 target already exists. That keeps basic mode bits such as executability from being reset to temp
-file defaults on POSIX filesystems. Set `ReplaceOptions(preservePermissions = false)` if you want
-temp-file defaults instead. `ReplaceOptions(preserveTimestamps = true)` adds best-effort timestamp
-preservation from the replaced target onto the temp file before the move. This still does not
-promise full ACL or owner cloning on every backend.
+file defaults on POSIX filesystems. The richer `ReplaceOptions.metadataPreservation` profile now
+lets you request specific metadata categories such as POSIX mode, DOS attrs, modified/access
+timestamps, and creation time. The older `preservePermissions` / `preserveTimestamps` booleans are
+still supported as compatibility shims and map to `MetadataPreservationProfile.PERMISSIONS` and
+`MetadataPreservationProfile.LEGACY_TIMESTAMPS`.
 
 `writeAllBytes(...)` and the simple append helpers are convenience operations. They do not provide
 crash-safe replace semantics. Use `openAtomicAppend(...)` or `appendBytesAtomically(...)` when you
 need provider-backed append semantics instead of “compute EOF in user code.”
 
-`copy(...)` now has a `CopyOptions(...)` overload for best-effort metadata preservation
-(`preservePermissions`, `preserveTimestamps`) and whole-path symlink rejection on source and target
-paths. Metadata preservation is intentionally basic and backend-dependent.
+`copy(...)` now has a `CopyOptions(...)` overload for best-effort metadata preservation via
+`metadataPreservation`, plus whole-path symlink rejection on source and target paths. The current
+implementation can preserve POSIX mode bits, the common DOS attribute set, modified/access
+timestamps, and creation time where the backend can actually set them.
 
 `stat(...)` now exposes a larger common metadata shape:
 
@@ -95,7 +97,9 @@ Public mutation is intentionally narrower than inspection:
 - `setTimestamps(...)` is available on all backends, but support for individual fields is backend-dependent
 - `setPosixPermissions(...)` is supported on POSIX and JVM/Android providers with a POSIX view
 - `setDosAttributes(...)` is supported on Windows and JVM/Android providers with a DOS view
-- ownership changes, ACLs, xattrs, and other advanced metadata remain future/extension work
+- advanced preservation categories such as owner/group, ACLs, security descriptors, xattrs,
+  file flags, and Windows reparse metadata are now expressible in the API but remain
+  backend-dependent future work
 
 - `listEach(...)` is the low-level directory enumeration primitive. It streams unsorted entries
   through a callback and avoids materializing large directories just to iterate them once.
@@ -123,7 +127,8 @@ Public mutation is intentionally narrower than inspection:
 - Native Windows and Windows-hosted JVM still attempt atomic replace moves first when the runtime
   offers them, but durability remains weaker there because successful replacement cannot be paired
   with honest parent-directory sync.
-- Native Windows and Windows-hosted JVM preserve the DOS read-only bit during `atomicReplace` when `preservePermissions = true`, but they still do not promise full ACL cloning.
+- Native Windows and Windows-hosted JVM preserve the common DOS attribute set during copy/replace
+  when requested, but they still do not promise full ACL or security-descriptor cloning.
 - Native Windows `SyncMode.DATA` uses `NtFlushBuffersFileEx(FLUSH_FLAGS_FILE_DATA_ONLY)` when available and can be disabled with `KOTLIN_FILESYSTEM_WINDOWS_DISABLE_NT_DATA_SYNC=1`. It still does not imply POSIX-style directory durability.
 - Apple `SyncMode.DATA` is best-effort and currently maps to `fsync`. Full sync uses `F_FULLFSYNC`.
 - JVM and Android use Java/NIO for the main backend. `SyncMode.DATA` and preallocation are emulated there. Unix-hosted JVM reports `replaceDurability = FULLY_DURABLE`; Windows-hosted JVM and Android report `replaceDurability = NO_DIRECTORY_DURABILITY`.

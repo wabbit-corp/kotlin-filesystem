@@ -306,6 +306,97 @@ data class FileStamp(
 )
 
 /**
+ * Metadata aspects that copy/replace operations may preserve.
+ *
+ * Support is backend-dependent. Callers can request a richer profile than the current backend can
+ * honor, but that does not imply every aspect is available on every platform or filesystem.
+ */
+enum class MetadataPreservationAspect {
+    POSIX_MODE,
+    DOS_ATTRIBUTES,
+    OWNER,
+    GROUP,
+    ACL,
+    SECURITY_DESCRIPTOR,
+    EXTENDED_ATTRIBUTES,
+    LAST_MODIFIED_TIME,
+    LAST_ACCESSED_TIME,
+    CREATION_TIME,
+    FILE_FLAGS,
+    WINDOWS_REPARSE_METADATA,
+}
+
+/**
+ * Best-effort metadata preservation request for high-level copy/replace operations.
+ *
+ * Use the companion constants for the common subsets, or build an explicit profile when you need
+ * tighter control over which metadata categories should be carried forward.
+ */
+data class MetadataPreservationProfile(
+    val aspects: Set<MetadataPreservationAspect> = emptySet(),
+) {
+    constructor(vararg aspects: MetadataPreservationAspect) : this(linkedSetOf(*aspects))
+
+    val isEmpty: Boolean
+        get() = aspects.isEmpty()
+
+    val isNotEmpty: Boolean
+        get() = aspects.isNotEmpty()
+
+    operator fun contains(aspect: MetadataPreservationAspect): Boolean = aspect in aspects
+
+    operator fun plus(aspect: MetadataPreservationAspect): MetadataPreservationProfile =
+        MetadataPreservationProfile(aspects + aspect)
+
+    operator fun plus(other: MetadataPreservationProfile): MetadataPreservationProfile =
+        MetadataPreservationProfile(aspects + other.aspects)
+
+    companion object {
+        val NONE = MetadataPreservationProfile()
+
+        val PERMISSIONS =
+            MetadataPreservationProfile(
+                MetadataPreservationAspect.POSIX_MODE,
+                MetadataPreservationAspect.DOS_ATTRIBUTES,
+            )
+
+        val TIMESTAMPS =
+            MetadataPreservationProfile(
+                MetadataPreservationAspect.LAST_MODIFIED_TIME,
+                MetadataPreservationAspect.LAST_ACCESSED_TIME,
+            )
+
+        /**
+         * Compatibility profile used by the legacy `preserveTimestamps` booleans.
+         *
+         * On JVM-like and Windows backends the old flag already copied creation time when the
+         * runtime could set it, so the compatibility mapping keeps that behavior.
+         */
+        val LEGACY_TIMESTAMPS = TIMESTAMPS + MetadataPreservationAspect.CREATION_TIME
+
+        fun legacy(
+            preservePermissions: Boolean,
+            preserveTimestamps: Boolean,
+        ): MetadataPreservationProfile {
+            var profile = NONE
+            if (preservePermissions) {
+                profile += PERMISSIONS
+            }
+            if (preserveTimestamps) {
+                profile += LEGACY_TIMESTAMPS
+            }
+            return profile
+        }
+    }
+}
+
+internal val MetadataPreservationProfile.preservesAnyTimestamp: Boolean
+    get() =
+        MetadataPreservationAspect.LAST_MODIFIED_TIME in this ||
+            MetadataPreservationAspect.LAST_ACCESSED_TIME in this ||
+            MetadataPreservationAspect.CREATION_TIME in this
+
+/**
  * Symlink handling policy for path-based APIs.
  *
  * [Follow] follows the final path component normally.
@@ -492,8 +583,17 @@ data class ReplaceOptions(
     val syncFile: Boolean = true,
     val syncDirectory: Boolean = true,
     val createParentDirectories: Boolean = true,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
+    )
     val preservePermissions: Boolean = true,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
+    )
     val preserveTimestamps: Boolean = false,
+    val metadataPreservation: MetadataPreservationProfile? = null,
     @Deprecated(
         message = "atomicReplace always replaces the target path entry. Use targetPathPolicy instead.",
         replaceWith = ReplaceWith("targetPathPolicy"),
@@ -520,6 +620,10 @@ data class ReplaceOptions(
 
     val rejectSymlinksInTargetPath: Boolean
         get() = targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
+
+    @Suppress("DEPRECATION")
+    val effectiveMetadataPreservation: MetadataPreservationProfile
+        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
 }
 
 /**
@@ -606,8 +710,17 @@ data class CopyOptions(
     val sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     val createParentDirectories: Boolean = false,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
+    )
     val preservePermissions: Boolean = false,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
+    )
     val preserveTimestamps: Boolean = false,
+    val metadataPreservation: MetadataPreservationProfile? = null,
     val bufferSize: Int = 64 * 1024,
 ) {
     init {
@@ -628,6 +741,10 @@ data class CopyOptions(
 
     val copySourceLinkItself: Boolean
         get() = sourceSymlinkPolicy.copiesLinkItself
+
+    @Suppress("DEPRECATION")
+    val effectiveMetadataPreservation: MetadataPreservationProfile
+        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
 }
 
 /**
@@ -1986,8 +2103,9 @@ object Filesystem {
     /**
      * Copies file bytes from [source] to [target].
      *
-     * This is a straightforward read/write copy. It is not a crash-safe replace and does not
-     * preserve metadata beyond the copied contents.
+     * This is a straightforward read/write copy. It is not a crash-safe replace.
+     * Metadata preservation is best-effort and controlled by [CopyOptions.metadataPreservation]
+     * or the older compatibility booleans on [CopyOptions].
      */
     fun copy(
         source: Path,
@@ -2030,6 +2148,7 @@ object Filesystem {
                 operation = "copy",
             )
         }
+        val metadataPreservation = options.effectiveMetadataPreservation
         if (options.createParentDirectories) {
             parentOf(target)?.let(::createDirectories)
         }
@@ -2047,14 +2166,13 @@ object Filesystem {
                 followSymlinks = options.followTargetSymlinks,
             ).use { output ->
                 val copied = input.copyTo(output, options.bufferSize)
-                if (options.preservePermissions || options.preserveTimestamps) {
+                if (metadataPreservation.isNotEmpty) {
                     PlatformFilesystem.copyFileMetadata(
                         source = source,
                         target = target,
                         followSourceSymlinks = options.followSourceSymlinks,
                         followTargetSymlinks = options.followTargetSymlinks,
-                        preservePermissions = options.preservePermissions,
-                        preserveTimestamps = options.preserveTimestamps,
+                        preservation = metadataPreservation,
                     )
                 }
                 copied
@@ -2384,11 +2502,11 @@ object Filesystem {
      * file or directory sync fails, this function still throws even though [target] may already
      * contain the new contents.
      *
-     * When [ReplaceOptions.preservePermissions] is enabled and [target] already exists, the
-     * implementation best-effort copies basic permission metadata from the existing target onto
-     * the temp file before the replace move. This is intended to keep mode bits such as execute
-     * permissions stable across replace operations. It does not guarantee ownership, ACL, or
-     * timestamp preservation on every backend.
+     * When metadata preservation is enabled and [target] already exists, the implementation
+     * best-effort copies the requested metadata from the existing target onto the temp file before
+     * the replace move. This keeps things like mode bits, DOS attrs, and selected timestamps
+     * stable across replace operations when the backend can honor them. It does not guarantee
+     * ownership, ACL, xattr, or creation-time preservation on every backend.
      *
      * The replace move always attempts the strongest operation the backend might support.
      * Backends that report [CapabilityGuarantee.BEST_EFFORT] for atomic replace still attempt an
@@ -2983,7 +3101,7 @@ internal fun atomicReplaceImpl(
     stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
     createDirectories: (Path) -> Unit,
     createTempFile: (Path, String, String) -> AtomicReplaceTempFile,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, Boolean, Boolean) -> Unit = PlatformFilesystem::copyFileMetadata,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> Unit = PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -2992,6 +3110,7 @@ internal fun atomicReplaceImpl(
     val filesystemCapabilities = capabilities()
     val parent = defaultReplaceParent(target)
     val tempPrefix = defaultReplaceTempPrefix(target, options.tempPrefix)
+    val metadataPreservation = options.effectiveMetadataPreservation
     validateTempNameFragment(tempPrefix, "tempPrefix")
     validateTempNameFragment(options.tempSuffix, "tempSuffix")
     if (options.rejectSymlinksInTargetPath) {
@@ -3017,7 +3136,7 @@ internal fun atomicReplaceImpl(
         createDirectories(parent)
     }
     val existingTargetMetadata =
-        if (options.preservePermissions || options.preserveTimestamps) {
+        if (metadataPreservation.isNotEmpty) {
             stat(target, false)
         } else {
             FileMetadata.missing(target)
@@ -3032,14 +3151,13 @@ internal fun atomicReplaceImpl(
             try {
                 writer(tempFile, tempPath)
                 tempFile.verifyPathStillMatches()
-                if ((options.preservePermissions || options.preserveTimestamps) && existingTargetMetadata.isRegularFile) {
+                if (metadataPreservation.isNotEmpty && existingTargetMetadata.isRegularFile) {
                     copyFileMetadata(
                         target,
                         tempPath,
                         false,
                         true,
-                        options.preservePermissions,
-                        options.preserveTimestamps,
+                        metadataPreservation,
                     )
                 }
                 if (options.syncFile) {
@@ -3234,14 +3352,14 @@ private fun copySymbolicLink(
         target = linkTarget,
         targetIsDirectory = targetMetadata.takeIf { it.exists }?.isDirectory,
     )
-    if (options.preservePermissions || options.preserveTimestamps) {
+    val metadataPreservation = options.effectiveMetadataPreservation
+    if (metadataPreservation.isNotEmpty) {
         PlatformFilesystem.copyFileMetadata(
             source = source,
             target = target,
             followSourceSymlinks = false,
             followTargetSymlinks = false,
-            preservePermissions = options.preservePermissions,
-            preserveTimestamps = options.preserveTimestamps,
+            preservation = metadataPreservation,
         )
     }
     return 0L
@@ -3608,8 +3726,7 @@ internal expect object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
-        preservePermissions: Boolean,
-        preserveTimestamps: Boolean,
+        preservation: MetadataPreservationProfile,
     )
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)
