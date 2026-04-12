@@ -4306,8 +4306,8 @@ private fun deleteImpl(
     options: DeleteOptions,
 ) {
     val targetPath = effectivePathForSymlinkPolicy(path, options.traversal.symlinkPolicy)
-    val metadata = Filesystem.stat(targetPath, followSymlinks = options.traversal.followSymlinks)
-    if (!metadata.exists) {
+    val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
+    if (!targetMetadataNoFollow.exists) {
         if (options.ignoreMissing) {
             return
         }
@@ -4317,8 +4317,14 @@ private fun deleteImpl(
             code = FilesystemErrorCode.NOT_FOUND,
         )
     }
+    val targetMetadataFollowed =
+        if (options.traversal.followSymlinks) {
+            Filesystem.stat(targetPath, followSymlinks = true)
+        } else {
+            targetMetadataNoFollow
+        }
 
-    if (options.recursive && metadata.isDirectory) {
+    if (options.recursive && targetMetadataFollowed.isDirectory) {
         val visitedDirectories =
             if (options.traversal.followSymlinks) {
                 HashSet<FileIdentity>()
@@ -4330,14 +4336,20 @@ private fun deleteImpl(
 
         while (pending.isNotEmpty()) {
             val (current, entered) = pending.removeLast()
-            val currentMetadata = Filesystem.stat(current, followSymlinks = options.traversal.followSymlinks)
-            if (!currentMetadata.exists) {
+            val currentMetadataNoFollow = Filesystem.stat(current, followSymlinks = false)
+            if (!currentMetadataNoFollow.exists) {
                 continue
             }
+            val currentMetadataFollowed =
+                if (options.traversal.followSymlinks) {
+                    Filesystem.stat(current, followSymlinks = true)
+                } else {
+                    currentMetadataNoFollow
+                }
 
-            if (!entered && currentMetadata.isDirectory) {
+            if (!entered && currentMetadataFollowed.isDirectory) {
                 if (visitedDirectories != null) {
-                    val identity = currentMetadata.fileIdentity
+                    val identity = currentMetadataFollowed.fileIdentity
                     if (identity != null && !visitedDirectories.add(identity)) {
                         PlatformFilesystem.deleteLeaf(current, ignoreMissing = false)
                         continue

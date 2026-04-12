@@ -1005,6 +1005,74 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun recursiveDeleteWithFollowSymlinksDeletesDanglingRootSymlink() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-dangling-root-")
+        try {
+            val target = tempDir.resolve("missing-target.dat")
+            val link = tempDir.resolve("dangling-link.dat")
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.delete(
+                Path(link.toString()),
+                DeleteOptions(
+                    recursive = true,
+                    ignoreMissing = false,
+                    traversal = TraversalOptions(followSymlinks = true),
+                ),
+            )
+
+            assertFalse(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recursiveDeleteWithFollowSymlinksDeletesDanglingChildSymlinks() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-dangling-child-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val link = tempDir.resolve("region-link")
+            val danglingTarget = targetDir.resolve("missing-child.dat")
+            val danglingChild = targetDir.resolve("dangling-child.dat")
+            Files.createDirectories(targetDir)
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+                Files.createSymbolicLink(danglingChild, danglingTarget.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.delete(
+                Path(link.toString()),
+                DeleteOptions(
+                    recursive = true,
+                    ignoreMissing = false,
+                    traversal = TraversalOptions(followSymlinks = true),
+                ),
+            )
+
+            assertTrue(Files.isDirectory(targetDir))
+            assertFalse(Files.exists(danglingChild, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun openCanRefuseFinalPathSymlinkTraversal() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-open-nofollow-")
         try {
