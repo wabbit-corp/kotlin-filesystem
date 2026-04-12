@@ -269,6 +269,7 @@ internal actual object PlatformFilesystem {
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
     ): DirectoryHandle {
         val handle =
             openWindowsPathHandle(
@@ -429,6 +430,7 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
         val creationDisposition = if (create) OPEN_ALWAYS else OPEN_EXISTING
@@ -1131,7 +1133,11 @@ private class WindowsDirectoryHandle(
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("open-directory")
-        return PlatformFilesystem.openDirectory(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
+        return PlatformFilesystem.openDirectory(
+            directoryEntryPath(path, name),
+            symlinkPolicy.followsFinalComponent,
+            rejectSymlinksInPath = false,
+        )
     }
 
     override fun createDirectory(name: Path) {

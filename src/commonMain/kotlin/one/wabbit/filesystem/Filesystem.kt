@@ -906,8 +906,10 @@ data class MetadataPreservationResult(
  * [Follow] follows the final path component normally.
  * [NoFollowFinal] normalizes no-follow path spellings such as `link/` or `link/.` and rejects a
  * final symbolic link at the operation boundary.
- * [RejectAnyInPath] adds a best-effort user-space preflight that rejects symbolic links anywhere
- * in the path, then still uses no-follow-final semantics for the leaf.
+ * [RejectAnyInPath] adds whole-path symlink rejection on top of no-follow-final leaf semantics.
+ * Most backends enforce that with a best-effort user-space preflight. Linux additionally attempts
+ * kernel-enforced resolution for path-based open, open-directory, and atomic-append opens when
+ * `openat2` is available.
  * [CopyLinkItself] is only valid for copy sources and copies the link entry rather than the
  * followed file contents.
  */
@@ -2573,6 +2575,7 @@ object Filesystem {
         return PlatformFilesystem.openDirectory(
             effectivePathForSymlinkPolicy(path, symlinkPolicy),
             symlinkPolicy.followsFinalComponent,
+            symlinkPolicy.rejectsAnyInPath,
         )
     }
 
@@ -2842,6 +2845,7 @@ object Filesystem {
             effectivePathForSymlinkPolicy(path, symlinkPolicy),
             create = create,
             followSymlinks = symlinkPolicy.followsFinalComponent,
+            rejectSymlinksInPath = symlinkPolicy.rejectsAnyInPath,
             creationAttributes = creationAttributes,
         )
     }
@@ -6117,7 +6121,11 @@ internal expect object PlatformFilesystem {
 
     fun tempDirectory(): Path
 
-    fun openDirectory(path: Path, followSymlinks: Boolean): DirectoryHandle
+    fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean = false,
+    ): DirectoryHandle
 
     fun open(path: Path, options: OpenOptions): FileHandle
 
@@ -6132,6 +6140,7 @@ internal expect object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean = false,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle
 
@@ -6875,7 +6884,7 @@ internal fun isDangerousRecursiveDeletePathString(path: String): Boolean {
     return rootLength > 0 && normalized.length == rootLength
 }
 
-private data class RootOpenPlan(
+internal data class RootOpenPlan(
     val basePath: Path,
     val relativePath: RelativePath,
 )
@@ -6897,7 +6906,7 @@ private fun openRootHandle(
     }
 }
 
-private fun rootOpenPlan(path: Path): RootOpenPlan {
+internal fun rootOpenPlan(path: Path): RootOpenPlan {
     val raw = trimTrailingSeparators(path.toString())
     if (raw.isEmpty() || raw == ".") {
         return RootOpenPlan(
@@ -7187,7 +7196,7 @@ private fun listEntriesEachImpl(
             )
     }
 
-    PlatformFilesystem.openDirectory(listingPath, options.followSymlinks).use { directory ->
+    PlatformFilesystem.openDirectory(listingPath, options.followSymlinks, rejectSymlinksInPath = false).use { directory ->
         directory.listEntriesEach(visitor)
     }
 }

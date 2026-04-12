@@ -2,6 +2,7 @@ package one.wabbit.filesystem
 
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -43,6 +44,84 @@ class FilesystemLinuxTest {
             assertTrue(result.method == CopyMethod.CLONE || result.method == CopyMethod.SPARSE_AWARE)
             assertEquals(payload.size.toLong(), result.bytesCopied)
             assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun backendOpenRejectsAncestorSymlinksWithRejectAnyInPath() {
+        val tempDir = createLinuxTempDirectory("kotlin-filesystem-linux-openat2-open-")
+        try {
+            val realDir = childOf(tempDir, "real")
+            val linkDir = childOf(tempDir, "link")
+            val payload = childOf(realDir, "payload.bin")
+            Filesystem.createDirectories(realDir)
+            Filesystem.writeAllBytes(payload, "payload".encodeToByteArray())
+            Filesystem.createSymbolicLink(linkDir, realDir, targetIsDirectory = true)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    PlatformFilesystem.open(
+                        childOf(linkDir, "payload.bin"),
+                        OpenOptions.readOnly(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun backendOpenDirectoryRejectsAncestorSymlinksWithRejectAnyInPath() {
+        val tempDir = createLinuxTempDirectory("kotlin-filesystem-linux-openat2-dir-")
+        try {
+            val realDir = childOf(tempDir, "real")
+            val nested = childOf(realDir, "nested")
+            val linkDir = childOf(tempDir, "link")
+            Filesystem.createDirectories(nested)
+            Filesystem.createSymbolicLink(linkDir, realDir, targetIsDirectory = true)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    PlatformFilesystem.openDirectory(
+                        childOf(linkDir, "nested"),
+                        followSymlinks = false,
+                        rejectSymlinksInPath = true,
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun backendAtomicAppendRejectsAncestorSymlinksWithRejectAnyInPath() {
+        val tempDir = createLinuxTempDirectory("kotlin-filesystem-linux-openat2-append-")
+        try {
+            val realDir = childOf(tempDir, "real")
+            val logFile = childOf(realDir, "events.log")
+            val linkDir = childOf(tempDir, "link")
+            Filesystem.createDirectories(realDir)
+            Filesystem.writeAllBytes(logFile, "seed".encodeToByteArray())
+            Filesystem.createSymbolicLink(linkDir, realDir, targetIsDirectory = true)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    PlatformFilesystem.openAtomicAppend(
+                        path = childOf(linkDir, "events.log"),
+                        create = false,
+                        followSymlinks = false,
+                        rejectSymlinksInPath = true,
+                        creationAttributes = CreationAttributes.NONE,
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

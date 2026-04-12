@@ -5,28 +5,50 @@ package one.wabbit.filesystem
 import one.wabbit.filesystem.linux_clone.kotlin_filesystem_linux_ficlone
 import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
+import kotlinx.cinterop.ULongVar
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.get
+import kotlinx.cinterop.set
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 import one.wabbit.filesystem.statx.kotlin_filesystem_statx_btime
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import platform.posix.EINVAL
+import platform.posix.ELOOP
 import platform.posix.ENOTSUP
 import platform.posix.ENOTTY
 import platform.posix.ENOSYS
 import platform.posix.EOPNOTSUPP
 import platform.posix.EXDEV
+import platform.posix.O_APPEND
+import platform.posix.O_CLOEXEC
+import platform.posix.O_CREAT
+import platform.posix.O_DIRECTORY
+import platform.posix.O_EXCL
+import platform.posix.O_NOFOLLOW
+import platform.posix.O_RDONLY
+import platform.posix.O_RDWR
+import platform.posix.O_TRUNC
+import platform.posix.O_WRONLY
+import platform.posix.close as posixClose
 import platform.posix.errno
 import platform.posix.fdatasync
+import platform.posix.open as posixOpen
 import platform.posix.posix_fallocate
 import platform.posix.syscall
 import platform.posix.stat as PosixStat
 
 private const val SYS_FALLOCATE_LINUX_X64: Long = 285L
+private const val SYS_OPENAT2_LINUX_X64: Long = 437L
 private const val FALLOC_FL_KEEP_SIZE: Int = 0x01
 private const val FALLOC_FL_PUNCH_HOLE: Int = 0x02
+private const val RESOLVE_NO_SYMLINKS_LINUX: ULong = 0x04u
+private const val RESOLVE_BENEATH_LINUX: ULong = 0x08u
+private const val RESOLVE_IN_ROOT_LINUX: ULong = 0x10u
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = LINUX_FILESYSTEM_CAPABILITIES
@@ -45,12 +67,75 @@ internal actual object PlatformFilesystem {
             punchHole = ::linuxPunchHole,
         )
 
-    actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
+    actual fun open(path: Path, options: OpenOptions): FileHandle {
+        if (!options.rejectSymlinksInPath) {
+            return delegate.open(path, options)
+        }
+
+        val creationMode =
+            if (options.create || options.createNew) {
+                posixFileCreationMode(path, options.creationAttributes, "open")
+            } else {
+                0
+            }
+        val fd =
+            linuxOpenAt2(
+                path = path,
+                flags = linuxOpenFlags(options),
+                mode = creationMode,
+                operation = "open",
+            ) ?: return delegate.open(path, options)
+        return try {
+            if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open",
+                )
+            }
+            PosixFileHandle(path, fd, ::linuxDataSync, ::linuxFullSync, ::linuxPreallocate, ::linuxPunchHole)
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
+        }
+    }
 
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
-    ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
+        rejectSymlinksInPath: Boolean,
+    ): DirectoryHandle {
+        if (!rejectSymlinksInPath) {
+            return delegate.openDirectory(path, followSymlinks)
+        }
+
+        val flags = O_RDONLY or O_DIRECTORY or (if (!followSymlinks) O_NOFOLLOW else 0) or O_CLOEXEC
+        val fd = linuxOpenAt2(path, flags, mode = 0, operation = "open-directory")
+            ?: return delegate.openDirectory(path, followSymlinks)
+        return try {
+            if (openedPosixType(path, fd) != EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+            }
+            PosixDirectoryHandle(
+                path = path,
+                fd = fd,
+                metadataFromStat = ::linuxMetadata,
+                dataSync = ::linuxDataSync,
+                fullSync = ::linuxFullSync,
+                preallocate = ::linuxPreallocate,
+                punchHole = ::linuxPunchHole,
+            )
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
+        }
+    }
 
     actual fun createAtomicReplaceTempFile(
         directory: Path,
@@ -64,8 +149,42 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
-    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
+    ): AtomicAppendingFileHandle {
+        if (!rejectSymlinksInPath) {
+            return delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
+        }
+
+        val creationMode =
+            if (create) {
+                posixFileCreationMode(path, creationAttributes, "open-atomic-append")
+            } else {
+                0
+            }
+        val flags =
+            O_WRONLY or
+                O_APPEND or
+                O_CLOEXEC or
+                (if (create) O_CREAT else 0) or
+                (if (!followSymlinks) O_NOFOLLOW else 0)
+        val fd = linuxOpenAt2(path, flags, creationMode, "open-atomic-append")
+            ?: return delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
+        return try {
+            if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open-atomic-append",
+                )
+            }
+            PosixAtomicAppendingFileHandle(path, fd, ::linuxDataSync, ::linuxFullSync)
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
+        }
+    }
 
     actual fun tempDirectory(): Path = delegate.tempDirectory()
 
@@ -252,6 +371,92 @@ internal actual fun platformStatPosixRaw(
 
 internal actual fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath =
     PlatformFilesystem.readPosixRawLink(path)
+
+private fun linuxOpenFlags(options: OpenOptions): Int =
+    (when {
+        options.read && options.write -> O_RDWR
+        options.write -> O_WRONLY
+        else -> O_RDONLY
+    }) or
+        O_CLOEXEC or
+        (if (options.create) O_CREAT else 0) or
+        (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
+        (if (options.truncateExisting) O_TRUNC else 0) or
+        (if (!options.followSymlinks) O_NOFOLLOW else 0)
+
+private fun linuxOpenAt2(
+    path: Path,
+    flags: Int,
+    mode: Int,
+    operation: String,
+): Int? {
+    val plan = rootOpenPlan(path)
+    val baseFd =
+        openPosixDescriptorWithCloseOnExec(
+            path = plan.basePath,
+            flags = O_RDONLY or O_DIRECTORY,
+            operation = "open-directory",
+        ) { openFlags ->
+            posixOpen(plan.basePath.toString(), openFlags, 0)
+        }
+    if (baseFd < 0) {
+        throw errnoException("open-directory", plan.basePath)
+    }
+    try {
+        val relativePath = if (plan.relativePath.isEmpty) "." else plan.relativePath.toString()
+        val resolveFlags =
+            RESOLVE_NO_SYMLINKS_LINUX or
+                if (plan.basePath.toString() == ".") {
+                    RESOLVE_BENEATH_LINUX
+                } else {
+                    RESOLVE_IN_ROOT_LINUX
+                }
+
+        val result =
+            memScoped {
+                val how = allocArray<ULongVar>(3)
+                how[0] = flags.toULong()
+                how[1] = if (flags and O_CREAT != 0) mode.toULong() else 0u
+                how[2] = resolveFlags
+                val relativeBytes = relativePath.encodeToByteArray() + byteArrayOf(0)
+                relativeBytes.usePinned { pinned ->
+                    retryPosixSsizeCall {
+                        syscall(
+                            SYS_OPENAT2_LINUX_X64,
+                            baseFd,
+                            pinned.addressOf(0),
+                            how,
+                            sizeOf<ULongVar>().toLong() * 3L,
+                        )
+                    }
+                }
+            }
+        if (result >= 0L) {
+            return result.toInt()
+        }
+
+        val err = errno
+        if (err == ENOSYS) {
+            return null
+        }
+        if (err == ELOOP) {
+            throw FilesystemException(
+                "Path contains a symbolic link and rejectSymlinksInPath=true: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+                platformError =
+                    FilesystemPlatformError(
+                        domain = FilesystemPlatformErrorDomain.POSIX_ERRNO,
+                        rawCode = err.toLong(),
+                    ),
+            )
+        }
+        throw errnoException(operation, path, err)
+    } finally {
+        posixClose(baseFd)
+    }
+}
 
 private fun linuxCloneFileToOpenHandle(
     source: Path,

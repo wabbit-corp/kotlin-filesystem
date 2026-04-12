@@ -18,7 +18,7 @@ Current feature set:
 - rich `FileMetadata` with timestamps, change time, POSIX mode bits, DOS attributes, owner/group hints, link count, weak file identity, structured POSIX/Windows file IDs where available, allocation hints, and weak change stamps
 - weak file stamps and best-effort same-file detection
 - temp file and temp directory creation
-- open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers and best-effort no-symlink preflight open helpers
+- open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers; Linux path-based file/directory/atomic-append opens additionally try kernel-enforced `openat2` resolution when available, with best-effort fallback elsewhere
 - convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
 - `copyResult(...)`, sparse-aware `copySparseResult(...)`, and best-effort `cloneOrCopyResult(...)` helpers with `CopyResult` reporting
 - first-class `copyTree(...)`, `syncTree(...)`, and `replaceTree(...)` helpers with `TreeTransferOptions` / `TreeTransferResult` reporting
@@ -201,7 +201,7 @@ Public mutation is intentionally narrower than inspection:
   - `SymlinkPolicy.RejectAnyInPath`
   - `SymlinkPolicy.CopyLinkItself` for copy sources
 - Public path-inspection and traversal defaults remain conservative: `exists`, `stat`, `list`, `walk`, and recursive `delete` default to `SymlinkPolicy.NoFollowFinal`. Open and same-file helpers still default to `SymlinkPolicy.Follow`.
-- `SymlinkPolicy.NoFollowFinal` is still a final-path-component-only policy for the regular APIs. `SymlinkPolicy.RejectAnyInPath` adds the same best-effort user-space preflight as `requireNoSymlinksInPath(...)` and the `open*BestEffortNoSymlinks(...)` helpers, but it is still not a race-free `openat`-style traversal. Capability therefore still reports `noSymlinkPathResolution = BEST_EFFORT`.
+- `SymlinkPolicy.NoFollowFinal` is still a final-path-component-only policy for the regular APIs. `SymlinkPolicy.RejectAnyInPath` adds whole-path rejection on top: most backends still enforce that with the same best-effort user-space preflight as `requireNoSymlinksInPath(...)` and the `open*BestEffortNoSymlinks(...)` helpers, while Linux path-based `open`, `openDirectory`, and `openAtomicAppend` additionally try kernel-enforced `openat2` resolution when the running kernel supports it. Capability still reports `noSymlinkPathResolution = BEST_EFFORT` because older kernels and non-Linux backends fall back to the user-space path walk.
 - `RootHandle` is the real multi-segment capability traversal layer:
   - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise degrades to verified-path fallback semantics.
   - Native POSIX routes rooted child stat/open/create work through handle-relative `openat`/`fstatat`/`mkdirat` operations, including the raw-name POSIX escape hatch for non-Unicode filenames.

@@ -108,7 +108,7 @@ import platform.posix.stat as PosixStat
 import platform.posix.stat as posixStat
 import platform.posix.symlink as posixSymlink
 
-private const val DEFAULT_FILE_MODE = 438
+internal const val DEFAULT_FILE_MODE = 438
 private const val DEFAULT_DIRECTORY_MODE = 511
 
 private val POSIX_DOT_BYTES = byteArrayOf('.'.code.toByte())
@@ -1394,7 +1394,7 @@ internal fun <T> forEachDirectoryEntry(
     }
 }
 
-private class PosixDirectoryHandle(
+internal class PosixDirectoryHandle(
     override val path: Path,
     internal val fd: Int,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
@@ -1808,7 +1808,7 @@ private fun posixImportedCloseAction(
         HandleImportOwnership.BORROW -> { _ -> }
     }
 
-private class PosixFileHandle(
+internal class PosixFileHandle(
     override val path: Path,
     override val fd: Int,
     private val dataSync: (Path, Int) -> Unit,
@@ -2000,7 +2000,7 @@ private class PosixFileHandle(
         }
 }
 
-private class PosixAtomicAppendingFileHandle(
+internal class PosixAtomicAppendingFileHandle(
     override val path: Path,
     internal val fd: Int,
     private val dataSync: (Path, Int) -> Unit,
@@ -2941,7 +2941,7 @@ internal inline fun retryPosixIntCall(
     }
 }
 
-private inline fun openPosixDescriptorWithCloseOnExec(
+internal inline fun openPosixDescriptorWithCloseOnExec(
     path: Path,
     flags: Int,
     operation: String,
@@ -3094,6 +3094,12 @@ private fun posixCreationMode(
     defaultMode: Int,
 ): Int = validatePosixCreationAttributes(path, creationAttributes, operation)?.modeBits ?: defaultMode
 
+internal fun posixFileCreationMode(
+    path: Path,
+    creationAttributes: CreationAttributes,
+    operation: String,
+): Int = posixCreationMode(path, creationAttributes, operation, DEFAULT_FILE_MODE)
+
 private fun validatePosixCreationAttributes(
     path: Path,
     creationAttributes: CreationAttributes,
@@ -3194,7 +3200,7 @@ private inline fun withPosixCopySourceStat(
     return true
 }
 
-private fun openedPosixType(
+internal fun openedPosixType(
     path: Path,
     fd: Int,
 ): EntryType =

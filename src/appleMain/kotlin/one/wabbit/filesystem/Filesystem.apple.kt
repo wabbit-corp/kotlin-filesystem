@@ -58,6 +58,7 @@ internal actual object PlatformFilesystem {
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
     ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
 
     actual fun createAtomicReplaceTempFile(
@@ -72,6 +73,7 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
 
