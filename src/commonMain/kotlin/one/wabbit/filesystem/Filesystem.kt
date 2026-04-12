@@ -41,6 +41,30 @@ enum class MemoryMapMode {
     PRIVATE,
 }
 
+enum class CopyMethod {
+    BUFFERED,
+    SPARSE_AWARE,
+    CLONE,
+    SYMLINK,
+}
+
+data class CopyResult(
+    val bytesCopied: Long,
+    val method: CopyMethod,
+) {
+    init {
+        require(bytesCopied >= 0L) {
+            "bytesCopied must be >= 0, got $bytesCopied"
+        }
+    }
+
+    val usedSparseAwareCopy: Boolean
+        get() = method == CopyMethod.SPARSE_AWARE
+
+    val usedClone: Boolean
+        get() = method == CopyMethod.CLONE
+}
+
 /**
  * How a [DirectoryHandle] resolves child names relative to the directory it opened.
  *
@@ -161,6 +185,7 @@ enum class FilesystemOperation {
     CLOSE,
     CLOSE_HANDLE,
     CLOSED,
+    CLONE,
     COPY,
     COPY_METADATA,
     CREATE_FILE_MAPPING,
@@ -237,6 +262,7 @@ enum class FilesystemOperation {
                 "close" -> CLOSE
                 "CloseHandle" -> CLOSE_HANDLE
                 "closed" -> CLOSED
+                "clone" -> CLONE
                 "copy" -> COPY
                 "copy-metadata" -> COPY_METADATA
                 "CreateFileMappingW" -> CREATE_FILE_MAPPING
@@ -1815,6 +1841,30 @@ interface FilesystemProvider {
         options: CopyOptions,
     ): Long
 
+    fun copySparse(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): Long
+
+    fun copySparseResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): CopyResult
+
+    fun cloneOrCopy(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): Long
+
+    fun cloneOrCopyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): CopyResult
+
     fun copy(
         source: Path,
         target: Path,
@@ -2490,76 +2540,44 @@ object Filesystem {
         source: Path,
         target: Path,
         options: CopyOptions,
-    ): Long {
-        require(options.bufferSize > 0) {
-            "bufferSize must be > 0, got ${options.bufferSize}"
-        }
-        if (options.rejectSourceSymlinksInPath) {
-            validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = "copy")
-        }
-        if (options.rejectTargetSymlinksInPath) {
-            validateNoSymlinksInPath(
-                path = target,
-                missingPathPolicy =
-                    if (options.createParentDirectories) {
-                        MissingPathPolicy.TAIL_ALLOWED
-                    } else {
-                        MissingPathPolicy.LEAF_ONLY
-                    },
-                operation = "copy",
-            )
-        }
-        if (
-            copyWouldTargetSameFile(
-                source = source,
-                target = target,
-                followSourceSymlinks = options.followSourceSymlinks,
-                followTargetSymlinks = options.followTargetSymlinks,
-                stat = ::stat,
-                sameFile = ::sameFile,
-            )
-        ) {
-            throw FilesystemException(
-                "copy source and target must differ: $source",
-                path = source,
-                targetPath = target,
-                code = FilesystemErrorCode.INVALID_ARGUMENT,
-                operation = "copy",
-            )
-        }
-        val metadataPreservation = options.effectiveMetadataPreservation
-        if (options.createParentDirectories) {
-            parentOf(target)?.let(::createDirectories)
-        }
+    ): Long = copyPathResult(source, target, options, CopyTransferStrategy.BUFFERED).bytesCopied
 
-        if (options.copySourceLinkItself && stat(source, followSymlinks = false).isSymbolicLink) {
-            return copySymbolicLink(source, target, options)
-        }
+    /**
+     * Copies file bytes while preserving sparse zero runs when possible.
+     *
+     * This is still a best-effort file copy rather than a crash-safe replace. Logical bytes are
+     * preserved; sparse layout preservation is opportunistic and may use unwritten extents and/or
+     * hole punching on the destination when the backend supports it.
+     */
+    fun copySparse(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): Long = copySparseResult(source, target, options).bytesCopied
 
-        return openReadOnly(source, followSymlinks = options.followSourceSymlinks).use { input ->
-            openWriteOnly(
-                path = target,
-                create = options.replaceExisting,
-                createNew = !options.replaceExisting,
-                truncateExisting = options.replaceExisting,
-                followSymlinks = options.followTargetSymlinks,
-            ).use { output ->
-                val copied = input.copyTo(output, options.bufferSize)
-                if (metadataPreservation.isNotEmpty) {
-                    preserveCopiedFileMetadata(
-                        source = source,
-                        sourceHandle = input,
-                        target = target,
-                        targetHandle = output,
-                        followSourceSymlinks = options.followSourceSymlinks,
-                        followTargetSymlinks = options.followTargetSymlinks,
-                        preservation = metadataPreservation,
-                    )
-                }
-                copied
-            }
-        }
-    }
+    fun copySparseResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.SPARSE_AWARE)
+
+    /**
+     * Attempts a clone/reflink copy first and falls back to sparse-aware copying.
+     *
+     * Backends that do not expose a real clone primitive report the fallback path in the returned
+     * [CopyResult].
+     */
+    fun cloneOrCopy(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): Long = cloneOrCopyResult(source, target, options).bytesCopied
+
+    fun cloneOrCopyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions = CopyOptions(),
+    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.CLONE_OR_SPARSE)
 
     fun copy(
         source: Path,
@@ -3164,6 +3182,30 @@ object LocalFileSystem : FilesystemProvider {
         target: Path,
         options: CopyOptions,
     ): Long = Filesystem.copy(source, target, options)
+
+    override fun copySparse(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): Long = Filesystem.copySparse(source, target, options)
+
+    override fun copySparseResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): CopyResult = Filesystem.copySparseResult(source, target, options)
+
+    override fun cloneOrCopy(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): Long = Filesystem.cloneOrCopy(source, target, options)
+
+    override fun cloneOrCopyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): CopyResult = Filesystem.cloneOrCopyResult(source, target, options)
 
     override fun copy(
         source: Path,
@@ -3986,6 +4028,105 @@ private fun directoriesToSyncForAtomicReplace(
     return syncChain
 }
 
+private enum class CopyTransferStrategy {
+    BUFFERED,
+    SPARSE_AWARE,
+    CLONE_OR_SPARSE,
+}
+
+private fun copyPathResult(
+    source: Path,
+    target: Path,
+    options: CopyOptions,
+    transferStrategy: CopyTransferStrategy,
+): CopyResult {
+    require(options.bufferSize > 0) {
+        "bufferSize must be > 0, got ${options.bufferSize}"
+    }
+    if (options.rejectSourceSymlinksInPath) {
+        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = "copy")
+    }
+    if (options.rejectTargetSymlinksInPath) {
+        validateNoSymlinksInPath(
+            path = target,
+            missingPathPolicy =
+                if (options.createParentDirectories) {
+                    MissingPathPolicy.TAIL_ALLOWED
+                } else {
+                    MissingPathPolicy.LEAF_ONLY
+                },
+            operation = "copy",
+        )
+    }
+    if (
+        copyWouldTargetSameFile(
+            source = source,
+            target = target,
+            followSourceSymlinks = options.followSourceSymlinks,
+            followTargetSymlinks = options.followTargetSymlinks,
+            stat = Filesystem::stat,
+            sameFile = Filesystem::sameFile,
+        )
+    ) {
+        throw FilesystemException(
+            "copy source and target must differ: $source",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = "copy",
+        )
+    }
+    val metadataPreservation = options.effectiveMetadataPreservation
+    if (options.createParentDirectories) {
+        parentOf(target)?.let(Filesystem::createDirectories)
+    }
+
+    if (options.copySourceLinkItself && Filesystem.stat(source, followSymlinks = false).isSymbolicLink) {
+        return copySymbolicLinkResult(source, target, options)
+    }
+
+    return Filesystem.openReadOnly(source, followSymlinks = options.followSourceSymlinks).use { input ->
+        Filesystem.openWriteOnly(
+            path = target,
+            create = options.replaceExisting,
+            createNew = !options.replaceExisting,
+            truncateExisting = options.replaceExisting,
+            followSymlinks = options.followTargetSymlinks,
+        ).use { output ->
+            val result =
+                when (transferStrategy) {
+                    CopyTransferStrategy.BUFFERED ->
+                        CopyResult(
+                            bytesCopied = input.copyTo(output, options.bufferSize),
+                            method = CopyMethod.BUFFERED,
+                        )
+                    CopyTransferStrategy.SPARSE_AWARE -> input.copySparseTo(output, options.bufferSize)
+                    CopyTransferStrategy.CLONE_OR_SPARSE ->
+                        if (PlatformFilesystem.cloneFileToOpenHandle(source, input, target, output)) {
+                            CopyResult(
+                                bytesCopied = input.size(),
+                                method = CopyMethod.CLONE,
+                            )
+                        } else {
+                            input.copySparseTo(output, options.bufferSize)
+                        }
+                }
+            if (metadataPreservation.isNotEmpty) {
+                preserveCopiedFileMetadata(
+                    source = source,
+                    sourceHandle = input,
+                    target = target,
+                    targetHandle = output,
+                    followSourceSymlinks = options.followSourceSymlinks,
+                    followTargetSymlinks = options.followTargetSymlinks,
+                    preservation = metadataPreservation,
+                )
+            }
+            result
+        }
+    }
+}
+
 private fun copyWouldTargetSameFile(
     source: Path,
     target: Path,
@@ -4013,11 +4154,11 @@ private fun copyWouldTargetSameFile(
     return sourceIdentity == targetIdentity
 }
 
-private fun copySymbolicLink(
+private fun copySymbolicLinkResult(
     source: Path,
     target: Path,
     options: CopyOptions,
-): Long {
+): CopyResult {
     val existingTarget = Filesystem.stat(target, followSymlinks = false)
     if (existingTarget.exists) {
         if (!options.replaceExisting) {
@@ -4048,7 +4189,7 @@ private fun copySymbolicLink(
             preservation = metadataPreservation,
         )
     }
-    return 0L
+    return CopyResult(bytesCopied = 0L, method = CopyMethod.SYMLINK)
 }
 
 private fun validateTempNameFragment(
@@ -4064,6 +4205,27 @@ private fun validateTempNameFragment(
     require(pathRootLength(fragment) == 0) {
         "$label must not be an absolute path, drive-prefixed path, or UNC path, got $fragment"
     }
+}
+
+private data class CopyExtent(
+    val offset: Long,
+    val length: Long,
+)
+
+private fun appendCopyExtent(
+    extents: MutableList<CopyExtent>,
+    offset: Long,
+    length: Long,
+) {
+    if (length <= 0L) {
+        return
+    }
+    val previous = extents.lastOrNull()
+    if (previous != null && previous.offset + previous.length == offset) {
+        extents[extents.lastIndex] = previous.copy(length = previous.length + length)
+        return
+    }
+    extents += CopyExtent(offset, length)
 }
 
 @PublishedApi
@@ -4260,6 +4422,75 @@ fun ReadableFileHandle.copyTo(
     return writtenTotal
 }
 
+/**
+ * Copies logical bytes while skipping all-zero runs and punching holes on the destination when
+ * the backend supports it.
+ *
+ * This is a sparse-aware best effort rather than an exact allocated-block clone: zero-filled data
+ * can be represented as holes in the destination.
+ */
+fun ReadableFileHandle.copySparseTo(
+    destination: WritableFileHandle,
+    bufferSize: Int = 64 * 1024,
+): CopyResult {
+    require(bufferSize > 0) {
+        "bufferSize must be > 0, got $bufferSize"
+    }
+
+    val buffer = ByteArray(bufferSize)
+    val zeroRuns = ArrayList<CopyExtent>()
+    var readOffset = 0L
+    var observedZeroRun = false
+
+    while (true) {
+        val read = readAt(readOffset, buffer, 0, buffer.size)
+        if (read == 0) {
+            break
+        }
+
+        var index = 0
+        while (index < read) {
+            val runStart = index
+            val zeroRun = buffer[index] == 0.toByte()
+            index += 1
+            while (index < read && (buffer[index] == 0.toByte()) == zeroRun) {
+                index += 1
+            }
+            val runLength = index - runStart
+            val runOffset = readOffset + runStart.toLong()
+            if (zeroRun) {
+                observedZeroRun = true
+                appendCopyExtent(zeroRuns, runOffset, runLength.toLong())
+            } else {
+                destination.writeFullyAt(runOffset, buffer, runStart, runLength)
+            }
+        }
+
+        readOffset += read.toLong()
+    }
+
+    destination.truncate(readOffset)
+    if (observedZeroRun) {
+        var holePunchUnsupported = false
+        zeroRuns.forEach { extent ->
+            if (holePunchUnsupported) {
+                return@forEach
+            }
+            when (destination.punchHole(extent.offset, extent.length)) {
+                HolePunchResult.UNSUPPORTED -> holePunchUnsupported = true
+                HolePunchResult.PUNCHED,
+                HolePunchResult.ZEROED_ONLY,
+                -> Unit
+            }
+        }
+    }
+
+    return CopyResult(
+        bytesCopied = readOffset,
+        method = if (observedZeroRun) CopyMethod.SPARSE_AWARE else CopyMethod.BUFFERED,
+    )
+}
+
 fun ReadableMemoryMappedRegion.readUpToAt(
     offset: Long,
     destination: ByteArray,
@@ -4422,6 +4653,13 @@ internal expect object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
+    ): Boolean
+
+    fun cloneFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
     ): Boolean
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)

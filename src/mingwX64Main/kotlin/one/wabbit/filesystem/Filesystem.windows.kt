@@ -677,6 +677,13 @@ internal actual object PlatformFilesystem {
         return true
     }
 
+    actual fun cloneFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): Boolean = false
+
     actual fun move(
         source: Path,
         target: Path,

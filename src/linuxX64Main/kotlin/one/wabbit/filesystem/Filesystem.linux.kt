@@ -2,6 +2,7 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.linux_clone.kotlin_filesystem_linux_ficlone
 import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
 import kotlinx.cinterop.addressOf
@@ -12,8 +13,12 @@ import kotlin.time.Instant
 import one.wabbit.filesystem.statx.kotlin_filesystem_statx_btime
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import platform.posix.EINVAL
+import platform.posix.ENOTSUP
+import platform.posix.ENOTTY
 import platform.posix.ENOSYS
 import platform.posix.EOPNOTSUPP
+import platform.posix.EXDEV
+import platform.posix.errno
 import platform.posix.fdatasync
 import platform.posix.posix_fallocate
 import platform.posix.syscall
@@ -150,6 +155,13 @@ internal actual object PlatformFilesystem {
             preservation,
         )
 
+    actual fun cloneFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): Boolean = linuxCloneFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
     }
@@ -197,6 +209,30 @@ internal actual fun platformStatPosixRaw(
 
 internal actual fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath =
     PlatformFilesystem.readPosixRawLink(path)
+
+private fun linuxCloneFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+): Boolean {
+    val sourceFd = (sourceHandle as? PosixDescriptorHandle)?.fd ?: return false
+    val targetFd = (targetHandle as? PosixDescriptorHandle)?.fd ?: return false
+    if (kotlin_filesystem_linux_ficlone(targetFd, sourceFd) == 0) {
+        return true
+    }
+
+    return when (val error = errno) {
+        EINVAL,
+        ENOTSUP,
+        ENOTTY,
+        ENOSYS,
+        EOPNOTSUPP,
+        EXDEV,
+        -> false
+        else -> throw errnoException("clone", source, error, targetPath = target)
+    }
+}
 
 private fun linuxMetadata(
     path: Path,

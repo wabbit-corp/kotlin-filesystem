@@ -136,6 +136,13 @@ internal actual object PlatformFilesystem {
             preservation,
         )
 
+    actual fun cloneFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): Boolean = delegate.cloneFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
     actual fun move(
         source: Path,
         target: Path,

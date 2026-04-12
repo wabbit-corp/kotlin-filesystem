@@ -20,6 +20,7 @@ Current feature set:
 - temp file and temp directory creation
 - open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers and best-effort no-symlink preflight open helpers
 - convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
+- sparse-aware `copySparse(...)` and best-effort `cloneOrCopy(...)` helpers with `CopyResult` reporting
 - crash-safe temp-file replace with atomic rename where supported
 - file sync, data sync, and directory sync with explicit capability reporting
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
@@ -86,6 +87,18 @@ need provider-backed append semantics instead of “compute EOF in user code.”
 implementation can preserve POSIX mode bits, the common DOS attribute set, modified/access
 timestamps, and creation time where the backend can actually set them.
 
+`copySparseResult(...)` and `cloneOrCopyResult(...)` return a `CopyResult` that reports whether
+the data path was:
+
+- `BUFFERED` for a plain byte copy
+- `SPARSE_AWARE` for a zero-run-skipping sparse-aware copy
+- `CLONE` for a real clone/reflink fast path
+- `SYMLINK` when `SymlinkPolicy.CopyLinkItself` recreated a symbolic-link entry
+
+`cloneOrCopy(...)` currently attempts a real clone on Linux native via `FICLONE` when the current
+filesystem accepts it, then falls back to the sparse-aware path. Other backends currently go
+straight to the sparse-aware fallback and still report that honestly through `CopyResult`.
+
 `stat(...)` now exposes a larger common metadata shape:
 
 - `FileMetadata.permissions` for POSIX mode bits where the backend can read them
@@ -128,6 +141,7 @@ Public mutation is intentionally narrower than inspection:
   - real `fdatasync`
   - directory sync
   - `statx`-backed creation timestamps where available
+  - `FICLONE`-backed clone/reflink attempts in `cloneOrCopy(...)` when the mounted filesystem supports them
   - sparse hole punching
 - Native Windows reports directory sync as unsupported. `atomicReplace` is available there, but `replaceDurability` is `NO_DIRECTORY_DURABILITY` because native replace cannot be paired with an honest parent-directory sync.
 - Native Windows and Windows-hosted JVM still attempt atomic replace moves first when the runtime
@@ -149,6 +163,9 @@ Public mutation is intentionally narrower than inspection:
   - `pointer()` on native backends
 - JVM and Android report `directMappedViews = BEST_EFFORT`, not `GUARANTEED`, because segmented mappings only expose direct `ByteBuffer` views for slices that fit within a single mapped segment. Other slices fall back to the common copied-window path.
 - Sparse hole punching is currently `BEST_EFFORT` on Linux and Windows, `UNAVAILABLE` on Apple and JVM/Android.
+- Sparse-aware copy works on every backend because it can fall back to skipping all-zero writes and
+  truncating the destination to the source's logical length. Hole punching is then used as an
+  extra deallocation pass where the backend supports it.
 - `FileMetadata.fileIdentity` is an opaque best-effort same-file hint, not a content hash or durable serialized identity. Use `Filesystem.sameFile(...)` for pairwise comparison and `FileStamp` only as a cheap maybe-changed hint.
 - Path-based APIs now use explicit `SymlinkPolicy` values instead of overloading booleans with multiple meanings:
   - `SymlinkPolicy.Follow`

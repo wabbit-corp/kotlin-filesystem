@@ -516,6 +516,13 @@ internal class JvmFilesystemDelegate(
         return false
     }
 
+    fun cloneFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): Boolean = false
+
     fun move(
         source: Path,
         target: Path,

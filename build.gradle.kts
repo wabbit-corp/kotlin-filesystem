@@ -368,6 +368,7 @@ kotlin {
     linuxX64Target.registerFilesystemInterop("statx", "statx.def")
     linuxX64Target.registerFilesystemInterop("linux_timestamps", "linux_timestamps.def")
     linuxX64Target.registerFilesystemInterop("linux_move_noreplace", "linux_move_noreplace.def")
+    linuxX64Target.registerFilesystemInterop("linux_clone", "linux_clone.def")
 
     val mingwX64Target = targets.getByName("mingwX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
     mingwX64Target.registerFilesystemInterop("ntdll", "ntdll.def")

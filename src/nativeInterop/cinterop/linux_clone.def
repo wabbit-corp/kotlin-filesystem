@@ -1,0 +1,5 @@
+headers = linux_clone_wrapper.h
+headerFilter = linux_clone_wrapper.h
+package = one.wabbit.filesystem.linux_clone
+compilerOpts = -D_GNU_SOURCE
+staticFunctions = kotlin_filesystem_linux_ficlone

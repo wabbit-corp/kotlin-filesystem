@@ -195,6 +195,26 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun sparseAwareCopyPreservesLogicalBytes() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-sparse-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.bin")
+            val payload = byteArrayOf(0, 0, 0, 0, 21, 22, 23, 0, 0, 24)
+
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.copySparseResult(source, target)
+
+            assertEquals(CopyMethod.SPARSE_AWARE, result.method)
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun atomicReplaceCanPreserveExistingTimestampsWithoutPermissionCopy() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-timestamps-")
         try {

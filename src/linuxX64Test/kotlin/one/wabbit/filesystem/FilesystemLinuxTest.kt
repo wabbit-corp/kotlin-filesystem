@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.assertContentEquals
 import kotlinx.io.files.Path
 
 class FilesystemLinuxTest {
@@ -23,6 +24,25 @@ class FilesystemLinuxTest {
             metadata.createdAt?.let { createdAt ->
                 assertTrue(createdAt <= modifiedAt)
             }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun cloneOrCopyUsesBestAvailableLinuxPath() {
+        val tempDir = createLinuxTempDirectory("kotlin-filesystem-linux-clone-copy-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.bin")
+            val payload = byteArrayOf(0, 0, 0, 0, 11, 12, 13, 0, 0, 14)
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.cloneOrCopyResult(source, target)
+
+            assertTrue(result.method == CopyMethod.CLONE || result.method == CopyMethod.SPARSE_AWARE)
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

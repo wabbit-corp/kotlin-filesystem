@@ -209,6 +209,10 @@ interface PosixRawWritableFileHandle : PosixRawOpenFileHandle, WritableFileHandl
 
 interface PosixRawFileHandle : PosixRawReadableFileHandle, PosixRawWritableFileHandle, FileHandle
 
+internal interface PosixDescriptorHandle : OpenFileHandle {
+    val fd: Int
+}
+
 interface PosixRawDirectoryHandle : DirectoryHandle {
     val rawPath: PosixRawPath
 
@@ -1575,12 +1579,12 @@ private class PosixRawFileHandleDelegate(
 
 private class PosixFileHandle(
     override val path: Path,
-    internal val fd: Int,
+    override val fd: Int,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
-) : FileHandle {
+) : FileHandle, PosixDescriptorHandle {
     private val lifecycle = HandleLifecycleState()
 
     override fun readAt(

@@ -668,6 +668,70 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun sparseAwareCopySkipsZeroRunsWhenCopyingOpenHandles() {
+        val source =
+            ChunkedTestFileHandle(
+                chunkSize = 4,
+                initialBytes =
+                    byteArrayOf(
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        2,
+                        3,
+                        4,
+                        0,
+                        0,
+                        0,
+                        0,
+                        5,
+                        6,
+                    ),
+            )
+        val target = ChunkedTestFileHandle(chunkSize = 32, initialBytes = byteArrayOf())
+
+        val result = source.copySparseTo(target, bufferSize = 4)
+
+        assertEquals(CopyMethod.SPARSE_AWARE, result.method)
+        assertEquals(source.size(), result.bytesCopied)
+        assertContentEquals(source.snapshot(), target.snapshot())
+        assertEquals(2, target.writeCalls)
+    }
+
+    @Test
+    fun sparseAwareCopyReportsBufferedMethodWhenNoZeroRunsExist() {
+        val source = ChunkedTestFileHandle(chunkSize = 3, initialBytes = "abcdef".encodeToByteArray())
+        val target = ChunkedTestFileHandle(chunkSize = 32, initialBytes = byteArrayOf())
+
+        val result = source.copySparseTo(target, bufferSize = 4)
+
+        assertEquals(CopyMethod.BUFFERED, result.method)
+        assertEquals(source.size(), result.bytesCopied)
+        assertContentEquals("abcdef".encodeToByteArray(), target.snapshot())
+    }
+
+    @Test
+    fun cloneOrCopyFallsBackToSparseAwareCopyOnJvm() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-clone-or-copy-")
+        try {
+            val source = Path(tempDir.resolve("source.bin").toString())
+            val target = Path(tempDir.resolve("target.bin").toString())
+            val payload = byteArrayOf(0, 0, 0, 0, 7, 8, 9, 0, 0, 0, 10)
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.cloneOrCopyResult(source, target)
+
+            assertEquals(CopyMethod.SPARSE_AWARE, result.method)
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun copyOptionsMetadataPreservationCanPreservePermissionsAndTimestamps() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-metadata-")
         try {
