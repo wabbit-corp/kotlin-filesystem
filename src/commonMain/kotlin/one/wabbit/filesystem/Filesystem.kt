@@ -221,6 +221,7 @@ enum class FilesystemOperation {
     CLOSED,
     CLONE,
     COPY,
+    COPY_TREE,
     COPY_METADATA,
     CREATE_FILE_MAPPING,
     CREATE_TEMP_FILE,
@@ -268,6 +269,7 @@ enum class FilesystemOperation {
     REMOVE,
     RENAME,
     RENAME_ATOMIC,
+    REPLACE_TREE,
     REPLACE_FILE,
     SAME_FILE,
     SET_DOS_ATTRIBUTES,
@@ -275,6 +277,7 @@ enum class FilesystemOperation {
     SET_TIMESTAMPS,
     SIZE,
     STAT,
+    SYNC_TREE,
     SYMLINK,
     SYNC_DIRECTORY,
     TRUNCATE,
@@ -298,6 +301,7 @@ enum class FilesystemOperation {
                 "closed" -> CLOSED
                 "clone" -> CLONE
                 "copy" -> COPY
+                "copy-tree" -> COPY_TREE
                 "copy-metadata" -> COPY_METADATA
                 "CreateFileMappingW" -> CREATE_FILE_MAPPING
                 "create-temp" -> CREATE_TEMP_FILE
@@ -345,6 +349,7 @@ enum class FilesystemOperation {
                 "remove" -> REMOVE
                 "rename" -> RENAME
                 "rename-atomic" -> RENAME_ATOMIC
+                "replace-tree" -> REPLACE_TREE
                 "replace-file" -> REPLACE_FILE
                 "same-file" -> SAME_FILE
                 "set-dos-attributes" -> SET_DOS_ATTRIBUTES
@@ -352,6 +357,7 @@ enum class FilesystemOperation {
                 "set-timestamps" -> SET_TIMESTAMPS
                 "size" -> SIZE
                 "stat" -> STAT
+                "sync-tree" -> SYNC_TREE
                 "symlink" -> SYMLINK
                 "sync-directory" -> SYNC_DIRECTORY
                 "truncate" -> TRUNCATE
@@ -2062,6 +2068,24 @@ interface FilesystemProvider {
         bufferSize: Int,
     ): Long
 
+    fun copyTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult
+
+    fun syncTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult
+
+    fun replaceTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult
+
     fun stat(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -2803,6 +2827,43 @@ object Filesystem {
             bufferSize = bufferSize,
         )
 
+    /**
+     * Recursively copies a file or directory tree from [source] to [target].
+     *
+     * Directory roots are copied as path entries. If [source] is a directory and [target] is
+     * missing, [target] becomes the copied root directory rather than a parent container.
+     */
+    fun copyTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult = treeTransfer(source, target, options, TreeTransferMode.COPY)
+
+    /**
+     * Recursively updates [target] from [source] without deleting target-only entries.
+     *
+     * This always behaves as if [TreeTransferOptions.replaceExisting] were `true`.
+     */
+    fun syncTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult = treeTransfer(source, target, options, TreeTransferMode.SYNC)
+
+    /**
+     * Recursively mirrors [source] onto [target].
+     *
+     * This always behaves as if [TreeTransferOptions.replaceExisting] and
+     * [TreeTransferOptions.deleteExtraneous] were both `true`.
+     *
+     * Unlike [atomicReplace], this is not an atomic or crash-safe whole-tree operation.
+     */
+    fun replaceTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions = TreeTransferOptions(),
+    ): TreeTransferResult = treeTransfer(source, target, options, TreeTransferMode.REPLACE)
+
     fun stat(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -3433,6 +3494,24 @@ object LocalFileSystem : FilesystemProvider {
             createParentDirectories,
             bufferSize,
         )
+
+    override fun copyTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions,
+    ): TreeTransferResult = Filesystem.copyTree(source, target, options)
+
+    override fun syncTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions,
+    ): TreeTransferResult = Filesystem.syncTree(source, target, options)
+
+    override fun replaceTree(
+        source: Path,
+        target: Path,
+        options: TreeTransferOptions,
+    ): TreeTransferResult = Filesystem.replaceTree(source, target, options)
 
     override fun stat(
         path: Path,
@@ -4230,6 +4309,615 @@ private enum class CopyTransferStrategy {
     BUFFERED,
     SPARSE_AWARE,
     CLONE_OR_SPARSE,
+}
+
+private enum class TreeTransferMode(
+    val operation: String,
+) {
+    COPY("copy-tree"),
+    SYNC("sync-tree"),
+    REPLACE("replace-tree"),
+}
+
+private fun treeTransfer(
+    source: Path,
+    target: Path,
+    options: TreeTransferOptions,
+    mode: TreeTransferMode,
+): TreeTransferResult {
+    val effectiveOptions = effectiveTreeTransferOptions(options, mode)
+    require(effectiveOptions.bufferSize > 0) {
+        "bufferSize must be > 0, got ${effectiveOptions.bufferSize}"
+    }
+
+    if (effectiveOptions.rejectSourceSymlinksInPath) {
+        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = mode.operation)
+    }
+    if (effectiveOptions.rejectTargetSymlinksInPath) {
+        validateNoSymlinksInPath(
+            path = target,
+            missingPathPolicy =
+                if (effectiveOptions.createParentDirectories) {
+                    MissingPathPolicy.TAIL_ALLOWED
+                } else {
+                    MissingPathPolicy.LEAF_ONLY
+                },
+            operation = mode.operation,
+        )
+    }
+
+    val sourceMetadataNoFollow = Filesystem.stat(source, followSymlinks = false)
+    if (!sourceMetadataNoFollow.exists) {
+        throw FilesystemException(
+            "Source path does not exist: $source",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.NOT_FOUND,
+            operation = mode.operation,
+        )
+    }
+    val copiesSourceLinkItself = effectiveOptions.copySourceLinksItself && sourceMetadataNoFollow.isSymbolicLink
+    val sourceMetadataEffective =
+        if (copiesSourceLinkItself) {
+            sourceMetadataNoFollow
+        } else {
+            Filesystem.stat(source, followSymlinks = effectiveOptions.followSourceSymlinks)
+        }
+    if (!sourceMetadataEffective.exists) {
+        throw FilesystemException(
+            "Source path does not exist under the selected symlink policy: $source",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.NOT_FOUND,
+            operation = mode.operation,
+        )
+    }
+
+    if (
+        copyWouldTargetSameFile(
+            source = source,
+            target = target,
+            followSourceSymlinks = if (copiesSourceLinkItself) false else effectiveOptions.followSourceSymlinks,
+            followTargetSymlinks = effectiveOptions.followTargetSymlinks,
+            stat = Filesystem::stat,
+            sameFile = Filesystem::sameFile,
+        )
+    ) {
+        throw FilesystemException(
+            "tree source and target must differ: $source",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = mode.operation,
+        )
+    }
+    if (sourceMetadataEffective.isDirectory && pathsLexicallyOverlap(source, target)) {
+        throw FilesystemException(
+            "tree source and target must not overlap: $source -> $target",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = mode.operation,
+        )
+    }
+
+    if (effectiveOptions.createParentDirectories) {
+        parentOf(target)?.let(Filesystem::createDirectories)
+    }
+
+    return when {
+        copiesSourceLinkItself ->
+            treeTransferLeaf(
+                source = source,
+                target = target,
+                sourceMetadataNoFollow = sourceMetadataNoFollow,
+                options = effectiveOptions,
+                mode = mode,
+            )
+        sourceMetadataEffective.isDirectory ->
+            treeTransferDirectory(
+                source = source,
+                target = target,
+                sourceMetadataNoFollow = sourceMetadataNoFollow,
+                sourceMetadataEffective = sourceMetadataEffective,
+                options = effectiveOptions,
+                mode = mode,
+                ancestorDirectories = HashSet(),
+            )
+        else ->
+            treeTransferLeaf(
+                source = source,
+                target = target,
+                sourceMetadataNoFollow = sourceMetadataNoFollow,
+                options = effectiveOptions,
+                mode = mode,
+            )
+    }
+}
+
+private fun effectiveTreeTransferOptions(
+    options: TreeTransferOptions,
+    mode: TreeTransferMode,
+): TreeTransferOptions =
+    when (mode) {
+        TreeTransferMode.COPY -> options
+        TreeTransferMode.SYNC -> options.copy(replaceExisting = true, deleteExtraneous = false)
+        TreeTransferMode.REPLACE -> options.copy(replaceExisting = true, deleteExtraneous = true)
+    }
+
+private fun treeTransferLeaf(
+    source: Path,
+    target: Path,
+    sourceMetadataNoFollow: FileMetadata,
+    options: TreeTransferOptions,
+    mode: TreeTransferMode,
+): TreeTransferResult {
+    val targetMetadataNoFollow = Filesystem.stat(target, followSymlinks = false)
+    val targetMetadataEffective =
+        if (options.followTargetSymlinks) {
+            Filesystem.stat(target, followSymlinks = true)
+        } else {
+            targetMetadataNoFollow
+        }
+
+    if (
+        targetMetadataEffective.exists &&
+        copyWouldTargetSameFile(
+            source = source,
+            target = target,
+            followSourceSymlinks = treeTransferFollowSourceSymlinks(sourceMetadataNoFollow, options),
+            followTargetSymlinks = options.followTargetSymlinks,
+            stat = Filesystem::stat,
+            sameFile = Filesystem::sameFile,
+        )
+    ) {
+        throw FilesystemException(
+            "tree source and target must differ: $source",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = mode.operation,
+        )
+    }
+    if (targetMetadataEffective.exists && !options.replaceExisting) {
+        throw FilesystemException(
+            "Target already exists: $target",
+            path = target,
+            code = FilesystemErrorCode.ALREADY_EXISTS,
+            operation = mode.operation,
+        )
+    }
+
+    var result = TreeTransferResult()
+    var copyOptions = treeTransferCopyOptions(options)
+    val sourceCopiesLinkItself = options.copySourceLinksItself && sourceMetadataNoFollow.isSymbolicLink
+    if (
+        targetMetadataEffective.exists &&
+        (
+            targetMetadataNoFollow.isDirectory ||
+                (!sourceCopiesLinkItself && targetMetadataEffective.type != EntryType.FILE)
+        )
+    ) {
+        result += deleteTreeTransferEntry(target, options)
+        result += TreeTransferResult(entriesReplaced = 1L)
+        copyOptions = copyOptions.copy(replaceExisting = false)
+    } else if (targetMetadataEffective.exists) {
+        result += TreeTransferResult(entriesReplaced = 1L)
+    }
+
+    return result + treeTransferCopyResult(Filesystem.copyResult(source, target, copyOptions))
+}
+
+private enum class TreeDirectoryFramePhase {
+    ENTER,
+    EXIT,
+}
+
+private data class TreeDirectoryFrame(
+    val source: Path,
+    val target: Path,
+    val sourceMetadataNoFollow: FileMetadata,
+    val sourceMetadataEffective: FileMetadata,
+    val phase: TreeDirectoryFramePhase = TreeDirectoryFramePhase.ENTER,
+)
+
+private fun treeTransferDirectory(
+    source: Path,
+    target: Path,
+    sourceMetadataNoFollow: FileMetadata,
+    sourceMetadataEffective: FileMetadata,
+    options: TreeTransferOptions,
+    mode: TreeTransferMode,
+    ancestorDirectories: MutableSet<FileIdentity>,
+): TreeTransferResult {
+    var result = TreeTransferResult()
+    val pending = ArrayDeque<TreeDirectoryFrame>()
+    pending.addLast(
+        TreeDirectoryFrame(
+            source = source,
+            target = target,
+            sourceMetadataNoFollow = sourceMetadataNoFollow,
+            sourceMetadataEffective = sourceMetadataEffective,
+        ),
+    )
+
+    while (pending.isNotEmpty()) {
+        val frame = pending.removeLast()
+        if (frame.phase == TreeDirectoryFramePhase.EXIT) {
+            if (options.followSourceSymlinks) {
+                frame.sourceMetadataEffective.fileIdentity?.let(ancestorDirectories::remove)
+            }
+            continue
+        }
+
+        val targetMetadataNoFollow = Filesystem.stat(frame.target, followSymlinks = false)
+        val targetMetadataEffective =
+            if (options.followTargetSymlinks) {
+                Filesystem.stat(frame.target, followSymlinks = true)
+            } else {
+                targetMetadataNoFollow
+            }
+
+        if (
+            targetMetadataEffective.exists &&
+            copyWouldTargetSameFile(
+                source = frame.source,
+                target = frame.target,
+                followSourceSymlinks = treeTransferFollowSourceSymlinks(frame.sourceMetadataNoFollow, options),
+                followTargetSymlinks = options.followTargetSymlinks,
+                stat = Filesystem::stat,
+                sameFile = Filesystem::sameFile,
+            )
+        ) {
+            throw FilesystemException(
+                "tree source and target must differ: ${frame.source}",
+                path = frame.source,
+                targetPath = frame.target,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = mode.operation,
+            )
+        }
+
+        when {
+            targetMetadataEffective.exists && targetMetadataEffective.isDirectory -> Unit
+            targetMetadataEffective.exists && !options.replaceExisting ->
+                throw FilesystemException(
+                    "Target already exists: ${frame.target}",
+                    path = frame.target,
+                    code = FilesystemErrorCode.ALREADY_EXISTS,
+                    operation = mode.operation,
+                )
+            targetMetadataEffective.exists -> {
+                result += deleteTreeTransferEntry(frame.target, options)
+                result += TreeTransferResult(directoriesCreated = 1L, entriesReplaced = 1L)
+                Filesystem.createDirectory(frame.target)
+            }
+            else -> {
+                Filesystem.createDirectory(frame.target)
+                result += TreeTransferResult(directoriesCreated = 1L)
+            }
+        }
+
+        if (options.followSourceSymlinks) {
+            val identity = frame.sourceMetadataEffective.fileIdentity
+            if (identity != null) {
+                if (!ancestorDirectories.add(identity)) {
+                    throw FilesystemException(
+                        "Detected directory cycle while transferring tree: ${frame.source}",
+                        path = frame.source,
+                        targetPath = frame.target,
+                        code = FilesystemErrorCode.INVALID_ARGUMENT,
+                        operation = mode.operation,
+                    )
+                }
+                pending.addLast(frame.copy(phase = TreeDirectoryFramePhase.EXIT))
+            }
+        }
+
+        val childDirectories = ArrayList<TreeDirectoryFrame>()
+        val sourceNames = HashSet<String>()
+        for (sourceChild in Filesystem.list(frame.source, ListOptions(treeTransferListingSymlinkPolicy(options.sourceSymlinkPolicy)))) {
+            val childName = fileNameOf(sourceChild)
+            sourceNames += childName
+
+            val sourceChildMetadataNoFollow = Filesystem.stat(sourceChild, followSymlinks = false)
+            if (!sourceChildMetadataNoFollow.exists) {
+                throw FilesystemException(
+                    "Source entry disappeared during ${mode.operation}: $sourceChild",
+                    path = sourceChild,
+                    targetPath = childOf(frame.target, childName),
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = mode.operation,
+                )
+            }
+            val sourceChildCopiesLinkItself = options.copySourceLinksItself && sourceChildMetadataNoFollow.isSymbolicLink
+            val sourceChildMetadataEffective =
+                if (sourceChildCopiesLinkItself) {
+                    sourceChildMetadataNoFollow
+                } else {
+                    Filesystem.stat(sourceChild, followSymlinks = options.followSourceSymlinks)
+                }
+            if (!sourceChildMetadataEffective.exists) {
+                throw FilesystemException(
+                    "Source entry disappeared under the selected symlink policy: $sourceChild",
+                    path = sourceChild,
+                    targetPath = childOf(frame.target, childName),
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = mode.operation,
+                )
+            }
+
+            val childTarget = childOf(frame.target, childName)
+            when {
+                sourceChildCopiesLinkItself ->
+                    result +=
+                        treeTransferLeaf(
+                            source = sourceChild,
+                            target = childTarget,
+                            sourceMetadataNoFollow = sourceChildMetadataNoFollow,
+                            options = options,
+                            mode = mode,
+                        )
+                sourceChildMetadataEffective.isDirectory ->
+                    childDirectories +=
+                        TreeDirectoryFrame(
+                            source = sourceChild,
+                            target = childTarget,
+                            sourceMetadataNoFollow = sourceChildMetadataNoFollow,
+                            sourceMetadataEffective = sourceChildMetadataEffective,
+                        )
+                else ->
+                    result +=
+                        treeTransferLeaf(
+                            source = sourceChild,
+                            target = childTarget,
+                            sourceMetadataNoFollow = sourceChildMetadataNoFollow,
+                            options = options,
+                            mode = mode,
+                        )
+            }
+        }
+
+        if (options.deleteExtraneous) {
+            for (targetChild in Filesystem.list(frame.target, ListOptions(treeTransferListingSymlinkPolicy(options.targetSymlinkPolicy)))) {
+                if (fileNameOf(targetChild) !in sourceNames) {
+                    result += deleteTreeTransferEntry(targetChild, options)
+                }
+            }
+        }
+
+        for (index in childDirectories.lastIndex downTo 0) {
+            pending.addLast(childDirectories[index])
+        }
+    }
+
+    return result
+}
+
+private fun treeTransferFollowSourceSymlinks(
+    sourceMetadataNoFollow: FileMetadata,
+    options: TreeTransferOptions,
+): Boolean = !(options.copySourceLinksItself && sourceMetadataNoFollow.isSymbolicLink) && options.followSourceSymlinks
+
+private fun treeTransferCopyOptions(options: TreeTransferOptions): CopyOptions =
+    CopyOptions(
+        replaceExisting = options.replaceExisting,
+        sourceSymlinkPolicy = options.sourceSymlinkPolicy,
+        targetSymlinkPolicy = options.targetSymlinkPolicy,
+        createParentDirectories = false,
+        metadataPreservation = options.effectiveMetadataPreservation,
+        bufferSize = options.bufferSize,
+    )
+
+private fun treeTransferCopyResult(copyResult: CopyResult): TreeTransferResult {
+    val metadata = copyResult.metadataPreservation
+    return TreeTransferResult(
+        bytesCopied = copyResult.bytesCopied,
+        filesCopied = if (copyResult.method == CopyMethod.SYMLINK) 0L else 1L,
+        symlinksCopied = if (copyResult.method == CopyMethod.SYMLINK) 1L else 0L,
+        metadataRequestedEntries = if (metadata.requested.isNotEmpty) 1L else 0L,
+        metadataFullyAppliedEntries = if (metadata.requested.isNotEmpty && metadata.isFullyApplied) 1L else 0L,
+        metadataPartiallyAppliedEntries =
+            if (metadata.requested.isNotEmpty && metadata.applied.isNotEmpty && !metadata.isFullyApplied) {
+                1L
+            } else {
+                0L
+            },
+    )
+}
+
+private fun deleteTreeTransferEntry(
+    path: Path,
+    options: TreeTransferOptions,
+): TreeTransferResult {
+    val traversal = TraversalOptions(treeTransferDeletionSymlinkPolicy(options.targetSymlinkPolicy))
+    val deletedEntries = countEntriesForDelete(path, traversal)
+    Filesystem.delete(
+        path = path,
+        options =
+            DeleteOptions(
+                recursive = true,
+                ignoreMissing = false,
+                traversal = traversal,
+            ),
+    )
+    return TreeTransferResult(entriesDeleted = deletedEntries)
+}
+
+private fun countEntriesForDelete(
+    path: Path,
+    traversal: TraversalOptions,
+): Long {
+    val targetPath = preparedPathForPathApi(path, traversal.symlinkPolicy, operation = "delete")
+    val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
+    if (!targetMetadataNoFollow.exists) {
+        return 0L
+    }
+    val targetMetadataFollowed =
+        if (traversal.followSymlinks) {
+            Filesystem.stat(targetPath, followSymlinks = true)
+        } else {
+            targetMetadataNoFollow
+        }
+    if (!targetMetadataFollowed.isDirectory) {
+        return 1L
+    }
+
+    var count = 0L
+    val visitedDirectories =
+        if (traversal.followSymlinks) {
+            HashSet<FileIdentity>()
+        } else {
+            null
+        }
+    val pending = ArrayDeque<Path>()
+    pending.addLast(targetPath)
+    while (pending.isNotEmpty()) {
+        val current = pending.removeLast()
+        val currentMetadataNoFollow = Filesystem.stat(current, followSymlinks = false)
+        if (!currentMetadataNoFollow.exists) {
+            continue
+        }
+        count += 1L
+
+        val currentMetadataFollowed =
+            if (traversal.followSymlinks) {
+                Filesystem.stat(current, followSymlinks = true)
+            } else {
+                currentMetadataNoFollow
+            }
+        if (!currentMetadataFollowed.isDirectory) {
+            continue
+        }
+        if (visitedDirectories != null) {
+            val identity = currentMetadataFollowed.fileIdentity
+            if (identity != null && !visitedDirectories.add(identity)) {
+                continue
+            }
+        }
+        Filesystem.listEach(current, ListOptions(traversal.symlinkPolicy)) { child ->
+            pending.addLast(child)
+        }
+    }
+    return count
+}
+
+private fun treeTransferListingSymlinkPolicy(policy: SymlinkPolicy): SymlinkPolicy =
+    if (policy == SymlinkPolicy.CopyLinkItself) {
+        SymlinkPolicy.NoFollowFinal
+    } else {
+        policy
+    }
+
+private fun treeTransferDeletionSymlinkPolicy(policy: SymlinkPolicy): SymlinkPolicy =
+    when (policy) {
+        SymlinkPolicy.Follow,
+        SymlinkPolicy.NoFollowFinal,
+            -> SymlinkPolicy.NoFollowFinal
+        SymlinkPolicy.RejectAnyInPath -> SymlinkPolicy.RejectAnyInPath
+        SymlinkPolicy.CopyLinkItself -> SymlinkPolicy.NoFollowFinal
+    }
+
+private operator fun TreeTransferResult.plus(other: TreeTransferResult): TreeTransferResult =
+    TreeTransferResult(
+        bytesCopied = bytesCopied + other.bytesCopied,
+        filesCopied = filesCopied + other.filesCopied,
+        symlinksCopied = symlinksCopied + other.symlinksCopied,
+        directoriesCreated = directoriesCreated + other.directoriesCreated,
+        entriesDeleted = entriesDeleted + other.entriesDeleted,
+        entriesReplaced = entriesReplaced + other.entriesReplaced,
+        metadataRequestedEntries = metadataRequestedEntries + other.metadataRequestedEntries,
+        metadataFullyAppliedEntries = metadataFullyAppliedEntries + other.metadataFullyAppliedEntries,
+        metadataPartiallyAppliedEntries = metadataPartiallyAppliedEntries + other.metadataPartiallyAppliedEntries,
+    )
+
+private fun pathsLexicallyOverlap(
+    first: Path,
+    second: Path,
+): Boolean {
+    val firstPath = lexicalTreePath(first)
+    val secondPath = lexicalTreePath(second)
+    if (firstPath.basePath != secondPath.basePath) {
+        return false
+    }
+    return firstPath.segments.isPrefixOf(secondPath.segments) || secondPath.segments.isPrefixOf(firstPath.segments)
+}
+
+private data class LexicalTreePath(
+    val basePath: String,
+    val segments: List<String>,
+)
+
+private fun lexicalTreePath(path: Path): LexicalTreePath {
+    val raw = trimTrailingSeparators(path.toString())
+    if (raw.isEmpty() || raw == ".") {
+        return LexicalTreePath(basePath = ".", segments = emptyList())
+    }
+
+    val rootLength = pathRootLength(raw)
+    val absolute = isLexicallyAbsolutePath(raw)
+    val basePath =
+        when {
+            absolute -> raw.substring(0, rootLength)
+            rootLength > 0 -> raw.substring(0, rootLength)
+            else -> "."
+        }
+    val remainder = if (rootLength > 0) raw.substring(rootLength) else raw
+    val style = lexicalPathStyle(raw)
+    val normalizedSegments = ArrayList<String>()
+    var segmentStart = 0
+    while (segmentStart <= remainder.length) {
+        val nextSeparator =
+            if (segmentStart == remainder.length) {
+                -1
+            } else {
+                findNextPathSeparator(remainder, segmentStart, style)
+            }
+        val segmentEnd = if (nextSeparator >= 0) nextSeparator else remainder.length
+        val segment = remainder.substring(segmentStart, segmentEnd)
+        when {
+            segment.isEmpty() || segment == "." -> Unit
+            segment == ".." ->
+                if (normalizedSegments.isNotEmpty() && normalizedSegments.last() != "..") {
+                    normalizedSegments.removeAt(normalizedSegments.lastIndex)
+                } else if (!absolute) {
+                    normalizedSegments += segment
+                }
+            else -> normalizedSegments += segment
+        }
+        if (nextSeparator < 0) {
+            break
+        }
+        segmentStart = nextSeparator + 1
+    }
+    return LexicalTreePath(basePath = basePath, segments = normalizedSegments)
+}
+
+private fun List<String>.isPrefixOf(other: List<String>): Boolean {
+    if (size > other.size) {
+        return false
+    }
+    for (index in indices) {
+        if (this[index] != other[index]) {
+            return false
+        }
+    }
+    return true
+}
+
+private fun findNextPathSeparator(
+    path: String,
+    startIndex: Int,
+    style: LexicalPathStyle,
+): Int {
+    var index = startIndex
+    while (index < path.length) {
+        if (isPathSeparator(path[index], style)) {
+            return index
+        }
+        index++
+    }
+    return -1
 }
 
 private fun copyPathResult(

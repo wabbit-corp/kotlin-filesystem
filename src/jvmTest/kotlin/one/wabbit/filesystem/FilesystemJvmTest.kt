@@ -668,6 +668,112 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun copyTreeCopiesDirectoryRootsAndReportsCounts() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source.resolve("nested"))
+            Files.writeString(source.resolve("alpha.txt"), "alpha")
+            Files.writeString(source.resolve("nested").resolve("beta.txt"), "beta")
+
+            val result = Filesystem.copyTree(Path(source.toString()), Path(target.toString()))
+
+            assertTrue(Files.isDirectory(target))
+            assertEquals("alpha", Files.readString(target.resolve("alpha.txt")))
+            assertEquals("beta", Files.readString(target.resolve("nested").resolve("beta.txt")))
+            assertEquals(9L, result.bytesCopied)
+            assertEquals(2L, result.filesCopied)
+            assertEquals(0L, result.symlinksCopied)
+            assertEquals(2L, result.directoriesCreated)
+            assertEquals(0L, result.entriesDeleted)
+            assertEquals(0L, result.entriesReplaced)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncTreeReplacesExistingEntriesWithoutDeletingExtraneousOnes() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-sync-tree-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source.resolve("nested"))
+            Files.createDirectories(target)
+            Files.writeString(source.resolve("keep.txt"), "new-keep")
+            Files.writeString(source.resolve("nested").resolve("fresh.txt"), "fresh")
+            Files.writeString(target.resolve("keep.txt"), "old-keep")
+            Files.writeString(target.resolve("extra.txt"), "extra")
+
+            val result = Filesystem.syncTree(Path(source.toString()), Path(target.toString()))
+
+            assertEquals("new-keep", Files.readString(target.resolve("keep.txt")))
+            assertEquals("fresh", Files.readString(target.resolve("nested").resolve("fresh.txt")))
+            assertEquals("extra", Files.readString(target.resolve("extra.txt")))
+            assertEquals(13L, result.bytesCopied)
+            assertEquals(2L, result.filesCopied)
+            assertEquals(1L, result.directoriesCreated)
+            assertEquals(0L, result.entriesDeleted)
+            assertEquals(1L, result.entriesReplaced)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceTreeMirrorsTargetAndDeletesExtraneousEntries() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-tree-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source.resolve("nested"))
+            Files.createDirectories(target.resolve("swap.txt"))
+            Files.writeString(source.resolve("keep.txt"), "new-keep")
+            Files.writeString(source.resolve("nested").resolve("fresh.txt"), "fresh")
+            Files.writeString(source.resolve("swap.txt"), "swap")
+            Files.writeString(target.resolve("keep.txt"), "old-keep")
+            Files.writeString(target.resolve("extra.txt"), "extra")
+            Files.writeString(target.resolve("swap.txt").resolve("old.bin"), "old")
+
+            val result = Filesystem.replaceTree(Path(source.toString()), Path(target.toString()))
+
+            assertEquals("new-keep", Files.readString(target.resolve("keep.txt")))
+            assertEquals("fresh", Files.readString(target.resolve("nested").resolve("fresh.txt")))
+            assertEquals("swap", Files.readString(target.resolve("swap.txt")))
+            assertFalse(Files.exists(target.resolve("extra.txt")))
+            assertEquals(17L, result.bytesCopied)
+            assertEquals(3L, result.filesCopied)
+            assertEquals(1L, result.directoriesCreated)
+            assertEquals(3L, result.entriesDeleted)
+            assertEquals(2L, result.entriesReplaced)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyTreeRejectsOverlappingSourceAndTarget() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-overlap-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = source.resolve("nested").resolve("copy")
+            Files.createDirectories(source.resolve("nested"))
+            Files.writeString(source.resolve("region.mca"), "payload")
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copyTree(Path(source.toString()), Path(target.toString()))
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals(FilesystemOperation.COPY_TREE, error.operationKind)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun sparseAwareCopySkipsZeroRunsWhenCopyingOpenHandles() {
         val source =
             ChunkedTestFileHandle(

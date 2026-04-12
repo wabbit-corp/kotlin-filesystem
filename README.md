@@ -21,6 +21,7 @@ Current feature set:
 - open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers and best-effort no-symlink preflight open helpers
 - convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
 - `copyResult(...)`, sparse-aware `copySparseResult(...)`, and best-effort `cloneOrCopyResult(...)` helpers with `CopyResult` reporting
+- first-class `copyTree(...)`, `syncTree(...)`, and `replaceTree(...)` helpers with `TreeTransferOptions` / `TreeTransferResult` reporting
 - crash-safe temp-file replace with atomic rename where supported
 - file sync, data sync, and directory sync with explicit capability reporting
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
@@ -97,6 +98,18 @@ reports whether the data path was:
 - `SPARSE_AWARE` for a zero-run-skipping sparse-aware copy
 - `CLONE` for a real clone/reflink fast path
 - `SYMLINK` when `SymlinkPolicy.CopyLinkItself` recreated a symbolic-link entry
+
+`copyTree(...)`, `syncTree(...)`, and `replaceTree(...)` build on the same leaf-copy semantics for
+whole trees:
+
+- `copyTree(...)` copies a file or directory root to the target path entry
+- `syncTree(...)` always replaces conflicting entries but keeps target-only entries
+- `replaceTree(...)` mirrors the source tree and deletes target-only entries
+
+Those tree operations are deliberately not atomic or crash-safe. They are higher-level structural
+helpers over `copy(...)`, directory creation, and recursive delete, not multi-entry transactions.
+The default tree-source symlink policy is `SymlinkPolicy.CopyLinkItself`, so symlinked files and
+directories are copied as link entries unless the caller explicitly opts into following them.
 
 `cloneOrCopy(...)` currently attempts a real clone on Linux native via `FICLONE` when the current
 filesystem accepts it, then falls back to the sparse-aware path. Other backends currently go
