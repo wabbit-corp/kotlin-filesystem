@@ -48,6 +48,12 @@ enum class CopyMethod {
     SYMLINK,
 }
 
+enum class TreeTransferStrategy {
+    BUFFERED,
+    SPARSE_AWARE,
+    CLONE_OR_SPARSE,
+}
+
 /**
  * Ownership policy when importing an existing platform handle into a filesystem wrapper.
  *
@@ -65,6 +71,9 @@ data class TreeTransferResult(
     val bytesCopied: Long = 0L,
     val filesCopied: Long = 0L,
     val symlinksCopied: Long = 0L,
+    val bufferedFilesCopied: Long = 0L,
+    val sparseAwareFilesCopied: Long = 0L,
+    val clonedFilesCopied: Long = 0L,
     val directoriesCreated: Long = 0L,
     val entriesDeleted: Long = 0L,
     val entriesReplaced: Long = 0L,
@@ -76,12 +85,20 @@ data class TreeTransferResult(
         require(bytesCopied >= 0L) { "bytesCopied must be >= 0, got $bytesCopied" }
         require(filesCopied >= 0L) { "filesCopied must be >= 0, got $filesCopied" }
         require(symlinksCopied >= 0L) { "symlinksCopied must be >= 0, got $symlinksCopied" }
+        require(bufferedFilesCopied >= 0L) { "bufferedFilesCopied must be >= 0, got $bufferedFilesCopied" }
+        require(sparseAwareFilesCopied >= 0L) {
+            "sparseAwareFilesCopied must be >= 0, got $sparseAwareFilesCopied"
+        }
+        require(clonedFilesCopied >= 0L) { "clonedFilesCopied must be >= 0, got $clonedFilesCopied" }
         require(directoriesCreated >= 0L) { "directoriesCreated must be >= 0, got $directoriesCreated" }
         require(entriesDeleted >= 0L) { "entriesDeleted must be >= 0, got $entriesDeleted" }
         require(entriesReplaced >= 0L) { "entriesReplaced must be >= 0, got $entriesReplaced" }
         require(metadataRequestedEntries >= 0L) { "metadataRequestedEntries must be >= 0, got $metadataRequestedEntries" }
         require(metadataFullyAppliedEntries >= 0L) { "metadataFullyAppliedEntries must be >= 0, got $metadataFullyAppliedEntries" }
         require(metadataPartiallyAppliedEntries >= 0L) { "metadataPartiallyAppliedEntries must be >= 0, got $metadataPartiallyAppliedEntries" }
+        require(bufferedFilesCopied + sparseAwareFilesCopied + clonedFilesCopied <= filesCopied) {
+            "tree copy-method counts must not exceed filesCopied"
+        }
         require(metadataFullyAppliedEntries + metadataPartiallyAppliedEntries <= metadataRequestedEntries) {
             "metadata-applied counts must not exceed metadataRequestedEntries"
         }
@@ -1155,6 +1172,7 @@ data class TreeTransferOptions(
     val createParentDirectories: Boolean = false,
     val replaceExisting: Boolean = false,
     val deleteExtraneous: Boolean = false,
+    val transferStrategy: TreeTransferStrategy = TreeTransferStrategy.CLONE_OR_SPARSE,
     @Deprecated(
         message = "Use metadataPreservation instead.",
         replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
@@ -4732,7 +4750,15 @@ private fun treeTransferLeaf(
         result += TreeTransferResult(entriesReplaced = 1L)
     }
 
-    return result + treeTransferCopyResult(Filesystem.copyResult(source, target, copyOptions))
+    return result +
+        treeTransferCopyResult(
+            copyPathResult(
+                source = source,
+                target = target,
+                options = copyOptions,
+                transferStrategy = options.transferStrategy.toCopyTransferStrategy(),
+            ),
+        )
 }
 
 private enum class TreeDirectoryFramePhase {
@@ -4962,6 +4988,9 @@ private fun treeTransferCopyResult(copyResult: CopyResult): TreeTransferResult {
         bytesCopied = copyResult.bytesCopied,
         filesCopied = if (copyResult.method == CopyMethod.SYMLINK) 0L else 1L,
         symlinksCopied = if (copyResult.method == CopyMethod.SYMLINK) 1L else 0L,
+        bufferedFilesCopied = if (copyResult.method == CopyMethod.BUFFERED) 1L else 0L,
+        sparseAwareFilesCopied = if (copyResult.method == CopyMethod.SPARSE_AWARE) 1L else 0L,
+        clonedFilesCopied = if (copyResult.method == CopyMethod.CLONE) 1L else 0L,
     ) + treeTransferMetadataResult(copyResult.metadataPreservation)
 }
 
@@ -5078,6 +5107,9 @@ private operator fun TreeTransferResult.plus(other: TreeTransferResult): TreeTra
         bytesCopied = bytesCopied + other.bytesCopied,
         filesCopied = filesCopied + other.filesCopied,
         symlinksCopied = symlinksCopied + other.symlinksCopied,
+        bufferedFilesCopied = bufferedFilesCopied + other.bufferedFilesCopied,
+        sparseAwareFilesCopied = sparseAwareFilesCopied + other.sparseAwareFilesCopied,
+        clonedFilesCopied = clonedFilesCopied + other.clonedFilesCopied,
         directoriesCreated = directoriesCreated + other.directoriesCreated,
         entriesDeleted = entriesDeleted + other.entriesDeleted,
         entriesReplaced = entriesReplaced + other.entriesReplaced,
@@ -5085,6 +5117,13 @@ private operator fun TreeTransferResult.plus(other: TreeTransferResult): TreeTra
         metadataFullyAppliedEntries = metadataFullyAppliedEntries + other.metadataFullyAppliedEntries,
         metadataPartiallyAppliedEntries = metadataPartiallyAppliedEntries + other.metadataPartiallyAppliedEntries,
     )
+
+private fun TreeTransferStrategy.toCopyTransferStrategy(): CopyTransferStrategy =
+    when (this) {
+        TreeTransferStrategy.BUFFERED -> CopyTransferStrategy.BUFFERED
+        TreeTransferStrategy.SPARSE_AWARE -> CopyTransferStrategy.SPARSE_AWARE
+        TreeTransferStrategy.CLONE_OR_SPARSE -> CopyTransferStrategy.CLONE_OR_SPARSE
+    }
 
 private fun pathsLexicallyOverlap(
     first: Path,

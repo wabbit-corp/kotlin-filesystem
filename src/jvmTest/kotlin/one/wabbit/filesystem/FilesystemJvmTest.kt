@@ -913,6 +913,59 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun copyTreeUsesCloneOrSparseStrategyByDefault() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-strategy-default-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source)
+            Files.write(source.resolve("region.bin"), byteArrayOf(0, 0, 0, 0, 7, 8, 9, 0, 0, 0, 10))
+
+            val result = Filesystem.copyTree(Path(source.toString()), Path(target.toString()))
+
+            assertContentEquals(
+                byteArrayOf(0, 0, 0, 0, 7, 8, 9, 0, 0, 0, 10),
+                Files.readAllBytes(target.resolve("region.bin")),
+            )
+            assertEquals(1L, result.filesCopied)
+            assertEquals(0L, result.bufferedFilesCopied)
+            assertEquals(1L, result.sparseAwareFilesCopied)
+            assertEquals(0L, result.clonedFilesCopied)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyTreeCanForceBufferedTransferStrategy() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-strategy-buffered-")
+        try {
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source)
+            Files.write(source.resolve("region.bin"), byteArrayOf(0, 0, 0, 0, 7, 8, 9, 0, 0, 0, 10))
+
+            val result =
+                Filesystem.copyTree(
+                    Path(source.toString()),
+                    Path(target.toString()),
+                    TreeTransferOptions(transferStrategy = TreeTransferStrategy.BUFFERED),
+                )
+
+            assertContentEquals(
+                byteArrayOf(0, 0, 0, 0, 7, 8, 9, 0, 0, 0, 10),
+                Files.readAllBytes(target.resolve("region.bin")),
+            )
+            assertEquals(1L, result.filesCopied)
+            assertEquals(1L, result.bufferedFilesCopied)
+            assertEquals(0L, result.sparseAwareFilesCopied)
+            assertEquals(0L, result.clonedFilesCopied)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun syncTreeReplacesExistingEntriesWithoutDeletingExtraneousOnes() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-sync-tree-")
         try {
