@@ -542,6 +542,43 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun writeAllBytesRejectAnyInPathValidatesBeforeCreatingParents() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-write-all-bytes-reject-")
+        try {
+            val realDir = tempDir.resolve("real-region")
+            val link = tempDir.resolve("region-link")
+            val escapedDir = realDir.resolve("created-through-link")
+            val file = Path(link.resolve("created-through-link").resolve("r.3.5.mca").toString())
+            Files.createDirectories(realDir)
+            try {
+                Files.createSymbolicLink(link, realDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.writeAllBytes(
+                        path = file,
+                        bytes = "payload".encodeToByteArray(),
+                        createParentDirectories = true,
+                        symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("write-all-bytes", error.operation)
+            assertFalse(Files.exists(escapedDir))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun appendConvenienceApisAppendAtCurrentEndOfFile() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-append-")
         try {

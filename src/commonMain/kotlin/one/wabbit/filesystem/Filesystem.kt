@@ -1899,6 +1899,13 @@ object Filesystem {
         createParentDirectories: Boolean = false,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ) {
+        if (createParentDirectories && symlinkPolicy.rejectsAnyInPath) {
+            validateNoSymlinksInPath(
+                path = path,
+                missingPathPolicy = MissingPathPolicy.TAIL_ALLOWED,
+                operation = "write-all-bytes",
+            )
+        }
         if (createParentDirectories) {
             parentOf(path)?.let(::createDirectories)
         }
