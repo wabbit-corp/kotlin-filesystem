@@ -223,6 +223,44 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun copyPreservesDosAttributesFromFollowedSourceSymlink() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-copy-link-dos-meta-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val sourceLink = childOf(tempDir, "source-link.bin")
+            val target = childOf(tempDir, "target.bin")
+
+            Filesystem.atomicReplaceBytes(source, "copy-through-link".encodeToByteArray())
+            if (!createWindowsFileSymlink(sourceLink, source)) {
+                return
+            }
+
+            val sourceTargetInitial = assertNotNull(Filesystem.stat(source).dosAttributes)
+            val sourceLinkInitial = assertNotNull(Filesystem.stat(sourceLink, followSymlinks = false).dosAttributes)
+            val sourceTargetUpdated = sourceTargetInitial.copy(hidden = !sourceTargetInitial.hidden)
+            val sourceLinkUpdated = sourceLinkInitial.copy(hidden = sourceTargetUpdated.hidden, archive = !sourceLinkInitial.archive)
+
+            Filesystem.setDosAttributes(source, sourceTargetUpdated)
+            Filesystem.setDosAttributes(sourceLink, sourceLinkUpdated, followSymlinks = false)
+
+            Filesystem.copy(
+                source = sourceLink,
+                target = target,
+                options =
+                    CopyOptions(
+                        preservePermissions = true,
+                        sourceSymlinkPolicy = SymlinkPolicy.Follow,
+                    ),
+            )
+
+            assertEquals(sourceTargetUpdated, assertNotNull(Filesystem.stat(target).dosAttributes))
+            assertEquals(sourceLinkUpdated, assertNotNull(Filesystem.stat(sourceLink, followSymlinks = false).dosAttributes))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun readLinkReturnsStoredTargetForFileSymlinks() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-readlink-file-")
         try {
@@ -646,6 +684,35 @@ class FilesystemWindowsNativeTest {
             assertEquals(expectedModifiedAt, metadata.modifiedAt)
             assertEquals(expectedAccessedAt, metadata.accessedAt)
             assertEquals(updated, metadata.dosAttributes)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun setDosAttributesHonorsFollowSymlinksOnWindows() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-dos-follow-")
+        try {
+            val target = childOf(tempDir, "target.bin")
+            val link = childOf(tempDir, "target-link.bin")
+            Filesystem.atomicReplaceBytes(target, "metadata".encodeToByteArray())
+            if (!createWindowsFileSymlink(link, target)) {
+                return
+            }
+
+            val targetInitial = assertNotNull(Filesystem.stat(target).dosAttributes)
+            val linkInitial = assertNotNull(Filesystem.stat(link, followSymlinks = false).dosAttributes)
+            val linkUpdated = linkInitial.copy(hidden = !linkInitial.hidden, archive = !linkInitial.archive)
+            val targetUpdated = targetInitial.copy(hidden = linkUpdated.hidden, archive = !targetInitial.archive)
+
+            Filesystem.setDosAttributes(link, linkUpdated, followSymlinks = false)
+            assertEquals(linkUpdated, assertNotNull(Filesystem.stat(link, followSymlinks = false).dosAttributes))
+            assertEquals(targetInitial, assertNotNull(Filesystem.stat(target).dosAttributes))
+
+            Filesystem.setDosAttributes(link, targetUpdated, followSymlinks = true)
+
+            assertEquals(targetUpdated, assertNotNull(Filesystem.stat(target).dosAttributes))
+            assertEquals(linkUpdated, assertNotNull(Filesystem.stat(link, followSymlinks = false).dosAttributes))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

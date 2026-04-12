@@ -63,6 +63,7 @@ import platform.windows.ERROR_PATH_NOT_FOUND
 import platform.windows.ERROR_PROC_NOT_FOUND
 import platform.windows.ERROR_PRIVILEGE_NOT_HELD
 import platform.windows.ERROR_SHARING_VIOLATION
+import platform.windows.FILE_BASIC_INFO
 import platform.windows.FILE_ATTRIBUTE_DIRECTORY
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.FILE_ATTRIBUTE_READONLY
@@ -120,7 +121,6 @@ import platform.windows.ReadFile
 import platform.windows.ReplaceFileW
 import platform.windows.RemoveDirectoryW
 import platform.windows.SetEndOfFile
-import platform.windows.SetFileAttributesW
 import platform.windows.SetFileInformationByHandle
 import platform.windows.SetFilePointerEx
 import platform.windows.SetFileTime
@@ -148,6 +148,8 @@ private val WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK: UInt =
         WINDOWS_FILE_ATTRIBUTE_HIDDEN.toUInt() or
         WINDOWS_FILE_ATTRIBUTE_SYSTEM.toUInt() or
         WINDOWS_FILE_ATTRIBUTE_ARCHIVE.toUInt()
+@Suppress("DEPRECATION")
+private val WINDOWS_FILE_BASIC_INFO_CLASS: FILE_INFO_BY_HANDLE_CLASS = platform.windows._FILE_INFO_BY_HANDLE_CLASS.byValue(0u)
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
@@ -397,14 +399,12 @@ internal actual object PlatformFilesystem {
         if (update.isEmpty) {
             return
         }
-        val openFlags = if (followSymlinks) 0u else FILE_FLAG_OPEN_REPARSE_POINT.toUInt()
-        val handle = openWindowsAttributeWriteHandle(windowsPath(path), openFlags)
-        if (isInvalidHandle(handle)) {
-            throw windowsException("set-timestamps", path, GetLastError())
-        }
-        val typedHandle = handle!!
-        var failure: Throwable? = null
-        try {
+        withWindowsMetadataHandle(
+            path = path,
+            followSymlinks = followSymlinks,
+            desiredAccess = FILE_WRITE_ATTRIBUTES.toUInt(),
+            operation = "set-timestamps",
+        ) { typedHandle ->
             memScoped {
                 val creationTime = allocWindowsFileTime(update.createdAt)
                 val accessTime = allocWindowsFileTime(update.accessedAt)
@@ -412,18 +412,6 @@ internal actual object PlatformFilesystem {
                 if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
                     throw windowsException("set-timestamps", path, GetLastError())
                 }
-            }
-        } catch (t: Throwable) {
-            failure = t
-            throw t
-        } finally {
-            if (CloseHandle(typedHandle) == 0) {
-                val closeFailure = windowsException("CloseHandle", path)
-                val primary = failure
-                if (primary == null) {
-                    throw closeFailure
-                }
-                primary.addSuppressed(closeFailure)
             }
         }
     }
@@ -446,28 +434,15 @@ internal actual object PlatformFilesystem {
         attributes: DosFileAttributes,
         followSymlinks: Boolean,
     ) {
-        if (!followSymlinks && windowsStat(path, followSymlinks = false).isSymbolicLink) {
-            throw FilesystemException(
-                "Setting DOS attributes on a symbolic link without following it is not supported for $path",
-                path = path,
-                code = FilesystemErrorCode.UNSUPPORTED,
-                operation = "set-dos-attributes",
-            )
-        }
-
-        val rawPath = windowsPath(path)
-        val current = GetFileAttributesW(rawPath)
-        if (current == INVALID_FILE_ATTRIBUTES) {
-            throw windowsException("set-dos-attributes", path, GetLastError())
-        }
-
-        var updated = current
-        updated = withWindowsAttribute(updated, FILE_ATTRIBUTE_READONLY, attributes.readOnly)
-        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_HIDDEN, attributes.hidden)
-        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_SYSTEM, attributes.system)
-        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_ARCHIVE, attributes.archive)
-        if (SetFileAttributesW(rawPath, updated) == 0) {
-            throw windowsException("set-dos-attributes", path, GetLastError())
+        withWindowsMetadataHandle(
+            path = path,
+            followSymlinks = followSymlinks,
+            desiredAccess = FILE_READ_ATTRIBUTES.toUInt() or FILE_WRITE_ATTRIBUTES.toUInt(),
+            operation = "set-dos-attributes",
+        ) { handle ->
+            val current = readWindowsHandleInfo(handle, path).attributes
+            val updated = applyWindowsDosAttributes(current, attributes)
+            writeWindowsHandleBasicAttributes(handle, path, updated, operation = "set-dos-attributes")
         }
     }
 
@@ -678,54 +653,44 @@ internal actual object PlatformFilesystem {
             return
         }
 
-        val sourcePath = windowsPath(source)
         val sourceAttributes =
-            if (followSourceSymlinks) {
-                GetFileAttributesW(sourcePath)
+            if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
+                withWindowsMetadataHandle(
+                    path = source,
+                    followSymlinks = followSourceSymlinks,
+                    desiredAccess = FILE_READ_ATTRIBUTES.toUInt(),
+                    operation = "copy-metadata",
+                ) { handle ->
+                    readWindowsHandleInfo(handle, source).attributes
+                }
             } else {
-                findPathAttributes(sourcePath)
+                null
             }
-        if (sourceAttributes == INVALID_FILE_ATTRIBUTES) {
-            val error = GetLastError()
-            if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
-                return
-            }
-            throw windowsException("copy-metadata", source, error, target)
-        }
 
-        val targetPath = windowsPath(target)
-        val targetAttributes =
-            if (followTargetSymlinks) {
-                GetFileAttributesW(targetPath)
-            } else {
-                findPathAttributes(targetPath)
-            }
-        if (targetAttributes == INVALID_FILE_ATTRIBUTES) {
-            throw windowsException("copy-metadata", source, GetLastError(), target)
-        }
-
-        if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
-            val updatedAttributes =
-                (targetAttributes and WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK.inv()) or
-                    (sourceAttributes and WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK)
-            if (SetFileAttributesW(targetPath, updatedAttributes) == 0) {
-                throw windowsException("copy-metadata", source, GetLastError(), target)
-            }
-        }
-
-        if (!preservation.preservesAnyTimestamp) {
+        if (!(MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) && !preservation.preservesAnyTimestamp) {
             return
         }
 
-        val openFlags = if (followTargetSymlinks) 0u else FILE_FLAG_OPEN_REPARSE_POINT.toUInt()
-        val handle = openWindowsAttributeWriteHandle(targetPath, openFlags)
-        if (isInvalidHandle(handle)) {
-            throw windowsException("copy-metadata", source, GetLastError(), target)
-        }
+        withWindowsMetadataHandle(
+            path = target,
+            followSymlinks = followTargetSymlinks,
+            desiredAccess = FILE_READ_ATTRIBUTES.toUInt() or FILE_WRITE_ATTRIBUTES.toUInt(),
+            operation = "copy-metadata",
+        ) { typedHandle ->
+            if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
+                val currentAttributes = readWindowsHandleInfo(typedHandle, target).attributes
+                val updatedAttributes =
+                    applyWindowsDosAttributes(
+                        currentAttributes = currentAttributes,
+                        attributes = windowsDosAttributes(requireNotNull(sourceAttributes)),
+                    )
+                writeWindowsHandleBasicAttributes(typedHandle, target, updatedAttributes, operation = "copy-metadata")
+            }
 
-        val typedHandle = handle!!
-        var failure: Throwable? = null
-        try {
+            if (!preservation.preservesAnyTimestamp) {
+                return@withWindowsMetadataHandle
+            }
+
             memScoped {
                 val creationTime =
                     allocWindowsFileTime(
@@ -748,18 +713,6 @@ internal actual object PlatformFilesystem {
                 if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
                     throw windowsException("copy-metadata", source, GetLastError(), target)
                 }
-            }
-        } catch (t: Throwable) {
-            failure = t
-            throw t
-        } finally {
-            if (CloseHandle(typedHandle) == 0) {
-                val closeFailure = windowsException("CloseHandle", target)
-                val primary = failure
-                if (primary == null) {
-                    throw closeFailure
-                }
-                primary.addSuppressed(closeFailure)
             }
         }
     }
@@ -2209,11 +2162,6 @@ private fun openWindowsStatHandle(
     openFlags: UInt,
 ): platform.windows.HANDLE? = openWindowsPathHandle(path, FILE_READ_ATTRIBUTES.toUInt(), openFlags)
 
-private fun openWindowsAttributeWriteHandle(
-    path: String,
-    openFlags: UInt,
-): platform.windows.HANDLE? = openWindowsPathHandle(path, FILE_WRITE_ATTRIBUTES.toUInt(), openFlags)
-
 private fun openWindowsPathHandle(
     path: String,
     desiredAccess: UInt,
@@ -2228,6 +2176,79 @@ private fun openWindowsPathHandle(
         openFlags,
         null,
     )
+
+private inline fun <T> withWindowsMetadataHandle(
+    path: Path,
+    followSymlinks: Boolean,
+    desiredAccess: UInt,
+    operation: String,
+    block: (platform.windows.HANDLE) -> T,
+): T {
+    val handle = openWindowsMetadataHandle(path, followSymlinks, desiredAccess, operation)
+    var failure: Throwable? = null
+    try {
+        return block(handle)
+    } catch (t: Throwable) {
+        failure = t
+        throw t
+    } finally {
+        if (CloseHandle(handle) == 0) {
+            val closeFailure = windowsException("CloseHandle", path)
+            val primary = failure
+            if (primary == null) {
+                throw closeFailure
+            }
+            primary.addSuppressed(closeFailure)
+        }
+    }
+}
+
+private fun openWindowsMetadataHandle(
+    path: Path,
+    followSymlinks: Boolean,
+    desiredAccess: UInt,
+    operation: String,
+): platform.windows.HANDLE {
+    val pathString = windowsPath(path)
+    val entryAttributes = findPathAttributes(pathString)
+    if (entryAttributes == INVALID_FILE_ATTRIBUTES) {
+        val error = GetLastError()
+        if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = operation,
+            )
+        }
+        throw windowsException(operation, path, error)
+    }
+
+    val metadata = windowsStat(path, followSymlinks)
+    if (!metadata.exists) {
+        throw FilesystemException(
+            "Path does not exist: $path",
+            path = path,
+            code = FilesystemErrorCode.NOT_FOUND,
+            operation = operation,
+        )
+    }
+
+    val openFlags =
+        (
+            if (metadata.isDirectory || hasAttribute(entryAttributes, FILE_ATTRIBUTE_DIRECTORY)) {
+                FILE_FLAG_BACKUP_SEMANTICS.toLong()
+            } else {
+                0L
+            }
+        ) or
+            (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+    val handle = openWindowsPathHandle(pathString, desiredAccess, openFlags.toUInt())
+    if (isInvalidHandle(handle)) {
+        throw windowsException(operation, path, GetLastError())
+    }
+    return handle!!
+}
 
 private fun readWindowsHandleInfo(
     handle: platform.windows.HANDLE,
@@ -2254,6 +2275,27 @@ private fun readWindowsHandleInfo(
             linkCount = info.nNumberOfLinks.toLong(),
         )
     }
+
+private fun writeWindowsHandleBasicAttributes(
+    handle: platform.windows.HANDLE,
+    path: Path,
+    attributes: UInt,
+    operation: String,
+) = memScoped {
+    val info = alloc<FILE_BASIC_INFO>()
+    memset(info.ptr, 0, sizeOf<FILE_BASIC_INFO>().convert())
+    info.FileAttributes = normalizeWindowsBasicAttributesForWrite(attributes)
+    if (
+        SetFileInformationByHandle(
+            handle,
+            WINDOWS_FILE_BASIC_INFO_CLASS,
+            info.ptr,
+            sizeOf<FILE_BASIC_INFO>().convert(),
+        ) == 0
+    ) {
+        throw windowsException(operation, path, GetLastError())
+    }
+}
 
 private fun MemScope.readWindowsFileIdentity(
     handle: platform.windows.HANDLE,
@@ -2708,6 +2750,28 @@ private fun withWindowsAttribute(
         attributes or mask
     } else {
         attributes and mask.inv()
+    }
+}
+
+private fun applyWindowsDosAttributes(
+    currentAttributes: UInt,
+    attributes: DosFileAttributes,
+): UInt {
+    var updated = currentAttributes and WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK.inv()
+    updated = withWindowsAttribute(updated, FILE_ATTRIBUTE_READONLY, attributes.readOnly)
+    updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_HIDDEN, attributes.hidden)
+    updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_SYSTEM, attributes.system)
+    updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_ARCHIVE, attributes.archive)
+    return normalizeWindowsBasicAttributesForWrite(updated)
+}
+
+private fun normalizeWindowsBasicAttributesForWrite(attributes: UInt): UInt {
+    val normal = FILE_ATTRIBUTE_NORMAL.toUInt()
+    return when {
+        attributes == 0u -> normal
+        attributes == normal -> normal
+        (attributes and normal) != 0u -> attributes and normal.inv()
+        else -> attributes
     }
 }
 
