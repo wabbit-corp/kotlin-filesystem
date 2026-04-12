@@ -453,10 +453,20 @@ internal class JvmFilesystemDelegate(
         }
     }
 
-    fun readLink(path: Path): Path =
+    fun readLinkInfo(path: Path): LinkInfo =
         jvmFilesystem(path, "readlink") {
-            Path(Files.readSymbolicLink(nioPathOf(path)).toString())
+            val target = Path(Files.readSymbolicLink(nioPathOf(path)).toString())
+            val followedMetadata = runCatching { stat(path, followSymlinks = true) }.getOrNull()
+            LinkInfo(
+                kind = LinkKind.SYMBOLIC_LINK,
+                target = target,
+                isRelative = !nioPathOf(target).isAbsolute,
+                targetIsDirectoryHint = followedMetadata?.takeIf(FileMetadata::exists)?.isDirectory,
+            )
         }
+
+    fun readLink(path: Path): Path =
+        readLinkInfo(path).target
 
     fun createHardLink(
         link: Path,
@@ -469,6 +479,21 @@ internal class JvmFilesystemDelegate(
         } catch (e: Exception) {
             throw jvmFilesystemException("hardlink", existing, e, targetPath = link)
         }
+    }
+
+    fun createLinkFromInfo(
+        link: Path,
+        info: LinkInfo,
+    ) {
+        if (info.kind != LinkKind.SYMBOLIC_LINK) {
+            throw FilesystemException(
+                "Link kind ${info.kind} is unsupported on this backend: $link",
+                path = link,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "symlink",
+            )
+        }
+        createSymbolicLink(link, info.target, info.targetIsDirectoryHint)
     }
 
     fun copyFileMetadata(

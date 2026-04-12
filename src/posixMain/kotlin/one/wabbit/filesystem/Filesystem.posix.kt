@@ -1111,6 +1111,17 @@ internal class PosixFilesystemDelegate(
         }
     }
 
+    fun readLinkInfo(path: Path): LinkInfo {
+        val target = readLink(path)
+        val followedMetadata = runCatching { stat(path, followSymlinks = true) }.getOrNull()
+        return LinkInfo(
+            kind = LinkKind.SYMBOLIC_LINK,
+            target = target,
+            isRelative = !target.toString().startsWith("/"),
+            targetIsDirectoryHint = followedMetadata?.takeIf(FileMetadata::exists)?.isDirectory,
+        )
+    }
+
     fun readLink(path: Path): Path {
         var capacity = 256
         while (true) {
@@ -1130,6 +1141,21 @@ internal class PosixFilesystemDelegate(
             }
             capacity *= 2
         }
+    }
+
+    fun createLinkFromInfo(
+        link: Path,
+        info: LinkInfo,
+    ) {
+        if (info.kind != LinkKind.SYMBOLIC_LINK) {
+            throw FilesystemException(
+                "Link kind ${info.kind} is unsupported on this backend: $link",
+                path = link,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "symlink",
+            )
+        }
+        createSymbolicLink(link, info.target, info.targetIsDirectoryHint)
     }
 
     fun readRawLink(path: PosixRawPath): PosixRawPath {

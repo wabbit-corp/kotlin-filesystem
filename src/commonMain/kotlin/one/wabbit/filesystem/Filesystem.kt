@@ -617,6 +617,30 @@ data class WindowsReparseMetadata(
     val isLinkLike: Boolean,
 )
 
+enum class LinkKind {
+    SYMBOLIC_LINK,
+    JUNCTION,
+}
+
+/**
+ * Best-effort metadata about a filesystem link entry itself.
+ *
+ * [target] preserves the stored link target text as returned by the current backend. On Windows,
+ * [kind] distinguishes symbolic links from junctions so callers do not have to infer that from a
+ * reparse tag. [targetIsDirectoryHint] is a stored hint when the platform provides one; it may be
+ * `null` for backends that do not record directory-vs-file link kinds.
+ */
+data class LinkInfo(
+    val kind: LinkKind,
+    val target: Path,
+    val isRelative: Boolean,
+    val targetIsDirectoryHint: Boolean?,
+    val windowsReparseTag: Long? = null,
+) {
+    val storedTargetText: String
+        get() = target.toString()
+}
+
 /**
  * Weak change hint derived from cheap metadata.
  *
@@ -2306,6 +2330,8 @@ interface FilesystemProvider {
         targetIsDirectory: Boolean? = null,
     )
 
+    fun readLinkInfo(path: Path): LinkInfo
+
     fun readLink(path: Path): Path
 
     fun createHardLink(
@@ -3184,10 +3210,13 @@ object Filesystem {
         PlatformFilesystem.createSymbolicLink(link, target, targetIsDirectory)
     }
 
-    fun readLink(path: Path): Path =
-        PlatformFilesystem.readLink(
+    fun readLinkInfo(path: Path): LinkInfo =
+        PlatformFilesystem.readLinkInfo(
             effectivePathForSymlinkPolicy(path, SymlinkPolicy.NoFollowFinal),
         )
+
+    fun readLink(path: Path): Path =
+        readLinkInfo(path).target
 
     fun createHardLink(
         link: Path,
@@ -3795,6 +3824,8 @@ object LocalFileSystem : FilesystemProvider {
     ) {
         Filesystem.createSymbolicLink(link, target, targetIsDirectory)
     }
+
+    override fun readLinkInfo(path: Path): LinkInfo = Filesystem.readLinkInfo(path)
 
     override fun readLink(path: Path): Path = Filesystem.readLink(path)
 
@@ -5315,12 +5346,9 @@ private fun copySymbolicLinkResult(
         Filesystem.delete(target, recursive = false, ignoreMissing = false)
     }
 
-    val linkTarget = Filesystem.readLink(source)
-    val targetMetadata = Filesystem.stat(source, followSymlinks = true)
-    Filesystem.createSymbolicLink(
+    PlatformFilesystem.createLinkFromInfo(
         link = target,
-        target = linkTarget,
-        targetIsDirectory = targetMetadata.takeIf { it.exists }?.isDirectory,
+        info = Filesystem.readLinkInfo(source),
     )
     val metadataPreservation = options.effectiveMetadataPreservation
     val metadataResult =
@@ -5788,9 +5816,13 @@ internal expect object PlatformFilesystem {
 
     fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?)
 
+    fun readLinkInfo(path: Path): LinkInfo
+
     fun readLink(path: Path): Path
 
     fun createHardLink(link: Path, existing: Path)
+
+    fun createLinkFromInfo(link: Path, info: LinkInfo)
 
     fun copyFileMetadata(
         source: Path,

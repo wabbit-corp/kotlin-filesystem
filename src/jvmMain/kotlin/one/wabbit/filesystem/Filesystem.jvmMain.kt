@@ -94,6 +94,8 @@ internal actual object PlatformFilesystem {
         delegate.createSymbolicLink(link, target, targetIsDirectory)
     }
 
+    actual fun readLinkInfo(path: Path): LinkInfo = delegate.readLinkInfo(path)
+
     actual fun readLink(path: Path): Path = delegate.readLink(path)
 
     actual fun createHardLink(
@@ -101,6 +103,13 @@ internal actual object PlatformFilesystem {
         existing: Path,
     ) {
         delegate.createHardLink(link, existing)
+    }
+
+    actual fun createLinkFromInfo(
+        link: Path,
+        info: LinkInfo,
+    ) {
+        delegate.createLinkFromInfo(link, info)
     }
 
     actual fun copyFileMetadata(

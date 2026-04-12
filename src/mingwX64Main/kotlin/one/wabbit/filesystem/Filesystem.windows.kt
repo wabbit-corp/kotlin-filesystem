@@ -196,6 +196,8 @@ fun OpenFileHandle.duplicateWindowsHandle(): platform.windows.HANDLE =
 private const val WINDOWS_EPOCH_OFFSET_100NS = 116444736000000000L
 private const val WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY: UInt = 0x1u
 private const val WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: UInt = 0x2u
+private const val WINDOWS_SYMLINK_REPARSE_FLAG_RELATIVE: UInt = 0x1u
+private const val WINDOWS_FSCTL_SET_REPARSE_POINT: UInt = 0x000900A4u
 private const val WINDOWS_FSCTL_GET_REPARSE_POINT: UInt = 0x000900A8u
 private const val WINDOWS_IO_REPARSE_TAG_MOUNT_POINT: UInt = 0xA0000003u
 private const val WINDOWS_IO_REPARSE_TAG_SYMLINK: UInt = 0xA000000Cu
@@ -638,7 +640,7 @@ internal actual object PlatformFilesystem {
         }
     }
 
-    actual fun readLink(path: Path): Path {
+    actual fun readLinkInfo(path: Path): LinkInfo {
         val metadata = stat(path, followSymlinks = false)
         when {
             !metadata.exists ->
@@ -657,6 +659,7 @@ internal actual object PlatformFilesystem {
                 )
         }
 
+        val entryAttributes = findPathAttributes(windowsPath(path))
         val handle =
             CreateFileW(
                 windowsPath(path),
@@ -674,7 +677,7 @@ internal actual object PlatformFilesystem {
         val typedHandle = handle!!
         var failure: Throwable? = null
         try {
-            return readWindowsReparseTarget(path, typedHandle)
+            return readWindowsReparseInfo(path, typedHandle, entryAttributes)
         } catch (t: Throwable) {
             failure = t
             throw t
@@ -690,12 +693,26 @@ internal actual object PlatformFilesystem {
         }
     }
 
+    actual fun readLink(path: Path): Path = readLinkInfo(path).target
+
     actual fun createHardLink(
         link: Path,
         existing: Path,
     ) {
         if (CreateHardLinkW(windowsPath(link), windowsPath(existing), null) == 0) {
             throw windowsException("hardlink", existing, GetLastError(), link)
+        }
+    }
+
+    actual fun createLinkFromInfo(
+        link: Path,
+        info: LinkInfo,
+    ) {
+        when (info.kind) {
+            LinkKind.SYMBOLIC_LINK ->
+                createSymbolicLink(link, info.target, info.targetIsDirectoryHint)
+            LinkKind.JUNCTION ->
+                createWindowsJunctionFromLinkInfo(link, info)
         }
     }
 
@@ -2661,8 +2678,17 @@ private fun readWindowsReparseTarget(
     path: Path,
     handle: platform.windows.HANDLE,
 ): Path {
+    val entryAttributes = findPathAttributes(windowsPath(path))
+    return readWindowsReparseInfo(path, handle, entryAttributes).target
+}
+
+private fun readWindowsReparseInfo(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    entryAttributes: UInt,
+): LinkInfo {
     val data = readWindowsReparseData(handle, path, operation = "readlink")
-    return parseWindowsReparseTarget(data.buffer, data.byteCount, path)
+    return parseWindowsReparseInfo(data.buffer, data.byteCount, path, entryAttributes)
 }
 
 private fun readWindowsReparseData(
@@ -2701,59 +2727,104 @@ internal fun parseWindowsReparseTargetForTesting(
     byteCount: Int,
 ): Path = parseWindowsReparseTarget(buffer, byteCount, Path("C:\\test-link"))
 
+internal fun parseWindowsReparseInfoForTesting(
+    buffer: ByteArray,
+    byteCount: Int,
+    entryAttributes: UInt = 0u,
+): LinkInfo = parseWindowsReparseInfo(buffer, byteCount, Path("C:\\test-link"), entryAttributes)
+
 private fun parseWindowsReparseTarget(
     buffer: ByteArray,
     byteCount: Int,
     path: Path,
-): Path {
+): Path = parseWindowsReparseInfo(buffer, byteCount, path, entryAttributes = 0u).target
+
+private fun parseWindowsReparseInfo(
+    buffer: ByteArray,
+    byteCount: Int,
+    path: Path,
+    entryAttributes: UInt,
+): LinkInfo {
     require(byteCount >= 8) {
         "Invalid reparse buffer length $byteCount"
     }
 
     val tag = readWindowsUIntLe(buffer, 0)
-    val target =
-        when (tag) {
-            WINDOWS_IO_REPARSE_TAG_SYMLINK -> {
-                require(byteCount >= 20) {
-                    "Invalid symbolic-link reparse buffer length $byteCount"
-                }
-                val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
-                val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
-                val printOffset = readWindowsUShortLe(buffer, 12).toInt()
-                val printLength = readWindowsUShortLe(buffer, 14).toInt()
-                val pathBufferOffset = 20
-                decodeWindowsReparseTargetPath(buffer, pathBufferOffset, printOffset, printLength)
-                    .takeIf { it.isNotEmpty() }
-                    ?: normalizeWindowsSubstituteTarget(
-                        decodeWindowsReparseTargetPath(buffer, pathBufferOffset, substituteOffset, substituteLength),
-                    )
+    return when (tag) {
+        WINDOWS_IO_REPARSE_TAG_SYMLINK -> {
+            require(byteCount >= 20) {
+                "Invalid symbolic-link reparse buffer length $byteCount"
             }
-            WINDOWS_IO_REPARSE_TAG_MOUNT_POINT -> {
-                require(byteCount >= 16) {
-                    "Invalid mount-point reparse buffer length $byteCount"
-                }
-                val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
-                val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
-                val printOffset = readWindowsUShortLe(buffer, 12).toInt()
-                val printLength = readWindowsUShortLe(buffer, 14).toInt()
-                val pathBufferOffset = 16
-                decodeWindowsReparseTargetPath(buffer, pathBufferOffset, printOffset, printLength)
-                    .takeIf { it.isNotEmpty() }
-                    ?: normalizeWindowsSubstituteTarget(
-                        decodeWindowsReparseTargetPath(buffer, pathBufferOffset, substituteOffset, substituteLength),
-                    )
-            }
-            else ->
-                throw FilesystemException(
-                    "readLink does not support reparse tag 0x${tag.toString(16)} for $path",
-                    path = path,
-                    code = FilesystemErrorCode.UNSUPPORTED,
-                    operation = "readlink",
+            val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
+            val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
+            val printOffset = readWindowsUShortLe(buffer, 12).toInt()
+            val printLength = readWindowsUShortLe(buffer, 14).toInt()
+            val flags = readWindowsUIntLe(buffer, 16)
+            val target =
+                decodeWindowsStoredReparseTarget(
+                    buffer = buffer,
+                    pathBufferOffset = 20,
+                    substituteOffset = substituteOffset,
+                    substituteLength = substituteLength,
+                    printOffset = printOffset,
+                    printLength = printLength,
                 )
+            LinkInfo(
+                kind = LinkKind.SYMBOLIC_LINK,
+                target = Path(target),
+                isRelative = (flags and WINDOWS_SYMLINK_REPARSE_FLAG_RELATIVE) != 0u,
+                targetIsDirectoryHint = hasAttribute(entryAttributes, FILE_ATTRIBUTE_DIRECTORY),
+                windowsReparseTag = tag.toLong(),
+            )
         }
-
-    return Path(target)
+        WINDOWS_IO_REPARSE_TAG_MOUNT_POINT -> {
+            require(byteCount >= 16) {
+                "Invalid mount-point reparse buffer length $byteCount"
+            }
+            val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
+            val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
+            val printOffset = readWindowsUShortLe(buffer, 12).toInt()
+            val printLength = readWindowsUShortLe(buffer, 14).toInt()
+            val target =
+                decodeWindowsStoredReparseTarget(
+                    buffer = buffer,
+                    pathBufferOffset = 16,
+                    substituteOffset = substituteOffset,
+                    substituteLength = substituteLength,
+                    printOffset = printOffset,
+                    printLength = printLength,
+                )
+            LinkInfo(
+                kind = LinkKind.JUNCTION,
+                target = Path(target),
+                isRelative = false,
+                targetIsDirectoryHint = true,
+                windowsReparseTag = tag.toLong(),
+            )
+        }
+        else ->
+            throw FilesystemException(
+                "readLink does not support reparse tag 0x${tag.toString(16)} for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "readlink",
+            )
+    }
 }
+
+private fun decodeWindowsStoredReparseTarget(
+    buffer: ByteArray,
+    pathBufferOffset: Int,
+    substituteOffset: Int,
+    substituteLength: Int,
+    printOffset: Int,
+    printLength: Int,
+): String =
+    decodeWindowsReparseTargetPath(buffer, pathBufferOffset, printOffset, printLength)
+        .takeIf { it.isNotEmpty() }
+        ?: normalizeWindowsSubstituteTarget(
+            decodeWindowsReparseTargetPath(buffer, pathBufferOffset, substituteOffset, substituteLength),
+        )
 
 private fun decodeWindowsReparseTargetPath(
     buffer: ByteArray,
@@ -2815,6 +2886,170 @@ private fun readWindowsUIntLe(
     val b2 = buffer[offset + 2].toLong() and 0xff
     val b3 = buffer[offset + 3].toLong() and 0xff
     return (b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)).toUInt()
+}
+
+private fun createWindowsJunctionFromLinkInfo(
+    link: Path,
+    info: LinkInfo,
+) {
+    if (info.isRelative) {
+        throw FilesystemException(
+            "Junction targets must be absolute: ${info.target}",
+            path = info.target,
+            targetPath = link,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = "symlink",
+        )
+    }
+    if (info.targetIsDirectoryHint == false) {
+        throw FilesystemException(
+            "Junction targets must be directories: ${info.target}",
+            path = info.target,
+            targetPath = link,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = "symlink",
+        )
+    }
+
+    if (CreateDirectoryW(windowsPath(link), null) == 0) {
+        throw windowsException("symlink", link, GetLastError(), info.target)
+    }
+
+    var cleanupNeeded = true
+    val handle =
+        CreateFileW(
+            windowsPath(link),
+            GENERIC_WRITE.toUInt(),
+            WINDOWS_FILE_SHARE_MODE,
+            null,
+            OPEN_EXISTING.toUInt(),
+            (FILE_FLAG_OPEN_REPARSE_POINT.toLong() or FILE_FLAG_BACKUP_SEMANTICS.toLong()).toUInt(),
+            null,
+        )
+    if (isInvalidHandle(handle)) {
+        bestEffortDeleteWindowsPathNoFollow(link)
+        throw windowsException("symlink", link, GetLastError(), info.target)
+    }
+
+    val typedHandle = handle!!
+    var failure: Throwable? = null
+    try {
+        val buffer = windowsMountPointReparseBuffer(info.target)
+        val bytesReturned = UIntArray(1)
+        bytesReturned.usePinned { count ->
+            buffer.usePinned { pinned ->
+                if (
+                    DeviceIoControl(
+                        typedHandle,
+                        WINDOWS_FSCTL_SET_REPARSE_POINT,
+                        pinned.addressOf(0),
+                        buffer.size.toUInt(),
+                        null,
+                        0u,
+                        count.addressOf(0).reinterpret(),
+                        null,
+                    ) == 0
+                ) {
+                    throw windowsException("symlink", link, GetLastError(), info.target)
+                }
+            }
+        }
+        cleanupNeeded = false
+    } catch (t: Throwable) {
+        failure = t
+        throw t
+    } finally {
+        if (CloseHandle(typedHandle) == 0) {
+            val closeFailure = windowsException("CloseHandle", link)
+            val primary = failure
+            if (primary == null) {
+                throw closeFailure
+            }
+            primary.addSuppressed(closeFailure)
+        }
+        if (cleanupNeeded) {
+            bestEffortDeleteWindowsPathNoFollow(link)
+        }
+    }
+}
+
+private fun windowsMountPointReparseBuffer(target: Path): ByteArray {
+    val substituteTarget = windowsMountPointSubstituteTarget(target.toString())
+    val printTarget = normalizeWindowsSubstituteTarget(substituteTarget)
+    val substituteBytes = windowsUtf16LeBytes(substituteTarget)
+    val printBytes = windowsUtf16LeBytes(printTarget)
+    val nullTerminator = byteArrayOf(0, 0)
+    val pathBufferOffset = 16
+    val pathBufferSize = substituteBytes.size + nullTerminator.size + printBytes.size + nullTerminator.size
+    val buffer = ByteArray(pathBufferOffset + pathBufferSize)
+    writeWindowsUIntLe(buffer, 0, WINDOWS_IO_REPARSE_TAG_MOUNT_POINT)
+    writeWindowsUShortLe(buffer, 4, (buffer.size - 8).toUShort())
+    writeWindowsUShortLe(buffer, 8, 0u.toUShort())
+    writeWindowsUShortLe(buffer, 10, substituteBytes.size.toUShort())
+    writeWindowsUShortLe(buffer, 12, (substituteBytes.size + nullTerminator.size).toUShort())
+    writeWindowsUShortLe(buffer, 14, printBytes.size.toUShort())
+    substituteBytes.copyInto(buffer, destinationOffset = pathBufferOffset)
+    printBytes.copyInto(
+        buffer,
+        destinationOffset = pathBufferOffset + substituteBytes.size + nullTerminator.size,
+    )
+    return buffer
+}
+
+private fun windowsMountPointSubstituteTarget(target: String): String {
+    val normalized = target.replace('/', '\\')
+    return when {
+        normalized.startsWith("\\??\\UNC\\", ignoreCase = true) -> normalized
+        normalized.startsWith("\\??\\", ignoreCase = true) -> normalized
+        normalized.startsWith("\\\\?\\UNC\\", ignoreCase = true) -> "\\??\\UNC\\${normalized.removePrefix("\\\\?\\UNC\\")}"
+        normalized.startsWith("\\\\?\\", ignoreCase = true) -> "\\??\\${normalized.removePrefix("\\\\?\\")}"
+        normalized.startsWith("\\\\") -> "\\??\\UNC\\${normalized.removePrefix("\\\\")}"
+        else -> "\\??\\${normalizeWindowsAbsolutePath(normalized)}"
+    }
+}
+
+private fun windowsUtf16LeBytes(value: String): ByteArray {
+    val bytes = ByteArray(value.length * 2)
+    value.forEachIndexed { index, ch ->
+        val code = ch.code
+        bytes[index * 2] = (code and 0xff).toByte()
+        bytes[(index * 2) + 1] = ((code ushr 8) and 0xff).toByte()
+    }
+    return bytes
+}
+
+private fun writeWindowsUShortLe(
+    buffer: ByteArray,
+    offset: Int,
+    value: UShort,
+) {
+    val code = value.toInt()
+    buffer[offset] = (code and 0xff).toByte()
+    buffer[offset + 1] = ((code ushr 8) and 0xff).toByte()
+}
+
+private fun writeWindowsUIntLe(
+    buffer: ByteArray,
+    offset: Int,
+    value: UInt,
+) {
+    val code = value.toLong()
+    buffer[offset] = (code and 0xff).toByte()
+    buffer[offset + 1] = ((code ushr 8) and 0xff).toByte()
+    buffer[offset + 2] = ((code ushr 16) and 0xff).toByte()
+    buffer[offset + 3] = ((code ushr 24) and 0xff).toByte()
+}
+
+private fun bestEffortDeleteWindowsPathNoFollow(path: Path) {
+    val attributes = GetFileAttributesW(windowsPath(path))
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return
+    }
+    if (hasAttribute(attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+        RemoveDirectoryW(windowsPath(path))
+    } else {
+        DeleteFileW(windowsPath(path))
+    }
 }
 
 internal fun inferWindowsSymbolicLinkDirectoryTarget(

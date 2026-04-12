@@ -210,6 +210,35 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun symlinkApisExposeLinkInfoForRelativeTargets() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-symlink-info-api-")
+        try {
+            val target = tempDir.resolve("target.bin")
+            val link = tempDir.resolve("target-link.bin")
+            Files.writeString(target, "symlink-target")
+
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val info = Filesystem.readLinkInfo(Path(link.toString()))
+
+            assertEquals(LinkKind.SYMBOLIC_LINK, info.kind)
+            assertEquals(Path(target.fileName.toString()), info.target)
+            assertTrue(info.isRelative)
+            assertEquals(false, info.targetIsDirectoryHint)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun hardLinkApiCreatesSecondPathToSameData() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-hardlink-api-")
         try {
@@ -1191,6 +1220,44 @@ class FilesystemJvmTest {
                 "copy-link-itself",
                 Filesystem.readAllBytes(Path(copiedLink.toString()), symlinkPolicy = SymlinkPolicy.Follow).decodeToString(),
             )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyCanCopyDanglingSymbolicLinkItself() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-dangling-link-itself-")
+        try {
+            val sourceLink = tempDir.resolve("source-link.bin")
+            val copiedLink = tempDir.resolve("copied-link.bin")
+            val missingTarget = Path("missing-target.bin")
+
+            try {
+                Files.createSymbolicLink(sourceLink, java.nio.file.Path.of(missingTarget.toString()))
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val copied =
+                Filesystem.copy(
+                    source = Path(sourceLink.toString()),
+                    target = Path(copiedLink.toString()),
+                    options = CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself),
+                )
+
+            assertEquals(0L, copied)
+            assertTrue(Files.isSymbolicLink(copiedLink))
+            val info = Filesystem.readLinkInfo(Path(copiedLink.toString()))
+            assertEquals(LinkKind.SYMBOLIC_LINK, info.kind)
+            assertEquals(missingTarget, info.target)
+            assertTrue(info.isRelative)
+            assertNull(info.targetIsDirectoryHint)
+            assertFalse(Filesystem.stat(Path(copiedLink.toString()), followSymlinks = true).exists)
         } finally {
             tempDir.toFile().deleteRecursively()
         }

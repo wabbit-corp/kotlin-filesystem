@@ -25,6 +25,7 @@ import platform.posix.memcpy
 import platform.posix.system
 import platform.windows.CloseHandle
 import platform.windows.CreateFileW
+import platform.windows.FILE_ATTRIBUTE_DIRECTORY
 import platform.windows.ERROR_ACCESS_DENIED
 import platform.windows.ERROR_FILE_NOT_FOUND
 import platform.windows.FILE_ATTRIBUTE_REPARSE_POINT
@@ -76,6 +77,17 @@ class FilesystemWindowsNativeTest {
     fun parseWindowsReadLinkSupportsSymbolicLinkAndJunctionBuffers() {
         val symlinkTarget = "..\\region\\r.0.0.mca"
         val junctionTarget = "C:\\world\\DIM0\\region"
+        val symlinkInfo =
+            parseWindowsReparseInfoForTesting(
+                buffer = symbolicLinkReparseBuffer(symlinkTarget),
+                byteCount = symbolicLinkReparseBuffer(symlinkTarget).size,
+            )
+        val junctionInfo =
+            parseWindowsReparseInfoForTesting(
+                buffer = mountPointReparseBuffer(junctionTarget),
+                byteCount = mountPointReparseBuffer(junctionTarget).size,
+                entryAttributes = FILE_ATTRIBUTE_DIRECTORY.toUInt() or FILE_ATTRIBUTE_REPARSE_POINT.toUInt(),
+            )
 
         assertEquals(
             normalizeWindowsPathString(symlinkTarget),
@@ -86,6 +98,10 @@ class FilesystemWindowsNativeTest {
                 ).toString(),
             ),
         )
+        assertEquals(LinkKind.SYMBOLIC_LINK, symlinkInfo.kind)
+        assertTrue(symlinkInfo.isRelative)
+        assertEquals(Path(symlinkTarget), symlinkInfo.target)
+        assertEquals(false, symlinkInfo.targetIsDirectoryHint)
         assertEquals(
             normalizeWindowsPathString(junctionTarget),
             normalizeWindowsPathString(
@@ -95,6 +111,10 @@ class FilesystemWindowsNativeTest {
                 ).toString(),
             ),
         )
+        assertEquals(LinkKind.JUNCTION, junctionInfo.kind)
+        assertFalse(junctionInfo.isRelative)
+        assertEquals(normalizeWindowsPathString(junctionTarget), normalizeWindowsPathString(junctionInfo.target.toString()))
+        assertEquals(true, junctionInfo.targetIsDirectoryHint)
     }
 
     @Test
@@ -593,6 +613,62 @@ class FilesystemWindowsNativeTest {
             val readTarget = Filesystem.readLink(linkedDir)
 
             assertEquals(normalizeWindowsPath(targetDir), normalizeWindowsPath(readTarget))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyCanCopyDanglingSymbolicLinkItselfOnWindows() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-copy-dangling-link-")
+        try {
+            val sourceLink = childOf(tempDir, "source-link.bin")
+            val copiedLink = childOf(tempDir, "copied-link.bin")
+            val missingTarget = Path("missing-target.bin")
+            Filesystem.createSymbolicLink(sourceLink, missingTarget, targetIsDirectory = false)
+
+            val copied =
+                Filesystem.copy(
+                    source = sourceLink,
+                    target = copiedLink,
+                    options = CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself),
+                )
+
+            assertEquals(0L, copied)
+            val info = Filesystem.readLinkInfo(copiedLink)
+            assertEquals(LinkKind.SYMBOLIC_LINK, info.kind)
+            assertEquals(missingTarget, info.target)
+            assertTrue(info.isRelative)
+            assertEquals(false, info.targetIsDirectoryHint)
+            assertFalse(Filesystem.stat(copiedLink, followSymlinks = true).exists)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyCanCopyJunctionItselfWithoutConvertingItToASymlink() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-copy-junction-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val sourceLink = childOf(tempDir, "region-link")
+            val copiedLink = childOf(tempDir, "region-copy")
+            Filesystem.createDirectories(targetDir)
+            createWindowsJunction(sourceLink, targetDir)
+
+            val copied =
+                Filesystem.copy(
+                    source = sourceLink,
+                    target = copiedLink,
+                    options = CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself),
+                )
+
+            assertEquals(0L, copied)
+            val info = Filesystem.readLinkInfo(copiedLink)
+            assertEquals(LinkKind.JUNCTION, info.kind)
+            assertEquals(true, info.targetIsDirectoryHint)
+            assertFalse(info.isRelative)
+            assertEquals(normalizeWindowsPath(targetDir), normalizeWindowsPath(info.target))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
