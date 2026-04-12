@@ -459,6 +459,7 @@ data class ReplaceOptions(
     val preservePermissions: Boolean = true,
     val preserveTimestamps: Boolean = false,
     val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    val atomicMoveFallback: AtomicMoveFallback = AtomicMoveFallback.FALLBACK_TO_NON_ATOMIC,
     val tempPrefix: String? = null,
     val tempSuffix: String = ".tmp",
 ) {
@@ -468,6 +469,37 @@ data class ReplaceOptions(
 
     val rejectSymlinksInTargetPath: Boolean
         get() = targetSymlinkPolicy.rejectsAnyInPath
+}
+
+/**
+ * Controls what [Filesystem.atomicReplace] should do after an atomic move attempt fails because
+ * the backend cannot honor it for the current path or filesystem.
+ */
+enum class AtomicMoveFallback {
+    FALLBACK_TO_NON_ATOMIC,
+    FAIL,
+}
+
+/**
+ * Reports whether the final replace move completed atomically or via a non-atomic fallback move.
+ */
+enum class AtomicReplaceMoveMode {
+    ATOMIC,
+    NON_ATOMIC,
+}
+
+/**
+ * Result from [Filesystem.atomicReplaceResult] and [Filesystem.atomicReplaceBytesResult].
+ */
+data class AtomicReplaceResult(
+    val moveMode: AtomicReplaceMoveMode,
+    val attemptedAtomicMove: Boolean,
+) {
+    val usedAtomicMove: Boolean
+        get() = moveMode == AtomicReplaceMoveMode.ATOMIC
+
+    val usedNonAtomicFallback: Boolean
+        get() = moveMode == AtomicReplaceMoveMode.NON_ATOMIC && attemptedAtomicMove
 }
 
 data class ListOptions(
@@ -1437,11 +1469,23 @@ interface FilesystemProvider {
         writer: (FileHandle, Path) -> Unit,
     )
 
+    fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle, Path) -> Unit,
+    ): AtomicReplaceResult
+
     fun atomicReplaceBytes(
         target: Path,
         bytes: ByteArray,
         options: ReplaceOptions = ReplaceOptions(),
     )
+
+    fun atomicReplaceBytesResult(
+        target: Path,
+        bytes: ByteArray,
+        options: ReplaceOptions = ReplaceOptions(),
+    ): AtomicReplaceResult
 }
 
 typealias FileSystem = FilesystemProvider
@@ -2279,6 +2323,11 @@ object Filesystem {
      * permissions stable across replace operations. It does not guarantee ownership, ACL, or
      * timestamp preservation on every backend.
      *
+     * The replace move always attempts the strongest operation the backend might support.
+     * Backends that report [CapabilityGuarantee.BEST_EFFORT] for atomic replace still attempt an
+     * atomic move first, then honor [ReplaceOptions.atomicMoveFallback] if the runtime reports
+     * that atomic replacement is unavailable for the current path or filesystem.
+     *
      * In other words, an exception from this function does not imply that the old target survived.
      */
     fun atomicReplace(
@@ -2286,6 +2335,27 @@ object Filesystem {
         options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle, Path) -> Unit,
     ) {
+        atomicReplaceResult(
+            target = target,
+            options = options,
+            writer = writer,
+        )
+    }
+
+    /**
+     * Like [atomicReplace], but returns whether the replace move actually completed atomically or
+     * whether a non-atomic fallback path was used.
+     *
+     * This is the API to use when callers need to distinguish:
+     * - atomic move succeeded
+     * - atomic move was attempted and fell back to non-atomic replace
+     * - atomic move was required and therefore failed
+     */
+    fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle, Path) -> Unit,
+    ): AtomicReplaceResult =
         atomicReplaceImpl(
             target = target,
             options = options,
@@ -2298,7 +2368,6 @@ object Filesystem {
             delete = ::delete,
             writer = writer,
         )
-    }
 
     /**
      * Convenience wrapper around [atomicReplace] that writes [bytes] to the replacement temp file.
@@ -2311,11 +2380,18 @@ object Filesystem {
         bytes: ByteArray,
         options: ReplaceOptions = ReplaceOptions(),
     ) {
-        atomicReplace(target, options) { handle, _ ->
+        atomicReplaceBytesResult(target, bytes, options)
+    }
+
+    fun atomicReplaceBytesResult(
+        target: Path,
+        bytes: ByteArray,
+        options: ReplaceOptions = ReplaceOptions(),
+    ): AtomicReplaceResult =
+        atomicReplaceResult(target, options) { handle, _ ->
             handle.writeFullyAt(0L, bytes)
             handle.truncate(bytes.size.toLong())
         }
-    }
 }
 
 @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
@@ -2752,6 +2828,12 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.atomicReplace(target, options, writer)
     }
 
+    override fun atomicReplaceResult(
+        target: Path,
+        options: ReplaceOptions,
+        writer: (FileHandle, Path) -> Unit,
+    ): AtomicReplaceResult = Filesystem.atomicReplaceResult(target, options, writer)
+
     override fun atomicReplaceBytes(
         target: Path,
         bytes: ByteArray,
@@ -2759,6 +2841,12 @@ object LocalFileSystem : FilesystemProvider {
     ) {
         Filesystem.atomicReplaceBytes(target, bytes, options)
     }
+
+    override fun atomicReplaceBytesResult(
+        target: Path,
+        bytes: ByteArray,
+        options: ReplaceOptions,
+    ): AtomicReplaceResult = Filesystem.atomicReplaceBytesResult(target, bytes, options)
 }
 
 inline fun <T : OpenFileHandle, R> T.use(block: (T) -> R): R {
@@ -2833,7 +2921,7 @@ internal fun atomicReplaceImpl(
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
     writer: (FileHandle, Path) -> Unit,
-) {
+): AtomicReplaceResult {
     val filesystemCapabilities = capabilities()
     val parent = defaultReplaceParent(target)
     val tempPrefix = defaultReplaceTempPrefix(target, options.tempPrefix)
@@ -2871,6 +2959,7 @@ internal fun atomicReplaceImpl(
     val tempPath = tempFile.path
     var failure: Throwable? = null
     var movedSuccessfully = false
+    var replaceResult: AtomicReplaceResult? = null
     try {
         try {
             try {
@@ -2901,12 +2990,14 @@ internal fun atomicReplaceImpl(
             throw t
         }
 
-        move(
-            tempPath,
-            target,
-            true,
-            filesystemCapabilities.atomicReplace.isGuaranteed,
-        )
+        replaceResult =
+            performAtomicReplaceMove(
+                source = tempPath,
+                target = target,
+                capability = filesystemCapabilities.atomicReplace,
+                fallback = options.atomicMoveFallback,
+                move = move,
+            )
         movedSuccessfully = true
         if (options.syncDirectory && filesystemCapabilities.directorySync.isAvailable) {
             directoriesToSyncForAtomicReplace(parent, createdDirectories)
@@ -2953,7 +3044,56 @@ internal fun atomicReplaceImpl(
             }
         }
     }
+    return checkNotNull(replaceResult) {
+        "atomicReplaceImpl completed without a move result for $target"
+    }
 }
+
+private fun performAtomicReplaceMove(
+    source: Path,
+    target: Path,
+    capability: CapabilityGuarantee,
+    fallback: AtomicMoveFallback,
+    move: (Path, Path, Boolean, Boolean) -> Unit,
+): AtomicReplaceResult {
+    if (capability.isUnavailable) {
+        if (fallback == AtomicMoveFallback.FAIL) {
+            throw FilesystemException(
+                "Atomic rename is unavailable for atomic replace: $source -> $target",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "rename-atomic",
+            )
+        }
+        move(source, target, true, false)
+        return AtomicReplaceResult(
+            moveMode = AtomicReplaceMoveMode.NON_ATOMIC,
+            attemptedAtomicMove = false,
+        )
+    }
+
+    try {
+        move(source, target, true, true)
+        return AtomicReplaceResult(
+            moveMode = AtomicReplaceMoveMode.ATOMIC,
+            attemptedAtomicMove = true,
+        )
+    } catch (t: Throwable) {
+        if (!isAtomicMoveUnsupported(t) || fallback == AtomicMoveFallback.FAIL) {
+            throw t
+        }
+    }
+
+    move(source, target, true, false)
+    return AtomicReplaceResult(
+        moveMode = AtomicReplaceMoveMode.NON_ATOMIC,
+        attemptedAtomicMove = true,
+    )
+}
+
+private fun isAtomicMoveUnsupported(error: Throwable): Boolean =
+    error is FilesystemException && error.code == FilesystemErrorCode.UNSUPPORTED
 
 private fun directoriesToSyncForAtomicReplace(
     parent: Path,

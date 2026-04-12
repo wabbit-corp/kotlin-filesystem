@@ -1747,41 +1747,153 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun atomicReplaceUsesNonAtomicMoveWhenCapabilityIsEmulated() {
+    fun atomicReplaceAttemptsAtomicMoveWhenCapabilityIsBestEffort() {
         var observedAtomicFlag: Boolean? = null
 
-        atomicReplaceImpl(
-            target = Path("/target/region/r.0.2.mca"),
-            options = ReplaceOptions(syncFile = false, syncDirectory = false),
-            capabilities = {
-                FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.EMULATED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.EMULATED,
-                    atomicReplace = CapabilitySupport.EMULATED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.EMULATED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
-                    replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
-                )
-            },
-            createDirectories = {},
-            createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-emulated.tmp")) },
-            move = { _, _, replaceExisting, atomic ->
-                assertTrue(replaceExisting)
-                observedAtomicFlag = atomic
-            },
-            syncDirectory = { error("syncDirectory should not run when disabled") },
-            delete = { _, _, _ -> },
-        ) { _, _ -> }
+        val result =
+            atomicReplaceImpl(
+                target = Path("/target/region/r.0.2.mca"),
+                options = ReplaceOptions(syncFile = false, syncDirectory = false),
+                capabilities = {
+                    FilesystemCapabilities(
+                        dataOnlySync = CapabilitySupport.EMULATED,
+                        fullSync = CapabilitySupport.SUPPORTED,
+                        directorySync = CapabilitySupport.EMULATED,
+                        atomicReplace = CapabilitySupport.EMULATED,
+                        noReplaceMove = CapabilitySupport.SUPPORTED,
+                        atomicAppend = CapabilitySupport.EMULATED,
+                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
+                        preallocation = CapabilitySupport.UNSUPPORTED,
+                        holePunching = CapabilitySupport.UNSUPPORTED,
+                        rangeLocks = CapabilitySupport.UNSUPPORTED,
+                        memoryMap = CapabilitySupport.UNSUPPORTED,
+                        directMappedViews = CapabilitySupport.UNSUPPORTED,
+                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    )
+                },
+                createDirectories = {},
+                createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-emulated.tmp")) },
+                move = { _, _, replaceExisting, atomic ->
+                    assertTrue(replaceExisting)
+                    observedAtomicFlag = atomic
+                },
+                syncDirectory = { error("syncDirectory should not run when disabled") },
+                delete = { _, _, _ -> },
+            ) { _, _ -> }
 
-        assertEquals(false, observedAtomicFlag)
+        assertEquals(true, observedAtomicFlag)
+        assertEquals(AtomicReplaceMoveMode.ATOMIC, result.moveMode)
+        assertTrue(result.attemptedAtomicMove)
+    }
+
+    @Test
+    fun atomicReplaceFallsBackToNonAtomicMoveWhenAtomicMoveIsUnsupported() {
+        val moveCalls = mutableListOf<Boolean>()
+
+        val result =
+            atomicReplaceImpl(
+                target = Path("/target/region/r.0.2.mca"),
+                options = ReplaceOptions(syncFile = false, syncDirectory = false),
+                capabilities = {
+                    FilesystemCapabilities(
+                        dataOnlySync = CapabilitySupport.EMULATED,
+                        fullSync = CapabilitySupport.SUPPORTED,
+                        directorySync = CapabilitySupport.EMULATED,
+                        atomicReplace = CapabilitySupport.EMULATED,
+                        noReplaceMove = CapabilitySupport.SUPPORTED,
+                        atomicAppend = CapabilitySupport.EMULATED,
+                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
+                        preallocation = CapabilitySupport.UNSUPPORTED,
+                        holePunching = CapabilitySupport.UNSUPPORTED,
+                        rangeLocks = CapabilitySupport.UNSUPPORTED,
+                        memoryMap = CapabilitySupport.UNSUPPORTED,
+                        directMappedViews = CapabilitySupport.UNSUPPORTED,
+                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    )
+                },
+                createDirectories = {},
+                createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-emulated.tmp")) },
+                move = { source, target, replaceExisting, atomic ->
+                    assertEquals(Path("/tmp/replace-emulated.tmp"), source)
+                    assertEquals(Path("/target/region/r.0.2.mca"), target)
+                    assertTrue(replaceExisting)
+                    moveCalls += atomic
+                    if (atomic) {
+                        throw FilesystemException(
+                            "atomic move unsupported",
+                            path = source,
+                            targetPath = target,
+                            code = FilesystemErrorCode.UNSUPPORTED,
+                            operation = "rename-atomic",
+                        )
+                    }
+                },
+                syncDirectory = { error("syncDirectory should not run when disabled") },
+                delete = { _, _, _ -> },
+            ) { _, _ -> }
+
+        assertEquals(listOf(true, false), moveCalls)
+        assertEquals(AtomicReplaceMoveMode.NON_ATOMIC, result.moveMode)
+        assertTrue(result.attemptedAtomicMove)
+        assertTrue(result.usedNonAtomicFallback)
+    }
+
+    @Test
+    fun atomicReplaceCanRequireAtomicMoveWithoutFallback() {
+        val moveCalls = mutableListOf<Boolean>()
+
+        val error =
+            assertFailsWith<FilesystemException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.2.mca"),
+                    options =
+                        ReplaceOptions(
+                            syncFile = false,
+                            syncDirectory = false,
+                            atomicMoveFallback = AtomicMoveFallback.FAIL,
+                        ),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.EMULATED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.EMULATED,
+                            atomicReplace = CapabilitySupport.EMULATED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.EMULATED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-emulated.tmp")) },
+                    move = { source, target, replaceExisting, atomic ->
+                        assertTrue(replaceExisting)
+                        moveCalls += atomic
+                        if (atomic) {
+                            throw FilesystemException(
+                                "atomic move unsupported",
+                                path = source,
+                                targetPath = target,
+                                code = FilesystemErrorCode.UNSUPPORTED,
+                                operation = "rename-atomic",
+                            )
+                        }
+                    },
+                    syncDirectory = { error("syncDirectory should not run when disabled") },
+                    delete = { _, _, _ -> },
+                ) { _, _ -> }
+            }
+
+        assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+        assertEquals(listOf(true), moveCalls)
     }
 
     @Test

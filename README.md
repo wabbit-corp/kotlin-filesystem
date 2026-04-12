@@ -48,6 +48,18 @@ Use `Filesystem.capabilities()` to branch on platform-specific durability and st
 succeeded. For example, a later file or directory sync can fail after the target has already been
 updated. An exception from those APIs does not imply that the old target survived.
 
+Those APIs now always try the strongest replace move the backend might support. If
+`Filesystem.capabilities().atomicReplace` is `GUARANTEED` or `BEST_EFFORT`, the library attempts
+an atomic move first. `ReplaceOptions.atomicMoveFallback` then controls what happens if the runtime
+rejects that atomic move for the current path or filesystem:
+
+- `FALLBACK_TO_NON_ATOMIC` retries as a plain replace move
+- `FAIL` surfaces the atomic-move failure instead of falling back
+
+Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the caller needs to know
+which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
+was atomic or whether a non-atomic fallback was used after an atomic attempt.
+
 By default, `atomicReplace(...)` also does a best-effort permission-preservation pass when the
 target already exists. That keeps basic mode bits such as executability from being reset to temp
 file defaults on POSIX filesystems. Set `ReplaceOptions(preservePermissions = false)` if you want
@@ -101,6 +113,9 @@ Public mutation is intentionally narrower than inspection:
   - `statx`-backed creation timestamps where available
   - sparse hole punching
 - Native Windows reports directory sync as unsupported. `atomicReplace` is available there, but `replaceDurability` is `NO_DIRECTORY_DURABILITY` because native replace cannot be paired with an honest parent-directory sync.
+- Native Windows and Windows-hosted JVM still attempt atomic replace moves first when the runtime
+  offers them, but durability remains weaker there because successful replacement cannot be paired
+  with honest parent-directory sync.
 - Native Windows and Windows-hosted JVM preserve the DOS read-only bit during `atomicReplace` when `preservePermissions = true`, but they still do not promise full ACL cloning.
 - Native Windows `SyncMode.DATA` uses `NtFlushBuffersFileEx(FLUSH_FLAGS_FILE_DATA_ONLY)` when available and can be disabled with `KOTLIN_FILESYSTEM_WINDOWS_DISABLE_NT_DATA_SYNC=1`. It still does not imply POSIX-style directory durability.
 - Apple `SyncMode.DATA` is best-effort and currently maps to `fsync`. Full sync uses `F_FULLFSYNC`.
