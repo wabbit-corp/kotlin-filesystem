@@ -20,6 +20,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Paths
 import java.nio.file.SecureDirectoryStream
+import java.nio.file.DirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
@@ -44,6 +45,8 @@ internal class JvmFilesystemDelegate(
     fun capabilities(): FilesystemCapabilities = capabilities
 
     fun tempDirectory(): Path = Path(Paths.get(System.getProperty("java.io.tmpdir")).normalize().toString())
+
+    internal fun openDirectoryListingStream(path: Path): DirectoryStream<java.nio.file.Path> = Files.newDirectoryStream(nioPathOf(path))
 
     fun openDirectory(
         path: Path,
@@ -546,34 +549,22 @@ internal class JvmFilesystemDelegate(
     }
 }
 
-private class JvmDirectoryHandle(
+internal class JvmDirectoryHandle(
     override val path: Path,
     private val delegate: JvmFilesystemDelegate,
     private val secureStream: SecureDirectoryStream<java.nio.file.Path>?,
+    private val listingStreamOpener: () -> DirectoryStream<java.nio.file.Path> = { delegate.openDirectoryListingStream(path) },
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : DirectoryHandle {
     override fun listEach(visitor: (Path) -> Unit) {
         checkOpen()
-        val secure = secureStream
-        if (secure != null) {
-            jvmFilesystem(path, "list") {
-                secure.iterator().forEach { entry ->
+        jvmFilesystem(path, "list") {
+            val stream = listingStreamOpener()
+            try {
+                stream.iterator().forEach { entry ->
                     val name = (entry.fileName ?: entry).toString()
                     if (name != "." && name != "..") {
                         visitor(Path(name))
-                    }
-                }
-            }
-            return
-        }
-        jvmFilesystem(path, "list") {
-            val stream = Files.list(nioPathOf(path))
-            try {
-                stream.forEachOrdered { entry ->
-                    entry.fileName?.toString()?.let { name ->
-                        if (name != "." && name != "..") {
-                            visitor(Path(name))
-                        }
                     }
                 }
             } finally {

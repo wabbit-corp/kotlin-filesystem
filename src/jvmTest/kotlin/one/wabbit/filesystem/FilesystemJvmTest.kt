@@ -1,12 +1,20 @@
 package one.wabbit.filesystem
 
 import java.nio.MappedByteBuffer
+import java.nio.channels.SeekableByteChannel
+import java.nio.file.DirectoryStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.nio.file.FileSystemException
+import java.nio.file.LinkOption
+import java.nio.file.OpenOption
+import java.nio.file.Paths
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.FileAttribute
+import java.nio.file.attribute.FileAttributeView
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
@@ -877,6 +885,37 @@ class FilesystemJvmTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun secureDirectoryHandleReopensListingStreamForRepeatedListCalls() {
+        val secureStream = ThrowingIteratorSecureDirectoryStream()
+        var listingOpenCount = 0
+        val handle =
+            JvmDirectoryHandle(
+                path = Path("/virtual/region"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = secureStream,
+                listingStreamOpener = {
+                    listingOpenCount += 1
+                    OneShotDirectoryStream(
+                        listOf(
+                            Paths.get("nested"),
+                            Paths.get("r.0.0.mca"),
+                        ),
+                    )
+                },
+            )
+
+        handle.use {
+            val expected = listOf(Path("nested"), Path("r.0.0.mca"))
+            assertEquals(expected, it.listSorted())
+            assertEquals(expected, it.listSorted())
+        }
+
+        assertEquals(2, listingOpenCount)
+        assertEquals(0, secureStream.iteratorCalls)
+        assertTrue(secureStream.closed)
     }
 
     @Test
@@ -3402,4 +3441,64 @@ private class TestFailureMappedRegion(
     }
 
     private fun isWindowsHost(): Boolean = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+}
+
+private class OneShotDirectoryStream(
+    private val entries: List<java.nio.file.Path>,
+) : DirectoryStream<java.nio.file.Path> {
+    private var iterated = false
+
+    override fun iterator(): MutableIterator<java.nio.file.Path> {
+        check(!iterated) { "DirectoryStream iterator() reused" }
+        iterated = true
+        return entries.toMutableList().iterator()
+    }
+
+    override fun close() {}
+}
+
+private class ThrowingIteratorSecureDirectoryStream : SecureDirectoryStream<java.nio.file.Path> {
+    var iteratorCalls: Int = 0
+        private set
+
+    var closed: Boolean = false
+        private set
+
+    override fun iterator(): MutableIterator<java.nio.file.Path> {
+        iteratorCalls += 1
+        throw IllegalStateException("stored secure stream iterator should not be used for listing")
+    }
+
+    override fun close() {
+        closed = true
+    }
+
+    override fun newDirectoryStream(
+        path: java.nio.file.Path,
+        vararg options: LinkOption,
+    ): SecureDirectoryStream<java.nio.file.Path> = throw UnsupportedOperationException()
+
+    override fun newByteChannel(
+        path: java.nio.file.Path,
+        options: MutableSet<out OpenOption>,
+        vararg attrs: FileAttribute<*>,
+    ): SeekableByteChannel = throw UnsupportedOperationException()
+
+    override fun deleteFile(path: java.nio.file.Path) = throw UnsupportedOperationException()
+
+    override fun deleteDirectory(path: java.nio.file.Path) = throw UnsupportedOperationException()
+
+    override fun move(
+        srcpath: java.nio.file.Path,
+        targetdir: SecureDirectoryStream<java.nio.file.Path>,
+        targetpath: java.nio.file.Path,
+    ) = throw UnsupportedOperationException()
+
+    override fun <V : FileAttributeView?> getFileAttributeView(type: Class<V>): V? = null
+
+    override fun <V : FileAttributeView?> getFileAttributeView(
+        path: java.nio.file.Path,
+        type: Class<V>,
+        vararg options: LinkOption,
+    ): V? = null
 }
