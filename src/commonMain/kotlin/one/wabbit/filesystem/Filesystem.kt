@@ -4758,6 +4758,7 @@ private fun treeTransferDirectory(
     ancestorDirectories: MutableSet<FileIdentity>,
 ): TreeTransferResult {
     var result = TreeTransferResult()
+    val metadataPreservation = options.effectiveMetadataPreservation
     val pending = ArrayDeque<TreeDirectoryFrame>()
     pending.addLast(
         TreeDirectoryFrame(
@@ -4771,6 +4772,24 @@ private fun treeTransferDirectory(
     while (pending.isNotEmpty()) {
         val frame = pending.removeLast()
         if (frame.phase == TreeDirectoryFramePhase.EXIT) {
+            result +=
+                treeTransferMetadataResult(
+                    MetadataPreservationResult(
+                        requested = metadataPreservation,
+                        applied =
+                            if (metadataPreservation.isNotEmpty) {
+                                PlatformFilesystem.copyFileMetadata(
+                                    source = frame.source,
+                                    target = frame.target,
+                                    followSourceSymlinks = treeTransferFollowSourceSymlinks(frame.sourceMetadataNoFollow, options),
+                                    followTargetSymlinks = options.followTargetSymlinks,
+                                    preservation = metadataPreservation,
+                                ).intersect(metadataPreservation)
+                            } else {
+                                MetadataPreservationProfile.NONE
+                            },
+                    ),
+                )
             if (options.followSourceSymlinks) {
                 frame.sourceMetadataEffective.fileIdentity?.let(ancestorDirectories::remove)
             }
@@ -4837,9 +4856,9 @@ private fun treeTransferDirectory(
                         operation = mode.operation,
                     )
                 }
-                pending.addLast(frame.copy(phase = TreeDirectoryFramePhase.EXIT))
             }
         }
+        pending.addLast(frame.copy(phase = TreeDirectoryFramePhase.EXIT))
 
         val childDirectories = ArrayList<TreeDirectoryFrame>()
         val sourceNames = HashSet<String>()
@@ -4939,15 +4958,22 @@ private fun treeTransferCopyOptions(options: TreeTransferOptions): CopyOptions =
     )
 
 private fun treeTransferCopyResult(copyResult: CopyResult): TreeTransferResult {
-    val metadata = copyResult.metadataPreservation
     return TreeTransferResult(
         bytesCopied = copyResult.bytesCopied,
         filesCopied = if (copyResult.method == CopyMethod.SYMLINK) 0L else 1L,
         symlinksCopied = if (copyResult.method == CopyMethod.SYMLINK) 1L else 0L,
-        metadataRequestedEntries = if (metadata.requested.isNotEmpty) 1L else 0L,
-        metadataFullyAppliedEntries = if (metadata.requested.isNotEmpty && metadata.isFullyApplied) 1L else 0L,
+    ) + treeTransferMetadataResult(copyResult.metadataPreservation)
+}
+
+private fun treeTransferMetadataResult(metadata: MetadataPreservationResult): TreeTransferResult {
+    if (metadata.requested.isEmpty) {
+        return TreeTransferResult()
+    }
+    return TreeTransferResult(
+        metadataRequestedEntries = 1L,
+        metadataFullyAppliedEntries = if (metadata.isFullyApplied) 1L else 0L,
         metadataPartiallyAppliedEntries =
-            if (metadata.requested.isNotEmpty && metadata.applied.isNotEmpty && !metadata.isFullyApplied) {
+            if (metadata.applied.isNotEmpty && !metadata.isFullyApplied) {
                 1L
             } else {
                 0L

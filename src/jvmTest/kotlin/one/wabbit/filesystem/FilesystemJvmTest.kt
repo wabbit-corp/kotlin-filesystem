@@ -972,6 +972,49 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun replaceTreePreservesDirectoryMetadataAndCountsDirectoryEntries() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-tree-directory-metadata-")
+        try {
+            val source = tempDir.resolve("source")
+            val sourceNested = source.resolve("nested")
+            val target = tempDir.resolve("target")
+            val targetNested = target.resolve("nested")
+            val sourceRootModifiedAt = Instant.fromEpochMilliseconds(1_700_002_111_000L)
+            val sourceNestedModifiedAt = Instant.fromEpochMilliseconds(1_700_002_222_000L)
+
+            Files.createDirectories(sourceNested)
+            Files.createDirectories(targetNested)
+            Files.writeString(sourceNested.resolve("fresh.txt"), "fresh")
+            Files.writeString(targetNested.resolve("fresh.txt"), "stale")
+            Files.writeString(target.resolve("extra.txt"), "extra")
+            Filesystem.setTimestamps(Path(sourceNested.toString()), FileTimestampUpdate(modifiedAt = sourceNestedModifiedAt))
+            Filesystem.setTimestamps(Path(source.toString()), FileTimestampUpdate(modifiedAt = sourceRootModifiedAt))
+
+            val result =
+                Filesystem.replaceTree(
+                    Path(source.toString()),
+                    Path(target.toString()),
+                    TreeTransferOptions(
+                        metadataPreservation =
+                            MetadataPreservationProfile(
+                                MetadataPreservationAspect.LAST_MODIFIED_TIME,
+                            ),
+                    ),
+                )
+
+            assertEquals("fresh", Files.readString(targetNested.resolve("fresh.txt")))
+            assertFalse(Files.exists(target.resolve("extra.txt")))
+            assertEquals(sourceRootModifiedAt, Filesystem.stat(Path(target.toString())).modifiedAt)
+            assertEquals(sourceNestedModifiedAt, Filesystem.stat(Path(targetNested.toString())).modifiedAt)
+            assertEquals(3L, result.metadataRequestedEntries)
+            assertEquals(3L, result.metadataFullyAppliedEntries)
+            assertEquals(0L, result.metadataPartiallyAppliedEntries)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun copyTreeRejectsOverlappingSourceAndTarget() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-overlap-")
         try {

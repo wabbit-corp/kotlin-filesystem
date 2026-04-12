@@ -1228,7 +1228,8 @@ internal class PosixFilesystemDelegate(
             }
             throw errnoException("copy-metadata", source, err, targetPath = target)
         }
-        if (entryTypeOf(info) != EntryType.FILE) {
+        val entryType = entryTypeOf(info)
+        if (entryType != EntryType.FILE && entryType != EntryType.DIRECTORY) {
             return@memScoped MetadataPreservationProfile.NONE
         }
 

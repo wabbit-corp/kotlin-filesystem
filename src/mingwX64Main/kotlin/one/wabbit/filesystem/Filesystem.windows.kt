@@ -2482,7 +2482,7 @@ private fun readWindowsCopySourceHandleInfo(
     }
 
     val sourceMetadata = windowsStat(source, followSourceSymlinks)
-    if (!sourceMetadata.exists || !sourceMetadata.isRegularFile) {
+    if (!sourceMetadata.exists || (!sourceMetadata.isRegularFile && !sourceMetadata.isDirectory)) {
         return null
     }
 

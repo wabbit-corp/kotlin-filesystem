@@ -538,7 +538,7 @@ internal class JvmFilesystemDelegate(
                 }
                 throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
             }
-        if (!attributes.isRegularFile) {
+        if (!attributes.isRegularFile && !attributes.isDirectory) {
             return MetadataPreservationProfile.NONE
         }
 

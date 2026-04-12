@@ -315,6 +315,49 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun replaceTreePreservesDirectoryMetadataAndCountsDirectoryEntries() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-tree-directory-metadata-")
+        try {
+            val source = childOf(tempDir, "source")
+            val sourceNested = childOf(source, "nested")
+            val target = childOf(tempDir, "target")
+            val targetNested = childOf(target, "nested")
+            val sourceRootModifiedAt = Instant.fromEpochMilliseconds(1_700_002_333_000L)
+            val sourceNestedModifiedAt = Instant.fromEpochMilliseconds(1_700_002_444_000L)
+
+            Filesystem.createDirectories(sourceNested)
+            Filesystem.createDirectories(targetNested)
+            Filesystem.writeAllBytes(childOf(sourceNested, "fresh.txt"), "fresh".encodeToByteArray())
+            Filesystem.writeAllBytes(childOf(targetNested, "fresh.txt"), "stale".encodeToByteArray())
+            Filesystem.writeAllBytes(childOf(target, "extra.txt"), "extra".encodeToByteArray())
+            Filesystem.setTimestamps(sourceNested, FileTimestampUpdate(modifiedAt = sourceNestedModifiedAt))
+            Filesystem.setTimestamps(source, FileTimestampUpdate(modifiedAt = sourceRootModifiedAt))
+
+            val result =
+                Filesystem.replaceTree(
+                    source,
+                    target,
+                    TreeTransferOptions(
+                        metadataPreservation =
+                            MetadataPreservationProfile(
+                                MetadataPreservationAspect.LAST_MODIFIED_TIME,
+                            ),
+                    ),
+                )
+
+            assertEquals("fresh", Filesystem.readAllBytes(childOf(targetNested, "fresh.txt")).decodeToString())
+            assertFalse(Filesystem.exists(childOf(target, "extra.txt")))
+            assertEquals(sourceRootModifiedAt, Filesystem.stat(target).modifiedAt)
+            assertEquals(sourceNestedModifiedAt, Filesystem.stat(targetNested).modifiedAt)
+            assertEquals(3L, result.metadataRequestedEntries)
+            assertEquals(3L, result.metadataFullyAppliedEntries)
+            assertEquals(0L, result.metadataPartiallyAppliedEntries)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun atomicReplaceCanPreserveExistingTimestampsWithoutPermissionCopy() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-timestamps-")
         try {
