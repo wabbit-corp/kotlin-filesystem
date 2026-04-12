@@ -902,6 +902,7 @@ data class DeleteOptions(
     val recursive: Boolean = false,
     val ignoreMissing: Boolean = true,
     val traversal: TraversalOptions = TraversalOptions(),
+    val allowDeleteRoot: Boolean = false,
 )
 
 data class CopyOptions(
@@ -1815,6 +1816,7 @@ interface FilesystemProvider {
         path: Path,
         recursive: Boolean = false,
         ignoreMissing: Boolean = true,
+        allowDeleteRoot: Boolean = false,
     )
 
     fun delete(
@@ -2625,12 +2627,14 @@ object Filesystem {
         path: Path,
         recursive: Boolean = false,
         ignoreMissing: Boolean = true,
+        allowDeleteRoot: Boolean = false,
     ) {
         delete(
             path,
             DeleteOptions(
                 recursive = recursive,
                 ignoreMissing = ignoreMissing,
+                allowDeleteRoot = allowDeleteRoot,
             ),
         )
     }
@@ -3188,8 +3192,9 @@ object LocalFileSystem : FilesystemProvider {
         path: Path,
         recursive: Boolean,
         ignoreMissing: Boolean,
+        allowDeleteRoot: Boolean,
     ) {
-        Filesystem.delete(path, recursive, ignoreMissing)
+        Filesystem.delete(path, recursive, ignoreMissing, allowDeleteRoot)
     }
 
     override fun delete(
@@ -4692,6 +4697,20 @@ internal fun normalizeNofollowPathString(path: String): String {
     return normalized
 }
 
+internal fun isDangerousRecursiveDeletePath(path: Path): Boolean = isDangerousRecursiveDeletePathString(path.toString())
+
+internal fun isDangerousRecursiveDeletePathString(path: String): Boolean {
+    val normalized = normalizeNofollowPathString(path)
+    if (normalized == "." || normalized == "..") {
+        return true
+    }
+    if (normalized.isEmpty()) {
+        return false
+    }
+    val rootLength = pathRootLength(normalized)
+    return rootLength > 0 && normalized.length == rootLength
+}
+
 internal fun childOf(
     parent: Path,
     child: String,
@@ -4870,6 +4889,7 @@ private fun deleteImpl(
     path: Path,
     options: DeleteOptions,
 ) {
+    validateRecursiveDeleteTarget(path, options)
     val targetPath = preparedPathForPathApi(path, options.traversal.symlinkPolicy, operation = "delete")
     val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
     if (!targetMetadataNoFollow.exists) {
@@ -4933,6 +4953,24 @@ private fun deleteImpl(
     }
 
     PlatformFilesystem.deleteLeaf(targetPath, ignoreMissing = false)
+}
+
+private fun validateRecursiveDeleteTarget(
+    path: Path,
+    options: DeleteOptions,
+) {
+    if (!options.recursive || options.allowDeleteRoot) {
+        return
+    }
+    if (!isDangerousRecursiveDeletePath(path)) {
+        return
+    }
+    throw FilesystemException(
+        "Refusing recursive delete of root-like path without allowDeleteRoot=true: $path",
+        path = path,
+        code = FilesystemErrorCode.INVALID_ARGUMENT,
+        operation = "delete",
+    )
 }
 
 private fun readUpToAtImpl(

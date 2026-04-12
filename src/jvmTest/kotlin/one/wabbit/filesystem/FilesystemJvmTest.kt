@@ -1193,6 +1193,21 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun recursiveDeleteRejectsCatastrophicRootLikeTargetsByDefault() {
+        listOf("/", ".", "./", "C:\\", "C:", "\\\\server\\share\\")
+            .forEach { rawPath ->
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.delete(Path(rawPath), recursive = true, ignoreMissing = true)
+                    }
+
+                assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code, rawPath)
+                assertEquals(FilesystemOperation.DELETE, error.operationKind, rawPath)
+                assertTrue(error.message.orEmpty().contains("allowDeleteRoot"), rawPath)
+            }
+    }
+
+    @Test
     fun openCanRefuseFinalPathSymlinkTraversal() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-open-nofollow-")
         try {
