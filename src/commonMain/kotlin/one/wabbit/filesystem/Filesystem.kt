@@ -6372,8 +6372,13 @@ internal class MemoryMapLifecycleState {
         path: Path,
         label: String = "Mapped region",
     ) {
-        check(!closed) {
-            "$label is already closed for $path"
+        if (closed) {
+            throw FilesystemException(
+                "$label is already closed for $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "closed",
+            )
         }
     }
 

@@ -4848,10 +4848,37 @@ private class TestFailureMappedRegion(
                 val window = region.window(offset = 128L, length = 64L)
                 region.close()
 
-                assertFailsWith<IllegalStateException> { region.getByte(0L) }
-                assertFailsWith<IllegalStateException> { window.getByte(0L) }
-                assertFailsWith<IllegalStateException> { region.asByteBuffer(offset = 0L, length = 16L) }
-                assertFailsWith<IllegalStateException> { window.asByteBuffer() }
+                val regionReadError =
+                    assertFailsWith<FilesystemException> {
+                        region.getByte(0L)
+                    }
+                assertEquals(FilesystemErrorCode.IO, regionReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionReadError.operationKind)
+                assertEquals(file, regionReadError.path)
+
+                val windowReadError =
+                    assertFailsWith<FilesystemException> {
+                        window.getByte(0L)
+                    }
+                assertEquals(FilesystemErrorCode.IO, windowReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowReadError.operationKind)
+                assertEquals(file, windowReadError.path)
+
+                val regionBufferError =
+                    assertFailsWith<FilesystemException> {
+                        region.asByteBuffer(offset = 0L, length = 16L)
+                    }
+                assertEquals(FilesystemErrorCode.IO, regionBufferError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionBufferError.operationKind)
+                assertEquals(file, regionBufferError.path)
+
+                val windowBufferError =
+                    assertFailsWith<FilesystemException> {
+                        window.asByteBuffer()
+                    }
+                assertEquals(FilesystemErrorCode.IO, windowBufferError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowBufferError.operationKind)
+                assertEquals(file, windowBufferError.path)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
