@@ -770,6 +770,41 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun setTimestampsAllowsPartialPosixUpdates() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-partial-timestamps-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            val initialModifiedAt = Instant.fromEpochSeconds(1_700_000_666L, 123_456_789L)
+            val initialAccessedAt = Instant.fromEpochSeconds(1_700_000_777L, 987_654_321L)
+            val updatedModifiedAt = Instant.fromEpochSeconds(1_700_000_888L, 222_333_444L)
+            val updatedAccessedAt = Instant.fromEpochSeconds(1_700_000_999L, 444_333_222L)
+
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+            Filesystem.setTimestamps(
+                file,
+                FileTimestampUpdate(
+                    modifiedAt = initialModifiedAt,
+                    accessedAt = initialAccessedAt,
+                ),
+            )
+
+            Filesystem.setTimestamps(file, FileTimestampUpdate(modifiedAt = updatedModifiedAt))
+
+            val afterModifiedOnly = Filesystem.stat(file)
+            assertEquals(updatedModifiedAt, afterModifiedOnly.modifiedAt)
+            assertEquals(initialAccessedAt, afterModifiedOnly.accessedAt)
+
+            Filesystem.setTimestamps(file, FileTimestampUpdate(accessedAt = updatedAccessedAt))
+
+            val afterAccessOnly = Filesystem.stat(file)
+            assertEquals(updatedModifiedAt, afterAccessOnly.modifiedAt)
+            assertEquals(updatedAccessedAt, afterAccessOnly.accessedAt)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun segmentedMappingsExposeCrossChunkWindowsAndPointers() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-segmented-")
         try {

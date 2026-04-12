@@ -16,8 +16,10 @@ internal actual fun setPosixFileTimes(
             path.toString(),
             timestamp.seconds,
             timestamp.nanoseconds,
+            0,
             timestamp.seconds,
             timestamp.nanoseconds,
+            0,
             1,
         ) != 0
     ) {

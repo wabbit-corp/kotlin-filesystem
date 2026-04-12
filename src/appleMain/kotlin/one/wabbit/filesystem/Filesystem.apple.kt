@@ -208,11 +208,9 @@ private fun appleSetTimestamps(
     update: FileTimestampUpdate,
     followSymlinks: Boolean,
 ) {
-    val accessedAt = update.accessedAt
-    val modifiedAt = update.modifiedAt
-    if (accessedAt == null || modifiedAt == null) {
+    if (update.createdAt != null) {
         throw FilesystemException(
-            "Apple timestamp updates require access and modified times for $path",
+            "Apple timestamp updates do not support createdAt for $path",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
             operation = "set-timestamps",
@@ -226,15 +224,17 @@ private fun appleSetTimestamps(
             operation = "set-timestamps",
         )
     }
-    val accessed = accessedAt.toUnixTimestamp()
-    val modified = modifiedAt.toUnixTimestamp()
+    val accessed = update.accessedAt?.toUnixTimestamp()
+    val modified = update.modifiedAt?.toUnixTimestamp()
     if (
         kotlin_filesystem_apple_utimensat_set(
             path.toString(),
-            accessed.seconds,
-            accessed.nanoseconds,
-            modified.seconds,
-            modified.nanoseconds,
+            accessed?.seconds ?: 0L,
+            accessed?.nanoseconds ?: 0L,
+            if (accessed == null) 1 else 0,
+            modified?.seconds ?: 0L,
+            modified?.nanoseconds ?: 0L,
+            if (modified == null) 1 else 0,
         ) != 0
     ) {
         throw errnoException("set-timestamps", path)
