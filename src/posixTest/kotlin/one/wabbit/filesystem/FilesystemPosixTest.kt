@@ -388,6 +388,38 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun rootHandleTraversesMultiSegmentRelativePaths() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-root-handle-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            val nestedFile = childOf(nestedDir, "r.0.1.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(nestedFile, "region-1".encodeToByteArray())
+
+            Filesystem.openRoot(tempDir).use { root ->
+                assertEquals(DirectoryHandleSemantics.ANCHORED, root.semantics)
+                assertEquals(listOf(Path("region")), root.listSorted())
+                assertTrue(root.stat(RelativePath.parse("region/r.0.0.mca")).isRegularFile)
+
+                root.openReadOnly(RelativePath.parse("region/r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("region-0".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("region-0", bytes.decodeToString())
+                }
+
+                root.openDirectory(RelativePath.parse("region/nested")).use { nested ->
+                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun posixOpenPathsSetCloseOnExecOnReturnedDescriptors() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-cloexec-")
         try {

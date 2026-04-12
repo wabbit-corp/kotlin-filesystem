@@ -9,6 +9,7 @@ Public entry points:
 - `LocalFileSystem` is the default platform implementation.
 - `Filesystem` remains as the source-compatible singleton facade over `LocalFileSystem`.
 - `DirectoryHandle` is the new relative-entry layer for directory-scoped work.
+- `RootHandle` plus `RelativePath` is the multi-segment rooted capability layer.
 
 Current feature set:
 
@@ -25,6 +26,7 @@ Current feature set:
 - replace durability reporting that distinguishes full crash durability from platforms without parent-directory durability
 - directory creation, streaming and materialized listing helpers, lazy walks, and streaming recursive delete
 - `DirectoryHandle` APIs for single-entry relative open/stat/list/create/sync operations
+- `RootHandle` APIs for multi-segment rooted open/stat/list and nested directory traversal with explicit resolution policy
 - POSIX raw-name APIs for byte-true directory traversal when filenames are not valid Unicode
 - symbolic-link and hard-link APIs
 - `mmap` regions plus whole-file helpers and common binary view APIs for bytes, `U16`, `U32`, `U64`, and copied byte ranges
@@ -108,6 +110,10 @@ Public mutation is intentionally narrower than inspection:
 - `listSorted(...)` is the deterministic helper for callers and tests that want lexical ordering.
 - `DirectoryHandle` accepts single entry names only: no separators, no roots, and no `.` / `..`.
   Deeper traversal is explicit by opening child directories one level at a time.
+- `RelativePath` is the canonical multi-segment rooted path type. It rejects absolute paths,
+  drive prefixes, UNC paths, empty segments, and `.` / `..` traversal.
+- `Filesystem.openRoot(...)` and `DirectoryHandle.asRoot()` build a `RootHandle` for multi-segment
+  relative traversal rooted at an already-open directory capability.
 - POSIX-native targets now also expose a raw-name layer through `PosixRawDirectoryHandle`:
   - open a normal anchor directory with `Filesystem.openDirectory(...)` and call `requirePosixRawDirectoryHandle()`
   - or call the POSIX-only convenience `Filesystem.openPosixRawDirectory(...)`
@@ -151,11 +157,13 @@ Public mutation is intentionally narrower than inspection:
   - `SymlinkPolicy.CopyLinkItself` for copy sources
 - Public path-inspection and traversal defaults remain conservative: `exists`, `stat`, `list`, `walk`, and recursive `delete` default to `SymlinkPolicy.NoFollowFinal`. Open and same-file helpers still default to `SymlinkPolicy.Follow`.
 - `SymlinkPolicy.NoFollowFinal` is still a final-path-component-only policy for the regular APIs. `SymlinkPolicy.RejectAnyInPath` adds the same best-effort user-space preflight as `requireNoSymlinksInPath(...)` and the `open*BestEffortNoSymlinks(...)` helpers, but it is still not a race-free `openat`-style traversal. Capability therefore still reports `noSymlinkPathResolution = BEST_EFFORT`.
-- `DirectoryHandle` is the first step toward handle-based traversal, but strong race-resistant path
-  security is not universal yet:
-  - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise falls back to path-based child operations.
-  - Native POSIX now routes directory-handle child stat/open/create work through handle-relative `openat`/`fstatat`/`mkdirat` operations, including the raw-name POSIX escape hatch for non-Unicode filenames.
-  - Native Windows keeps a real directory handle, but child operations are still path-based until NT root-directory-relative opens are added.
+- `RootHandle` is the real multi-segment capability traversal layer:
+  - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise degrades to verified-path fallback semantics.
+  - Native POSIX routes rooted child stat/open/create work through handle-relative `openat`/`fstatat`/`mkdirat` operations, including the raw-name POSIX escape hatch for non-Unicode filenames.
+  - Native Windows currently exposes rooted traversal with `VERIFIED_PATH_FALLBACK` semantics; the root is guarded against obvious retargeting, but child operations are still path-reopened until NT root-directory-relative opens are added.
+- `ResolutionPolicy.RejectAnyInPath` on `RootHandle` is the honest whole-path symlink knob. On
+  anchored backends it rejects symlinks segment-by-segment during rooted traversal instead of doing
+  a separate user-space preflight walk.
 - Native Windows file identity now prefers `GetFileInformationByHandleEx(FileIdInfo)` and falls back to legacy handle indexes when the newer query is unavailable.
 - `CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself)` now copies the link entry itself instead of treating “no follow” as a path that usually fails at open time.
 - JVM/Android, POSIX, and native Windows all implement `createSymbolicLink(...)`, `readLink(...)`, and `createHardLink(...)`. Native Windows `readLink(...)` supports symbolic links and junctions by reading the underlying reparse-point target.

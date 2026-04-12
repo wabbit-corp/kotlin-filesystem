@@ -1,6 +1,7 @@
 package one.wabbit.filesystem
 
 import kotlinx.io.files.Path
+import kotlin.jvm.JvmInline
 import kotlin.time.Instant
 
 enum class EntryType {
@@ -1351,6 +1352,126 @@ interface DirectoryHandle {
     fun close()
 }
 
+/**
+ * Canonical relative path for rooted capability traversal.
+ *
+ * This rejects absolute paths, drive-prefixed paths, UNC paths, empty segments, and `.` / `..`
+ * traversal. The normalized textual form always uses `/` between segments.
+ */
+@JvmInline
+value class RelativePath private constructor(
+    private val normalized: String,
+) {
+    val isEmpty: Boolean
+        get() = normalized.isEmpty()
+
+    val segments: List<String>
+        get() = if (normalized.isEmpty()) emptyList() else normalized.split('/')
+
+    fun toPath(): Path = Path(normalized)
+
+    override fun toString(): String = normalized
+
+    companion object {
+        val EMPTY: RelativePath = RelativePath("")
+
+        fun parse(path: Path): RelativePath = parse(path.toString())
+
+        fun parse(path: String): RelativePath = parseRelativePath(path)
+
+        fun of(vararg segments: String): RelativePath = fromSegments(segments.asList())
+
+        fun fromSegments(segments: List<String>): RelativePath {
+            if (segments.isEmpty()) {
+                return EMPTY
+            }
+            segments.forEachIndexed { index, segment ->
+                requireDirectoryEntryName(Path(segment), label = "segments[$index]")
+            }
+            return RelativePath(segments.joinToString("/"))
+        }
+    }
+}
+
+/**
+ * Relative resolution policy for [RootHandle] operations.
+ *
+ * [Follow] follows symlinks in intermediate directories and at the final component.
+ * [NoFollowFinal] follows intermediate directory symlinks but rejects a final symlink.
+ * [RejectAnyInPath] resolves each segment through handle-relative no-follow directory opens and
+ * rejects symlinks anywhere in the relative path when the root handle is anchored. When the root
+ * handle is degraded to verified-path fallback semantics, the same logical policy still applies
+ * but the runtime guarantees are weaker because child lookups are path-reopened.
+ */
+enum class ResolutionPolicy {
+    Follow,
+    NoFollowFinal,
+    RejectAnyInPath,
+}
+
+/**
+ * Multi-segment rooted filesystem capability.
+ *
+ * A [RootHandle] resolves [RelativePath] objects relative to an already-open directory capability
+ * instead of re-parsing absolute paths on every operation. When [semantics] is
+ * [DirectoryHandleSemantics.ANCHORED], intermediate traversal is rooted in the opened directory
+ * object itself. When [semantics] is [DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK], the handle
+ * still refuses obvious retargeting of the root, but child lookups may be re-resolved by path by
+ * the underlying backend.
+ */
+interface RootHandle {
+    val path: Path
+
+    val semantics: DirectoryHandleSemantics
+
+    fun listEach(visitor: (Path) -> Unit)
+
+    fun list(): List<Path> =
+        buildList {
+            listEach(::add)
+        }
+
+    fun listSorted(): List<Path> = list().sortedBy { it.toString() }
+
+    fun stat(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): FileMetadata
+
+    fun exists(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): Boolean = stat(path, resolutionPolicy).exists
+
+    fun openReadOnly(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
+    ): ReadableFileHandle
+
+    fun openReadWrite(
+        path: RelativePath,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
+    ): FileHandle
+
+    fun openWriteOnly(
+        path: RelativePath,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
+    ): WritableFileHandle
+
+    fun openDirectory(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): RootHandle
+
+    fun close()
+}
+
 interface ReadableFileHandle : OpenFileHandle {
     override val path: Path
 
@@ -1471,6 +1592,16 @@ interface FilesystemProvider {
     fun capabilities(): FilesystemCapabilities
 
     fun tempDirectory(): Path
+
+    fun openRoot(
+        path: Path,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
+
+    fun openAnchoredRoot(
+        path: Path,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
 
     fun openDirectory(
         path: Path,
@@ -1909,6 +2040,16 @@ object Filesystem {
     fun capabilities(): FilesystemCapabilities = PlatformFilesystem.capabilities()
 
     fun tempDirectory(): Path = PlatformFilesystem.tempDirectory()
+
+    fun openRoot(
+        path: Path,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
+
+    fun openAnchoredRoot(
+        path: Path,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
 
     fun openDirectory(
         path: Path,
@@ -3299,6 +3440,12 @@ inline fun <T : DirectoryHandle, R> T.use(block: (T) -> R): R {
     }
 }
 
+inline fun <T : RootHandle, R> T.use(block: (T) -> R): R {
+    return useAndClose(close = ::close) {
+        block(this)
+    }
+}
+
 fun DirectoryHandle.requireAnchored(operation: String = "require-anchored-directory"): DirectoryHandle {
     if (semantics.isAnchored) {
         return this
@@ -3435,6 +3582,190 @@ internal fun <T : DirectoryHandle> requireAnchoredDirectoryHandle(
     closeFailure?.let(error::addSuppressed)
     throw error
 }
+
+internal fun <T : RootHandle> requireAnchoredRootHandle(
+    handle: T,
+    path: Path,
+    operation: String,
+): T {
+    if (handle.semantics.isAnchored) {
+        return handle
+    }
+
+    var closeFailure: Throwable? = null
+    try {
+        handle.close()
+    } catch (t: Throwable) {
+        closeFailure = t
+    }
+
+    val error =
+        FilesystemException(
+            "Anchored root handles are unavailable for $path; semantics=${handle.semantics}",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    closeFailure?.let(error::addSuppressed)
+    throw error
+}
+
+private class DirectoryRootHandle(
+    private val directory: DirectoryHandle,
+) : RootHandle {
+    override val path: Path
+        get() = directory.path
+
+    override val semantics: DirectoryHandleSemantics
+        get() = directory.semantics
+
+    override fun listEach(visitor: (Path) -> Unit) {
+        directory.listEach(visitor)
+    }
+
+    override fun stat(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy,
+    ): FileMetadata =
+        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+            parent.stat(leaf, resolutionPolicy.leafSymlinkPolicy)
+        }
+
+    override fun openReadOnly(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy,
+    ): ReadableFileHandle =
+        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+            parent.openReadOnly(leaf, resolutionPolicy.leafSymlinkPolicy)
+        }
+
+    override fun openReadWrite(
+        path: RelativePath,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        resolutionPolicy: ResolutionPolicy,
+    ): FileHandle =
+        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+            parent.openReadWrite(
+                leaf,
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
+            )
+        }
+
+    override fun openWriteOnly(
+        path: RelativePath,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        resolutionPolicy: ResolutionPolicy,
+    ): WritableFileHandle =
+        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+            parent.openWriteOnly(
+                leaf,
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
+            )
+        }
+
+    override fun openDirectory(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy,
+    ): RootHandle =
+        openResolvedRelativeDirectory(
+            directory = directory,
+            segments = path.segments,
+            intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
+            finalPolicy = resolutionPolicy.leafSymlinkPolicy,
+            label = "path",
+        ).asRoot()
+
+    override fun close() {
+        directory.close()
+    }
+}
+
+private inline fun <T> withResolvedParentDirectory(
+    directory: DirectoryHandle,
+    path: RelativePath,
+    resolutionPolicy: ResolutionPolicy,
+    block: (DirectoryHandle, Path) -> T,
+): T {
+    require(!path.isEmpty) {
+        "path must not be empty"
+    }
+    val segments = path.segments
+    val leaf = Path(segments.last())
+    if (segments.size == 1) {
+        return block(directory, leaf)
+    }
+    val parentHandle =
+        openResolvedRelativeDirectory(
+            directory = directory,
+            segments = segments.subList(0, segments.lastIndex),
+            intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
+            finalPolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
+            label = "path parent",
+        )
+    return parentHandle.use {
+        block(it, leaf)
+    }
+}
+
+private fun openResolvedRelativeDirectory(
+    directory: DirectoryHandle,
+    segments: List<String>,
+    intermediatePolicy: SymlinkPolicy,
+    finalPolicy: SymlinkPolicy,
+    label: String,
+): DirectoryHandle {
+    require(segments.isNotEmpty()) {
+        "$label must not be empty"
+    }
+    var current = directory
+    var currentOwned = false
+    try {
+        segments.forEachIndexed { index, segment ->
+            val policy =
+                if (index == segments.lastIndex) {
+                    finalPolicy
+                } else {
+                    intermediatePolicy
+                }
+            val next = current.openDirectory(Path(segment), symlinkPolicy = policy)
+            if (currentOwned) {
+                current.close()
+            }
+            current = next
+            currentOwned = true
+        }
+        return current
+    } catch (t: Throwable) {
+        if (currentOwned) {
+            runCatching { current.close() }
+        }
+        throw t
+    }
+}
+
+fun RootHandle.requireAnchored(operation: String = "require-anchored-root"): RootHandle {
+    if (semantics.isAnchored) {
+        return this
+    }
+    throw FilesystemException(
+        "Root handle for $path is not anchored; semantics=$semantics",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = operation,
+    )
+}
+
+fun DirectoryHandle.asRoot(): RootHandle = DirectoryRootHandle(this)
 
 internal fun atomicReplaceImpl(
     target: Path,
@@ -4255,6 +4586,47 @@ internal fun requireDirectoryEntryName(
     return raw
 }
 
+private val ResolutionPolicy.leafSymlinkPolicy: SymlinkPolicy
+    get() =
+        when (this) {
+            ResolutionPolicy.Follow -> SymlinkPolicy.Follow
+            ResolutionPolicy.NoFollowFinal,
+            ResolutionPolicy.RejectAnyInPath,
+            -> SymlinkPolicy.NoFollowFinal
+        }
+
+private val ResolutionPolicy.intermediateDirectorySymlinkPolicy: SymlinkPolicy
+    get() =
+        when (this) {
+            ResolutionPolicy.Follow,
+            ResolutionPolicy.NoFollowFinal,
+            -> SymlinkPolicy.Follow
+            ResolutionPolicy.RejectAnyInPath -> SymlinkPolicy.NoFollowFinal
+        }
+
+private fun parseRelativePath(path: String): RelativePath {
+    val normalized = trimTrailingSeparators(path)
+    if (normalized.isEmpty()) {
+        return RelativePath.EMPTY
+    }
+    require(pathRootLength(normalized) == 0) {
+        "path must be relative and not drive-prefixed, UNC, or absolute, got $path"
+    }
+    val segments = normalized.split('/', '\\')
+    require(segments.all { it.isNotEmpty() }) {
+        "path must not contain empty segments, got $path"
+    }
+    segments.forEachIndexed { index, segment ->
+        require(segment != "." && segment != "..") {
+            "path must not contain . or .. segments, got $path at index $index"
+        }
+        require(pathRootLength(segment) == 0) {
+            "path segments must not be drive-prefixed, UNC, or absolute, got $segment"
+        }
+    }
+    return RelativePath.fromSegments(segments)
+}
+
 internal fun directoryEntryPath(
     directory: Path,
     name: Path,
@@ -4709,6 +5081,108 @@ internal fun isDangerousRecursiveDeletePathString(path: String): Boolean {
     }
     val rootLength = pathRootLength(normalized)
     return rootLength > 0 && normalized.length == rootLength
+}
+
+private data class RootOpenPlan(
+    val basePath: Path,
+    val relativePath: RelativePath,
+)
+
+private fun openRootHandle(
+    path: Path,
+    resolutionPolicy: ResolutionPolicy,
+    openDirectory: (Path, Boolean) -> DirectoryHandle,
+): RootHandle {
+    val plan = rootOpenPlan(path)
+    val baseHandle = openDirectory(plan.basePath, true)
+    if (plan.relativePath.isEmpty) {
+        return baseHandle.asRoot()
+    }
+    return try {
+        DirectoryRootHandle(baseHandle).openDirectory(plan.relativePath, resolutionPolicy)
+    } finally {
+        baseHandle.close()
+    }
+}
+
+private fun rootOpenPlan(path: Path): RootOpenPlan {
+    val raw = trimTrailingSeparators(path.toString())
+    if (raw.isEmpty() || raw == ".") {
+        return RootOpenPlan(
+            basePath = Path("."),
+            relativePath = RelativePath.EMPTY,
+        )
+    }
+    val rootLength = pathRootLength(raw)
+    if (isLexicallyAbsolutePath(raw)) {
+        val base = raw.substring(0, rootLength)
+        val relative = trimLeadingPathSeparators(raw.substring(rootLength))
+        return RootOpenPlan(
+            basePath = Path(base),
+            relativePath = relativePathFromFilesystemInput(relative),
+        )
+    }
+    return RootOpenPlan(
+        basePath = Path("."),
+        relativePath = relativePathFromFilesystemInput(raw),
+    )
+}
+
+private fun relativePathFromFilesystemInput(path: String): RelativePath {
+    val normalized = trimTrailingSeparators(path)
+    if (normalized.isEmpty()) {
+        return RelativePath.EMPTY
+    }
+    require(pathRootLength(normalized) == 0) {
+        "path must be relative and not drive-prefixed, UNC, or absolute, got $path"
+    }
+    val segments = normalized.split('/', '\\').filter { it.isNotEmpty() }
+    segments.forEachIndexed { index, segment ->
+        require(segment != "." && segment != "..") {
+            "path must not contain . or .. segments, got $path at index $index"
+        }
+        require(pathRootLength(segment) == 0) {
+            "path segments must not be drive-prefixed, UNC, or absolute, got $segment"
+        }
+    }
+    return RelativePath.fromSegments(segments)
+}
+
+private fun trimLeadingPathSeparators(path: String): String {
+    if (path.isEmpty()) {
+        return path
+    }
+    val style = lexicalPathStyle(path)
+    var start = 0
+    while (start < path.length && isPathSeparator(path[start], style)) {
+        start++
+    }
+    return path.substring(start)
+}
+
+private fun isLexicallyAbsolutePath(path: String): Boolean {
+    if (path.isEmpty()) {
+        return false
+    }
+    if (isWindowsDevicePrefix(path)) {
+        val prefixLength = 4
+        return (
+            path.length >= prefixLength + 4 &&
+                path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
+                isPathSeparator(path[prefixLength + 3], LexicalPathStyle.WINDOWS)
+        ) ||
+            (
+                path.length >= prefixLength + 3 &&
+                    path[prefixLength + 1] == ':' &&
+                    isPathSeparator(path[prefixLength + 2], LexicalPathStyle.WINDOWS)
+            )
+    }
+    return when (lexicalPathStyle(path)) {
+        LexicalPathStyle.POSIX -> isPathSeparator(path[0], LexicalPathStyle.POSIX)
+        LexicalPathStyle.WINDOWS ->
+            (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], LexicalPathStyle.WINDOWS)) ||
+                (path.length >= 2 && isWindowsUncPrefix(path))
+    }
 }
 
 internal fun childOf(

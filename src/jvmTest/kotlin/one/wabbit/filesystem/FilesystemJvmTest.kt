@@ -1065,6 +1065,134 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun rootHandleTraversesMultiSegmentRelativePaths() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-root-handle-")
+        try {
+            val regionDir = tempDir.resolve("region")
+            val nestedDir = regionDir.resolve("nested")
+            val regionFile = regionDir.resolve("r.0.0.mca")
+            val nestedFile = nestedDir.resolve("r.0.1.mca")
+            Files.createDirectories(nestedDir)
+            Files.writeString(regionFile, "region-0")
+            Files.writeString(nestedFile, "region-1")
+
+            Filesystem.openRoot(Path(tempDir.toString())).use { root ->
+                assertEquals(listOf(Path("region")), root.listSorted())
+                assertTrue(root.stat(RelativePath.parse("region/r.0.0.mca")).isRegularFile)
+
+                root.openReadOnly(RelativePath.parse("region/r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("region-0".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("region-0", bytes.decodeToString())
+                }
+
+                root.openDirectory(RelativePath.parse("region/nested")).use { nested ->
+                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(RelativePath.parse("r.0.1.mca")).use { handle ->
+                        val bytes = ByteArray("region-1".length)
+                        assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                        assertEquals("region-1", bytes.decodeToString())
+                    }
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun relativePathRejectsAbsoluteAndEscapingForms() {
+        assertFailsWith<IllegalArgumentException> {
+            RelativePath.parse("../evil")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            RelativePath.parse("/absolute")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            RelativePath.parse("nested//child")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            RelativePath.parse("C:escape")
+        }
+    }
+
+    @Test
+    fun rootHandleRejectAnyInPathCanRejectAncestorSymlinkTraversal() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-root-symlink-policy-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val link = tempDir.resolve("region-link")
+            val file = targetDir.resolve("r.0.0.mca")
+            Files.createDirectories(targetDir)
+            Files.writeString(file, "linked-region")
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.openRoot(Path(tempDir.toString())).use { root ->
+                root.openReadOnly(
+                    RelativePath.parse("region-link/r.0.0.mca"),
+                    resolutionPolicy = ResolutionPolicy.Follow,
+                ).use { handle ->
+                    val bytes = ByteArray("linked-region".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("linked-region", bytes.decodeToString())
+                }
+
+                root.openReadOnly(
+                    RelativePath.parse("region-link/r.0.0.mca"),
+                    resolutionPolicy = ResolutionPolicy.NoFollowFinal,
+                ).use { handle ->
+                    val bytes = ByteArray("linked-region".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("linked-region", bytes.decodeToString())
+                }
+
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        root.openReadOnly(
+                            RelativePath.parse("region-link/r.0.0.mca"),
+                            resolutionPolicy = ResolutionPolicy.RejectAnyInPath,
+                        )
+                    }
+                assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+                assertEquals(FilesystemOperation.OPEN_DIRECTORY, error.operationKind)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootHandleReflectsUnderlyingDirectorySemantics() {
+        val fallback =
+            JvmDirectoryHandle(
+                path = Path("/virtual/fallback"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = null,
+            ).asRoot()
+        fallback.use {
+            assertEquals(DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK, it.semantics)
+        }
+
+        val anchored =
+            JvmDirectoryHandle(
+                path = Path("/virtual/anchored"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = TrackingSecureDirectoryStream(),
+            ).asRoot()
+        anchored.use {
+            assertEquals(DirectoryHandleSemantics.ANCHORED, it.semantics)
+        }
+    }
+
+    @Test
     fun openDirectoryCanRefuseFinalPathSymlinkTraversal() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-open-dir-nofollow-")
         try {
