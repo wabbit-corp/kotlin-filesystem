@@ -48,6 +48,39 @@ enum class CopyMethod {
     SYMLINK,
 }
 
+data class TreeTransferResult(
+    val bytesCopied: Long = 0L,
+    val filesCopied: Long = 0L,
+    val symlinksCopied: Long = 0L,
+    val directoriesCreated: Long = 0L,
+    val entriesDeleted: Long = 0L,
+    val entriesReplaced: Long = 0L,
+    val metadataRequestedEntries: Long = 0L,
+    val metadataFullyAppliedEntries: Long = 0L,
+    val metadataPartiallyAppliedEntries: Long = 0L,
+) {
+    init {
+        require(bytesCopied >= 0L) { "bytesCopied must be >= 0, got $bytesCopied" }
+        require(filesCopied >= 0L) { "filesCopied must be >= 0, got $filesCopied" }
+        require(symlinksCopied >= 0L) { "symlinksCopied must be >= 0, got $symlinksCopied" }
+        require(directoriesCreated >= 0L) { "directoriesCreated must be >= 0, got $directoriesCreated" }
+        require(entriesDeleted >= 0L) { "entriesDeleted must be >= 0, got $entriesDeleted" }
+        require(entriesReplaced >= 0L) { "entriesReplaced must be >= 0, got $entriesReplaced" }
+        require(metadataRequestedEntries >= 0L) { "metadataRequestedEntries must be >= 0, got $metadataRequestedEntries" }
+        require(metadataFullyAppliedEntries >= 0L) { "metadataFullyAppliedEntries must be >= 0, got $metadataFullyAppliedEntries" }
+        require(metadataPartiallyAppliedEntries >= 0L) { "metadataPartiallyAppliedEntries must be >= 0, got $metadataPartiallyAppliedEntries" }
+        require(metadataFullyAppliedEntries + metadataPartiallyAppliedEntries <= metadataRequestedEntries) {
+            "metadata-applied counts must not exceed metadataRequestedEntries"
+        }
+    }
+
+    val totalEntriesCopied: Long
+        get() = filesCopied + symlinksCopied + directoriesCreated
+
+    val metadataUnappliedEntries: Long
+        get() = metadataRequestedEntries - metadataFullyAppliedEntries - metadataPartiallyAppliedEntries
+}
+
 data class CopyResult(
     val bytesCopied: Long,
     val method: CopyMethod,
@@ -1062,6 +1095,49 @@ data class CopyOptions(
         get() = targetSymlinkPolicy.rejectsAnyInPath
 
     val copySourceLinkItself: Boolean
+        get() = sourceSymlinkPolicy.copiesLinkItself
+
+    @Suppress("DEPRECATION")
+    val effectiveMetadataPreservation: MetadataPreservationProfile
+        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
+}
+
+data class TreeTransferOptions(
+    val sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.CopyLinkItself,
+    val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    val createParentDirectories: Boolean = false,
+    val replaceExisting: Boolean = false,
+    val deleteExtraneous: Boolean = false,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
+    )
+    val preservePermissions: Boolean = false,
+    @Deprecated(
+        message = "Use metadataPreservation instead.",
+        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
+    )
+    val preserveTimestamps: Boolean = false,
+    val metadataPreservation: MetadataPreservationProfile? = null,
+    val bufferSize: Int = 64 * 1024,
+) {
+    init {
+        requireNoCopyLinkItself(targetSymlinkPolicy, "TreeTransferOptions.targetSymlinkPolicy")
+    }
+
+    val followSourceSymlinks: Boolean
+        get() = sourceSymlinkPolicy.followsFinalComponent
+
+    val followTargetSymlinks: Boolean
+        get() = targetSymlinkPolicy.followsFinalComponent
+
+    val rejectSourceSymlinksInPath: Boolean
+        get() = sourceSymlinkPolicy.rejectsAnyInPath
+
+    val rejectTargetSymlinksInPath: Boolean
+        get() = targetSymlinkPolicy.rejectsAnyInPath
+
+    val copySourceLinksItself: Boolean
         get() = sourceSymlinkPolicy.copiesLinkItself
 
     @Suppress("DEPRECATION")
