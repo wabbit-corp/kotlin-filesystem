@@ -928,6 +928,59 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun treeTransfersRejectTargetsNestedThroughSymlinkAncestors() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-tree-symlink-overlap-")
+        try {
+            val source = tempDir.resolve("source")
+            val alias = tempDir.resolve("alias")
+            Files.createDirectories(source.resolve("nested"))
+            Files.writeString(source.resolve("region.mca"), "payload")
+
+            try {
+                Files.createSymbolicLink(alias, source.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            data class Case(
+                val operation: FilesystemOperation,
+                val run: (Path, Path) -> Unit,
+            )
+
+            val cases =
+                listOf(
+                    Case(FilesystemOperation.COPY_TREE) { sourcePath, targetPath ->
+                        Filesystem.copyTree(sourcePath, targetPath)
+                    },
+                    Case(FilesystemOperation.SYNC_TREE) { sourcePath, targetPath ->
+                        Filesystem.syncTree(sourcePath, targetPath)
+                    },
+                    Case(FilesystemOperation.REPLACE_TREE) { sourcePath, targetPath ->
+                        Filesystem.replaceTree(sourcePath, targetPath)
+                    },
+                )
+
+            for (case in cases) {
+                val target = alias.resolve(case.operation.name.lowercase()).resolve("copy")
+                val error =
+                    assertFailsWith<FilesystemException>(case.operation.name) {
+                        case.run(Path(source.toString()), Path(target.toString()))
+                    }
+
+                assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code, case.operation.name)
+                assertEquals(case.operation, error.operationKind, case.operation.name)
+                assertFalse(Filesystem.exists(Path(target.toString())), case.operation.name)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun sparseAwareCopySkipsZeroRunsWhenCopyingOpenHandles() {
         val source =
             ChunkedTestFileHandle(

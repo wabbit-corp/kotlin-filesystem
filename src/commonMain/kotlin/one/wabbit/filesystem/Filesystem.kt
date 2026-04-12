@@ -4561,14 +4561,29 @@ private fun treeTransfer(
             operation = mode.operation,
         )
     }
-    if (sourceMetadataEffective.isDirectory && pathsLexicallyOverlap(source, target)) {
-        throw FilesystemException(
-            "tree source and target must not overlap: $source -> $target",
-            path = source,
-            targetPath = target,
-            code = FilesystemErrorCode.INVALID_ARGUMENT,
-            operation = mode.operation,
-        )
+    if (sourceMetadataEffective.isDirectory) {
+        val followSourceForOverlapCheck =
+            treeTransferFollowSourceSymlinks(sourceMetadataNoFollow, effectiveOptions)
+        if (
+            pathsLexicallyOverlap(source, target) ||
+            treeTransferWouldOverlapResolvedTargetAncestors(
+                source = source,
+                sourceMetadata = sourceMetadataEffective,
+                target = target,
+                followSourceSymlinks = followSourceForOverlapCheck,
+                followTargetLeafSymlinks = effectiveOptions.followTargetSymlinks,
+                stat = Filesystem::stat,
+                sameFile = Filesystem::sameFile,
+            )
+        ) {
+            throw FilesystemException(
+                "tree source and target must not overlap: $source -> $target",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = mode.operation,
+            )
+        }
     }
 
     if (effectiveOptions.createParentDirectories) {
@@ -5024,6 +5039,43 @@ private fun pathsLexicallyOverlap(
         return false
     }
     return firstPath.segments.isPrefixOf(secondPath.segments) || secondPath.segments.isPrefixOf(firstPath.segments)
+}
+
+private fun treeTransferWouldOverlapResolvedTargetAncestors(
+    source: Path,
+    sourceMetadata: FileMetadata,
+    target: Path,
+    followSourceSymlinks: Boolean,
+    followTargetLeafSymlinks: Boolean,
+    stat: (Path, Boolean) -> FileMetadata,
+    sameFile: (Path, Path, Boolean) -> Boolean,
+): Boolean {
+    val sourceIdentity = sourceMetadata.fileIdentity
+    var current: Path? = if (followTargetLeafSymlinks) target else parentOf(target)
+    while (current != null) {
+        val currentMetadata = stat(current, true)
+        if (currentMetadata.exists && currentMetadata.isDirectory) {
+            val currentIdentity = currentMetadata.fileIdentity
+            if (sourceIdentity != null && currentIdentity != null) {
+                if (sourceIdentity == currentIdentity) {
+                    return true
+                }
+            } else if (
+                copyWouldTargetSameFile(
+                    source = source,
+                    target = current,
+                    followSourceSymlinks = followSourceSymlinks,
+                    followTargetSymlinks = true,
+                    stat = stat,
+                    sameFile = sameFile,
+                )
+            ) {
+                return true
+            }
+        }
+        current = parentOf(current)
+    }
+    return false
 }
 
 private data class LexicalTreePath(
