@@ -84,6 +84,7 @@ enum class MemoryMapMode {
 
 enum class CopyMethod {
     BUFFERED,
+    FAST_COPY,
     SPARSE_AWARE,
     CLONE,
     SYMLINK,
@@ -113,6 +114,7 @@ data class TreeTransferResult(
     val filesCopied: Long = 0L,
     val symlinksCopied: Long = 0L,
     val bufferedFilesCopied: Long = 0L,
+    val fastCopiedFiles: Long = 0L,
     val sparseAwareFilesCopied: Long = 0L,
     val clonedFilesCopied: Long = 0L,
     val directoriesCreated: Long = 0L,
@@ -127,6 +129,7 @@ data class TreeTransferResult(
         require(filesCopied >= 0L) { "filesCopied must be >= 0, got $filesCopied" }
         require(symlinksCopied >= 0L) { "symlinksCopied must be >= 0, got $symlinksCopied" }
         require(bufferedFilesCopied >= 0L) { "bufferedFilesCopied must be >= 0, got $bufferedFilesCopied" }
+        require(fastCopiedFiles >= 0L) { "fastCopiedFiles must be >= 0, got $fastCopiedFiles" }
         require(sparseAwareFilesCopied >= 0L) {
             "sparseAwareFilesCopied must be >= 0, got $sparseAwareFilesCopied"
         }
@@ -137,7 +140,7 @@ data class TreeTransferResult(
         require(metadataRequestedEntries >= 0L) { "metadataRequestedEntries must be >= 0, got $metadataRequestedEntries" }
         require(metadataFullyAppliedEntries >= 0L) { "metadataFullyAppliedEntries must be >= 0, got $metadataFullyAppliedEntries" }
         require(metadataPartiallyAppliedEntries >= 0L) { "metadataPartiallyAppliedEntries must be >= 0, got $metadataPartiallyAppliedEntries" }
-        require(bufferedFilesCopied + sparseAwareFilesCopied + clonedFilesCopied <= filesCopied) {
+        require(bufferedFilesCopied + fastCopiedFiles + sparseAwareFilesCopied + clonedFilesCopied <= filesCopied) {
             "tree copy-method counts must not exceed filesCopied"
         }
         require(metadataFullyAppliedEntries + metadataPartiallyAppliedEntries <= metadataRequestedEntries) {
@@ -165,6 +168,9 @@ data class CopyResult(
 
     val usedSparseAwareCopy: Boolean
         get() = method == CopyMethod.SPARSE_AWARE
+
+    val usedFastCopy: Boolean
+        get() = method == CopyMethod.FAST_COPY
 
     val usedClone: Boolean
         get() = method == CopyMethod.CLONE
@@ -3061,7 +3067,7 @@ object Filesystem {
         source: Path,
         target: Path,
         options: CopyOptions,
-    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.BUFFERED)
+    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.FAST_OR_BUFFERED)
 
     /**
      * Copies file bytes while preserving sparse zero runs when possible.
@@ -3098,7 +3104,7 @@ object Filesystem {
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
-    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.CLONE_OR_SPARSE)
+    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.CLONE_OR_FAST_OR_SPARSE)
 
     fun copy(
         source: Path,
@@ -4952,9 +4958,10 @@ private fun directoriesToSyncForAtomicReplace(
 }
 
 private enum class CopyTransferStrategy {
-    BUFFERED,
+    FAST_OR_BUFFERED,
+    BUFFERED_ONLY,
     SPARSE_AWARE,
-    CLONE_OR_SPARSE,
+    CLONE_OR_FAST_OR_SPARSE,
 }
 
 private fun requireSupportedCopySourceEntry(
@@ -5458,6 +5465,7 @@ private fun treeTransferCopyResult(copyResult: CopyResult): TreeTransferResult {
         filesCopied = if (copyResult.method == CopyMethod.SYMLINK) 0L else 1L,
         symlinksCopied = if (copyResult.method == CopyMethod.SYMLINK) 1L else 0L,
         bufferedFilesCopied = if (copyResult.method == CopyMethod.BUFFERED) 1L else 0L,
+        fastCopiedFiles = if (copyResult.method == CopyMethod.FAST_COPY) 1L else 0L,
         sparseAwareFilesCopied = if (copyResult.method == CopyMethod.SPARSE_AWARE) 1L else 0L,
         clonedFilesCopied = if (copyResult.method == CopyMethod.CLONE) 1L else 0L,
     ) + treeTransferMetadataResult(copyResult.metadataPreservation)
@@ -5577,6 +5585,7 @@ private operator fun TreeTransferResult.plus(other: TreeTransferResult): TreeTra
         filesCopied = filesCopied + other.filesCopied,
         symlinksCopied = symlinksCopied + other.symlinksCopied,
         bufferedFilesCopied = bufferedFilesCopied + other.bufferedFilesCopied,
+        fastCopiedFiles = fastCopiedFiles + other.fastCopiedFiles,
         sparseAwareFilesCopied = sparseAwareFilesCopied + other.sparseAwareFilesCopied,
         clonedFilesCopied = clonedFilesCopied + other.clonedFilesCopied,
         directoriesCreated = directoriesCreated + other.directoriesCreated,
@@ -5589,9 +5598,9 @@ private operator fun TreeTransferResult.plus(other: TreeTransferResult): TreeTra
 
 private fun TreeTransferStrategy.toCopyTransferStrategy(): CopyTransferStrategy =
     when (this) {
-        TreeTransferStrategy.BUFFERED -> CopyTransferStrategy.BUFFERED
+        TreeTransferStrategy.BUFFERED -> CopyTransferStrategy.BUFFERED_ONLY
         TreeTransferStrategy.SPARSE_AWARE -> CopyTransferStrategy.SPARSE_AWARE
-        TreeTransferStrategy.CLONE_OR_SPARSE -> CopyTransferStrategy.CLONE_OR_SPARSE
+        TreeTransferStrategy.CLONE_OR_SPARSE -> CopyTransferStrategy.CLONE_OR_FAST_OR_SPARSE
     }
 
 private fun pathsLexicallyOverlap(
@@ -5800,20 +5809,27 @@ private fun copyPathResult(
         ).use { output ->
             val bytesResult =
                 when (transferStrategy) {
-                    CopyTransferStrategy.BUFFERED ->
+                    CopyTransferStrategy.FAST_OR_BUFFERED ->
+                        PlatformFilesystem.fastCopyFileToOpenHandle(source, input, target, output)
+                            ?: CopyResult(
+                                bytesCopied = input.copyTo(output, options.bufferSize),
+                                method = CopyMethod.BUFFERED,
+                            )
+                    CopyTransferStrategy.BUFFERED_ONLY ->
                         CopyResult(
                             bytesCopied = input.copyTo(output, options.bufferSize),
                             method = CopyMethod.BUFFERED,
                         )
                     CopyTransferStrategy.SPARSE_AWARE -> input.copySparseTo(output, options.bufferSize)
-                    CopyTransferStrategy.CLONE_OR_SPARSE ->
+                    CopyTransferStrategy.CLONE_OR_FAST_OR_SPARSE ->
                         if (PlatformFilesystem.cloneFileToOpenHandle(source, input, target, output)) {
                             CopyResult(
                                 bytesCopied = input.size(),
                                 method = CopyMethod.CLONE,
                             )
                         } else {
-                            input.copySparseTo(output, options.bufferSize)
+                            PlatformFilesystem.fastCopyFileToOpenHandle(source, input, target, output)
+                                ?: input.copySparseTo(output, options.bufferSize)
                         }
                 }
             val metadataResult =
@@ -6406,6 +6422,13 @@ internal expect object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
     ): Boolean
+
+    fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult?
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)
 

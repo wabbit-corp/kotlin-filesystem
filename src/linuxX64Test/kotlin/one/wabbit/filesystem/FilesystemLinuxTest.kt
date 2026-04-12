@@ -41,7 +41,31 @@ class FilesystemLinuxTest {
 
             val result = Filesystem.cloneOrCopyResult(source, target)
 
-            assertTrue(result.method == CopyMethod.CLONE || result.method == CopyMethod.SPARSE_AWARE)
+            assertTrue(
+                result.method == CopyMethod.CLONE ||
+                    result.method == CopyMethod.FAST_COPY ||
+                    result.method == CopyMethod.SPARSE_AWARE,
+            )
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyResultUsesFastCopyOnLinux() {
+        val tempDir = createLinuxTempDirectory("kotlin-filesystem-linux-fast-copy-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.bin")
+            val payload = ByteArray(256 * 1024) { index -> (index and 0x3F).toByte() }
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.copyResult(source, target, CopyOptions())
+
+            assertEquals(CopyMethod.FAST_COPY, result.method)
+            assertTrue(result.usedFastCopy)
             assertEquals(payload.size.toLong(), result.bytesCopied)
             assertContentEquals(payload, Filesystem.readAllBytes(target))
         } finally {

@@ -2,6 +2,8 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.apple_copyfile.kotlin_filesystem_apple_fcopyfile_clone_force
+import one.wabbit.filesystem.apple_copyfile.kotlin_filesystem_apple_fcopyfile_data
 import one.wabbit.filesystem.apple_timestamps.kotlin_filesystem_apple_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
@@ -20,6 +22,7 @@ import platform.posix.ENOSPC
 import platform.posix.ENOSYS
 import platform.posix.ENOTSUP
 import platform.posix.EOPNOTSUPP
+import platform.posix.EXDEV
 import platform.posix.F_ALLOCATEALL
 import platform.posix.F_ALLOCATECONTIG
 import platform.posix.F_FULLFSYNC
@@ -192,7 +195,14 @@ internal actual object PlatformFilesystem {
         sourceHandle: ReadableFileHandle,
         target: Path,
         targetHandle: WritableFileHandle,
-    ): Boolean = false
+    ): Boolean = appleCloneFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
+    actual fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult? = appleFastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
@@ -262,6 +272,58 @@ internal actual fun platformStatPosixRaw(
 
 internal actual fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath =
     PlatformFilesystem.readPosixRawLink(path)
+
+private fun appleCloneFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+): Boolean {
+    val sourceFd = (sourceHandle as? PosixDescriptorHandle)?.fd ?: return false
+    val targetFd = (targetHandle as? PosixDescriptorHandle)?.fd ?: return false
+    if (kotlin_filesystem_apple_fcopyfile_clone_force(sourceFd, targetFd) == 0) {
+        targetHandle.truncate(sourceHandle.size())
+        return true
+    }
+
+    return when (val error = errno) {
+        EINVAL,
+        ENOSYS,
+        ENOTSUP,
+        EOPNOTSUPP,
+        EXDEV,
+        -> false
+        else -> throw errnoException("clone", source, error, targetPath = target)
+    }
+}
+
+private fun appleFastCopyFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+): CopyResult? {
+    val sourceFd = (sourceHandle as? PosixDescriptorHandle)?.fd ?: return null
+    val targetFd = (targetHandle as? PosixDescriptorHandle)?.fd ?: return null
+    if (kotlin_filesystem_apple_fcopyfile_data(sourceFd, targetFd) == 0) {
+        val copied = sourceHandle.size()
+        targetHandle.truncate(copied)
+        return CopyResult(bytesCopied = copied, method = CopyMethod.FAST_COPY)
+    }
+
+    return when (val error = errno) {
+        EINVAL,
+        ENOSYS,
+        ENOTSUP,
+        EOPNOTSUPP,
+        EXDEV,
+        -> {
+            targetHandle.truncate(0L)
+            null
+        }
+        else -> throw errnoException("copy-fast", source, error, targetPath = target)
+    }
+}
 
 private fun appleMetadata(
     path: Path,

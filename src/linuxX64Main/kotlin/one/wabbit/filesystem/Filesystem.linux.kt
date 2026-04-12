@@ -3,15 +3,19 @@
 package one.wabbit.filesystem
 
 import one.wabbit.filesystem.linux_clone.kotlin_filesystem_linux_ficlone
+import one.wabbit.filesystem.linux_fastcopy.kotlin_filesystem_linux_copy_file_range
+import one.wabbit.filesystem.linux_fastcopy.kotlin_filesystem_linux_sendfile
 import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_empty_path
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_follow
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.ULongVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
@@ -19,6 +23,7 @@ import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.get
 import kotlinx.cinterop.set
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import kotlinx.io.files.Path
 import kotlin.random.Random
 import kotlin.time.Instant
@@ -64,6 +69,7 @@ private const val FALLOC_FL_KEEP_SIZE: Int = 0x01
 private const val FALLOC_FL_PUNCH_HOLE: Int = 0x02
 private const val LINUX_TEMP_TOKEN_BYTE_COUNT: Int = 16
 private const val LINUX_TMPFILE_LINK_ATTEMPTS: Int = 128
+private const val LINUX_FAST_COPY_CHUNK_SIZE: Long = 1L shl 30
 private const val RESOLVE_NO_SYMLINKS_LINUX: ULong = 0x04u
 private const val RESOLVE_BENEATH_LINUX: ULong = 0x08u
 private const val RESOLVE_IN_ROOT_LINUX: ULong = 0x10u
@@ -322,6 +328,13 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
     ): Boolean = linuxCloneFileToOpenHandle(source, sourceHandle, target, targetHandle)
 
+    actual fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult? = linuxFastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
     }
@@ -543,6 +556,121 @@ private fun linuxCloneFileToOpenHandle(
         else -> throw errnoException("clone", source, error, targetPath = target)
     }
 }
+
+private fun linuxFastCopyFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+): CopyResult? {
+    val sourceFd = (sourceHandle as? PosixDescriptorHandle)?.fd ?: return null
+    val targetFd = (targetHandle as? PosixDescriptorHandle)?.fd ?: return null
+    return linuxCopyWithCopyFileRange(source, target, sourceFd, targetFd, targetHandle)
+        ?: linuxCopyWithSendfile(source, target, sourceFd, targetFd, targetHandle)
+}
+
+private fun linuxCopyWithCopyFileRange(
+    source: Path,
+    target: Path,
+    sourceFd: Int,
+    targetFd: Int,
+    targetHandle: WritableFileHandle,
+): CopyResult? {
+    var sourceOffset = 0L
+    var targetOffset = 0L
+    while (true) {
+        val copied =
+            memScoped {
+                val sourceOffsetVar = alloc<LongVar>()
+                val targetOffsetVar = alloc<LongVar>()
+                sourceOffsetVar.value = sourceOffset
+                targetOffsetVar.value = targetOffset
+                val result =
+                    kotlin_filesystem_linux_copy_file_range(
+                        sourceFd,
+                        sourceOffsetVar.ptr,
+                        targetFd,
+                        targetOffsetVar.ptr,
+                        LINUX_FAST_COPY_CHUNK_SIZE.toULong(),
+                    )
+                sourceOffset = sourceOffsetVar.value
+                targetOffset = targetOffsetVar.value
+                result
+            }
+        when {
+            copied > 0L -> continue
+            copied == 0L -> {
+                targetHandle.truncate(targetOffset)
+                return CopyResult(bytesCopied = targetOffset, method = CopyMethod.FAST_COPY)
+            }
+            else -> {
+                val error = errno
+                if (linuxCopyFileRangeFallbackError(error)) {
+                    targetHandle.truncate(0L)
+                    return null
+                }
+                throw errnoException("copy-fast", source, error, targetPath = target)
+            }
+        }
+    }
+}
+
+private fun linuxCopyWithSendfile(
+    source: Path,
+    target: Path,
+    sourceFd: Int,
+    targetFd: Int,
+    targetHandle: WritableFileHandle,
+): CopyResult? {
+    var sourceOffset = 0L
+    while (true) {
+        val copied =
+            memScoped {
+                val sourceOffsetVar = alloc<LongVar>()
+                sourceOffsetVar.value = sourceOffset
+                val result =
+                    kotlin_filesystem_linux_sendfile(
+                        targetFd,
+                        sourceFd,
+                        sourceOffsetVar.ptr,
+                        LINUX_FAST_COPY_CHUNK_SIZE.toULong(),
+                    )
+                sourceOffset = sourceOffsetVar.value
+                result
+            }
+        when {
+            copied > 0L -> continue
+            copied == 0L -> {
+                targetHandle.truncate(sourceOffset)
+                return CopyResult(bytesCopied = sourceOffset, method = CopyMethod.FAST_COPY)
+            }
+            else -> {
+                val error = errno
+                if (linuxSendfileFallbackError(error)) {
+                    targetHandle.truncate(0L)
+                    return null
+                }
+                throw errnoException("copy-fast", source, error, targetPath = target)
+            }
+        }
+    }
+}
+
+private fun linuxCopyFileRangeFallbackError(error: Int): Boolean =
+    error == EINVAL ||
+        error == ENOSYS ||
+        error == ENOTSUP ||
+        error == EOPNOTSUPP ||
+        error == EXDEV ||
+        error == EPERM
+
+private fun linuxSendfileFallbackError(error: Int): Boolean =
+    error == EINVAL ||
+        error == ENOSYS ||
+        error == ENOTSUP ||
+        error == EOPNOTSUPP ||
+        error == EXDEV ||
+        error == EPERM
 
 private fun linuxHandleIdentity(
     path: Path,

@@ -833,6 +833,13 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
     ): Boolean = false
 
+    actual fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult? = null
+
     actual fun move(
         source: Path,
         target: Path,

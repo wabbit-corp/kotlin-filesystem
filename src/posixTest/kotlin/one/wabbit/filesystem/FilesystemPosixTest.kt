@@ -248,6 +248,26 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun copyResultUsesFastCopyBackend() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-fast-copy-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.bin")
+            val payload = ByteArray(256 * 1024) { index -> (index and 0x5F).toByte() }
+
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.copyResult(source, target, CopyOptions())
+
+            assertEquals(CopyMethod.FAST_COPY, result.method)
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun copyRejectsFifoSourcesBeforeStreaming() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-fifo-")
         try {

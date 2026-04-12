@@ -160,6 +160,13 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
     ): Boolean = delegate.cloneFileToOpenHandle(source, sourceHandle, target, targetHandle)
 
+    actual fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult? = delegate.fastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
     actual fun move(
         source: Path,
         target: Path,

@@ -105,6 +105,7 @@ registerForTarget(
     listOf(
         "posix_raw" to "posix_raw.def",
         "linux_clone" to "linux_clone.def",
+        "linux_fastcopy" to "linux_fastcopy.def",
         "linux_timestamps" to "linux_timestamps.def",
         "linux_move_noreplace" to "linux_move_noreplace.def",
     ),
@@ -112,6 +113,7 @@ registerForTarget(
 registerForTarget(
     "macosX64",
     listOf(
+        "apple_copyfile" to "apple_copyfile.def",
         "posix_raw" to "posix_raw.def",
         "apple_timestamps" to "apple_timestamps.def",
         "apple_move_noreplace" to "apple_move_noreplace.def",
@@ -120,6 +122,7 @@ registerForTarget(
 registerForTarget(
     "macosArm64",
     listOf(
+        "apple_copyfile" to "apple_copyfile.def",
         "posix_raw" to "posix_raw.def",
         "apple_timestamps" to "apple_timestamps.def",
         "apple_move_noreplace" to "apple_move_noreplace.def",
@@ -128,6 +131,7 @@ registerForTarget(
 registerForTarget(
     "iosArm64",
     listOf(
+        "apple_copyfile" to "apple_copyfile.def",
         "posix_raw" to "posix_raw.def",
         "apple_timestamps" to "apple_timestamps.def",
         "apple_move_noreplace" to "apple_move_noreplace.def",
@@ -136,6 +140,7 @@ registerForTarget(
 registerForTarget(
     "iosSimulatorArm64",
     listOf(
+        "apple_copyfile" to "apple_copyfile.def",
         "posix_raw" to "posix_raw.def",
         "apple_timestamps" to "apple_timestamps.def",
         "apple_move_noreplace" to "apple_move_noreplace.def",

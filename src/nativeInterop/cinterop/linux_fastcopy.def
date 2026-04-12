@@ -1,0 +1,5 @@
+headers = linux_fastcopy_wrapper.h
+headerFilter = linux_fastcopy_wrapper.h
+package = one.wabbit.filesystem.linux_fastcopy
+compilerOpts = -D_GNU_SOURCE
+staticFunctions = kotlin_filesystem_linux_copy_file_range kotlin_filesystem_linux_sendfile

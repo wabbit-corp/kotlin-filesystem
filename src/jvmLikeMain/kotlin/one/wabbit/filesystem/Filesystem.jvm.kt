@@ -41,6 +41,8 @@ import java.security.SecureRandom
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 
+private const val JVM_FAST_COPY_CHUNK_SIZE: Long = 1L shl 30
+
 fun FilesystemProvider.importReadableFileChannel(
     path: Path,
     channel: FileChannel,
@@ -682,6 +684,13 @@ internal class JvmFilesystemDelegate(
         target: Path,
         targetHandle: WritableFileHandle,
     ): Boolean = false
+
+    fun fastCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+    ): CopyResult? = jvmFastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
 
     fun move(
         source: Path,
@@ -2155,6 +2164,36 @@ private fun jvmImportedChannelCloseAction(ownership: HandleImportOwnership): (Fi
         HandleImportOwnership.TAKE_OWNERSHIP -> { imported -> imported.close() }
         HandleImportOwnership.BORROW -> { _ -> }
     }
+
+private fun jvmFastCopyFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+): CopyResult? {
+    val sourceChannel = jvmFileChannelOf(sourceHandle) ?: return null
+    val targetChannel = jvmFileChannelOf(targetHandle) ?: return null
+    var copied = 0L
+    return try {
+        jvmFilesystem(source, "copy-fast") {
+            while (true) {
+                val remaining = sourceChannel.size() - copied
+                if (remaining <= 0L) {
+                    break
+                }
+                val transferred = sourceChannel.transferTo(copied, minOf(remaining, JVM_FAST_COPY_CHUNK_SIZE), targetChannel)
+                if (transferred <= 0L) {
+                    return null
+                }
+                copied += transferred
+            }
+            targetHandle.truncate(copied)
+            CopyResult(bytesCopied = copied, method = CopyMethod.FAST_COPY)
+        }
+    } catch (e: Exception) {
+        throw jvmFilesystemException("copy-fast", source, e, targetPath = target)
+    }
+}
 
 private fun jvmFileChannelOf(handle: OpenFileHandle): FileChannel? =
     when (handle) {

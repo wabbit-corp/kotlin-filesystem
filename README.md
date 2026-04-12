@@ -101,6 +101,7 @@ them.
 reports whether the data path was:
 
 - `BUFFERED` for a plain byte copy
+- `FAST_COPY` for an in-kernel or provider-level bulk copy path
 - `SPARSE_AWARE` for a zero-run-skipping sparse-aware copy
 - `CLONE` for a real clone/reflink fast path
 - `SYMLINK` when `SymlinkPolicy.CopyLinkItself` recreated a symbolic-link entry
@@ -117,9 +118,16 @@ helpers over `copy(...)`, directory creation, and recursive delete, not multi-en
 The default tree-source symlink policy is `SymlinkPolicy.CopyLinkItself`, so symlinked files and
 directories are copied as link entries unless the caller explicitly opts into following them.
 
-`cloneOrCopy(...)` currently attempts a real clone on Linux native via `FICLONE` when the current
-filesystem accepts it, then falls back to the sparse-aware path. Other backends currently go
-straight to the sparse-aware fallback and still report that honestly through `CopyResult`.
+`copyResult(...)` now tries a backend fast-copy path before falling back to the buffered loop:
+
+- JVM / Android use `FileChannel.transferTo(...)`
+- Linux native tries `copy_file_range(...)`, then `sendfile(...)`
+- Apple native uses `fcopyfile(..., COPYFILE_DATA)`
+
+`cloneOrCopy(...)` now attempts a real clone/reflink first where the backend can do it, then falls
+back to the fast-copy path above, then to the sparse-aware path. Linux native uses `FICLONE` when
+the mounted filesystem accepts it. Apple native uses `fcopyfile(..., COPYFILE_CLONE_FORCE)` for a
+best-effort CoW clone attempt.
 
 `stat(...)` now exposes a larger common metadata shape:
 
@@ -175,6 +183,7 @@ Public mutation is intentionally narrower than inspection:
   - directory sync
   - `statx`-backed creation timestamps where available
   - `FICLONE`-backed clone/reflink attempts in `cloneOrCopy(...)` when the mounted filesystem supports them
+  - `copy_file_range(...)` / `sendfile(...)` fast-copy fallbacks for `copyResult(...)`
   - unnamed `O_TMPFILE` staging for `atomicReplace(...)` when the mounted filesystem supports it, with late `linkat(...)` publication
   - sparse hole punching
 - Native Windows reports directory sync as unsupported. `atomicReplace` is available there, but `replaceDurability` is `NO_DIRECTORY_DURABILITY` because native replace cannot be paired with an honest parent-directory sync.
@@ -185,6 +194,7 @@ Public mutation is intentionally narrower than inspection:
   when requested, but they still do not promise full ACL or security-descriptor cloning.
 - Native Windows `SyncMode.DATA` uses `NtFlushBuffersFileEx(FLUSH_FLAGS_FILE_DATA_ONLY)` when available and can be disabled with `KOTLIN_FILESYSTEM_WINDOWS_DISABLE_NT_DATA_SYNC=1`. It still does not imply POSIX-style directory durability.
 - Apple `SyncMode.DATA` is best-effort and currently maps to `fsync`. Full sync uses `F_FULLFSYNC`.
+- Apple native uses `fcopyfile(...)` for fast data copies and clone attempts where the filesystem supports them.
 - JVM and Android use Java/NIO for the main backend. `SyncMode.DATA` and preallocation are emulated there. Unix-hosted JVM reports `replaceDurability = FULLY_DURABLE`; Windows-hosted JVM and Android report `replaceDurability = NO_DIRECTORY_DURABILITY`.
 - `Filesystem.capabilities()` is a backend-wide guarantee summary, not a per-path probe. Capability values now mean `GUARANTEED`, `BEST_EFFORT`, or `UNAVAILABLE`. The old `CapabilitySupport.SUPPORTED`, `EMULATED`, and `UNSUPPORTED` names remain as deprecated aliases for compatibility.
 - `noReplaceMove` reports whether `move(..., replaceExisting = false)` is backed by a real no-clobber primitive on that backend.

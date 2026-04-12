@@ -969,7 +969,8 @@ class FilesystemJvmTest {
             )
             assertEquals(1L, result.filesCopied)
             assertEquals(0L, result.bufferedFilesCopied)
-            assertEquals(1L, result.sparseAwareFilesCopied)
+            assertEquals(1L, result.fastCopiedFiles)
+            assertEquals(0L, result.sparseAwareFilesCopied)
             assertEquals(0L, result.clonedFilesCopied)
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -1237,7 +1238,27 @@ class FilesystemJvmTest {
 
             val result = Filesystem.cloneOrCopyResult(source, target)
 
-            assertEquals(CopyMethod.SPARSE_AWARE, result.method)
+            assertEquals(CopyMethod.FAST_COPY, result.method)
+            assertEquals(payload.size.toLong(), result.bytesCopied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyResultUsesFastCopyOnJvm() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-fast-copy-")
+        try {
+            val source = Path(tempDir.resolve("source.bin").toString())
+            val target = Path(tempDir.resolve("target.bin").toString())
+            val payload = ByteArray(256 * 1024) { index -> (index and 0x7F).toByte() }
+            Filesystem.writeAllBytes(source, payload)
+
+            val result = Filesystem.copyResult(source, target, CopyOptions())
+
+            assertEquals(CopyMethod.FAST_COPY, result.method)
+            assertTrue(result.usedFastCopy)
             assertEquals(payload.size.toLong(), result.bytesCopied)
             assertContentEquals(payload, Filesystem.readAllBytes(target))
         } finally {
