@@ -133,6 +133,66 @@ import platform.windows.WriteFile
 import platform.windows.CREATE_ALWAYS
 import platform.windows.CREATE_NEW
 
+fun FilesystemProvider.importReadableWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importWindowsReadableHandle(path, handle, ownership)
+
+fun FilesystemProvider.importWritableWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importWindowsWritableHandle(path, handle, ownership)
+
+fun FilesystemProvider.importWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importWindowsFileHandle(path, handle, ownership)
+
+fun FilesystemProvider.importAtomicAppendWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership)
+
+fun Filesystem.importReadableWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importWindowsReadableHandle(path, handle, ownership)
+
+fun Filesystem.importWritableWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importWindowsWritableHandle(path, handle, ownership)
+
+fun Filesystem.importWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importWindowsFileHandle(path, handle, ownership)
+
+fun Filesystem.importAtomicAppendWindowsHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership)
+
+fun OpenFileHandle.borrowWindowsHandle(): platform.windows.HANDLE =
+    windowsBorrowedHandleOf(this)
+        ?: throw FilesystemException(
+            "Open handle is not backed by a Windows HANDLE: $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "windows-handle",
+        )
+
+fun OpenFileHandle.duplicateWindowsHandle(): platform.windows.HANDLE =
+    duplicateWindowsHandle(borrowWindowsHandle(), path)
+
 private const val WINDOWS_EPOCH_OFFSET_100NS = 116444736000000000L
 private const val WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY: UInt = 0x1u
 private const val WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: UInt = 0x2u
@@ -993,9 +1053,62 @@ private class WindowsDirectoryHandle(
     }
 }
 
+private fun importWindowsReadableHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership,
+): ReadableFileHandle = importWindowsFileHandle(path, handle, ownership)
+
+private fun importWindowsWritableHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership,
+): WritableFileHandle = importWindowsFileHandle(path, handle, ownership)
+
+private fun importWindowsFileHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership,
+): FileHandle =
+    WindowsFileHandle(
+        path = path,
+        handle = handle,
+        closeAction = windowsImportedCloseAction(path, ownership),
+    )
+
+private fun importWindowsAtomicAppendHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership,
+): AtomicAppendingFileHandle =
+    WindowsAtomicAppendingFileHandle(
+        path = path,
+        handle = handle,
+        closeAction = windowsImportedCloseAction(path, ownership),
+    )
+
+private fun windowsImportedCloseAction(
+    path: Path,
+    ownership: HandleImportOwnership,
+): (platform.windows.HANDLE) -> Unit =
+    when (ownership) {
+        HandleImportOwnership.TAKE_OWNERSHIP ->
+            { importedHandle ->
+                if (CloseHandle(importedHandle) == 0) {
+                    throw windowsException("close", path)
+                }
+            }
+        HandleImportOwnership.BORROW -> { _ -> }
+    }
+
 private class WindowsFileHandle(
     override val path: Path,
     internal val handle: platform.windows.HANDLE,
+    private val closeAction: (platform.windows.HANDLE) -> Unit = { importedHandle ->
+        if (CloseHandle(importedHandle) == 0) {
+            throw windowsException("close", path)
+        }
+    },
 ) : FileHandle {
     private val lifecycle = HandleLifecycleState()
 
@@ -1224,9 +1337,7 @@ private class WindowsFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            if (CloseHandle(handle) == 0) {
-                throw windowsException("close", path)
-            }
+            closeAction(handle)
         }
     }
 
@@ -1272,6 +1383,11 @@ private class WindowsFileHandle(
 private class WindowsAtomicAppendingFileHandle(
     override val path: Path,
     internal val handle: platform.windows.HANDLE,
+    private val closeAction: (platform.windows.HANDLE) -> Unit = { importedHandle ->
+        if (CloseHandle(importedHandle) == 0) {
+            throw windowsException("close", path)
+        }
+    },
 ) : AtomicAppendingFileHandle {
     private val lifecycle = HandleLifecycleState()
 
@@ -1334,9 +1450,7 @@ private class WindowsAtomicAppendingFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            if (CloseHandle(handle) == 0) {
-                throw windowsException("close", path)
-            }
+            closeAction(handle)
         }
     }
 
@@ -2347,12 +2461,15 @@ private fun copyWindowsMetadataFromInfoToHandle(
     return applied + requestedTimestampPreservation(preservation, includeCreationTime = true)
 }
 
-private fun windowsFileHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? =
+private fun windowsBorrowedHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? =
     when (handle) {
         is WindowsFileHandle -> handle.handle
+        is WindowsAtomicAppendingFileHandle -> handle.handle
         is WindowsAtomicReplaceTempFile -> handle.delegate.handle
         else -> null
     }
+
+private fun windowsFileHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? = windowsBorrowedHandleOf(handle)
 
 private fun writeWindowsHandleBasicAttributes(
     handle: platform.windows.HANDLE,

@@ -204,6 +204,27 @@ internal actual fun platformOpenPosixRawDirectory(
     followSymlinks: Boolean,
 ): PosixRawDirectoryHandle = PlatformFilesystem.openPosixRawDirectory(path, followSymlinks)
 
+internal actual fun posixImportedDataSync(path: Path, fd: Int) {
+    appleDataSync(path, fd)
+}
+
+internal actual fun posixImportedFullSync(path: Path, fd: Int) {
+    appleFullSync(path, fd)
+}
+
+internal actual fun posixImportedPreallocate(
+    path: Path,
+    fd: Int,
+    size: Long,
+): PreallocationResult = applePreallocate(path, fd, size)
+
+internal actual fun posixImportedPunchHole(
+    path: Path,
+    fd: Int,
+    offset: Long,
+    length: Long,
+): HolePunchResult = applePunchHole(path, fd, offset, length)
+
 internal actual fun platformOpenPosixRaw(
     path: PosixRawPath,
     options: OpenOptions,

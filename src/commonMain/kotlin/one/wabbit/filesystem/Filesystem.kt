@@ -48,6 +48,19 @@ enum class CopyMethod {
     SYMLINK,
 }
 
+/**
+ * Ownership policy when importing an existing platform handle into a filesystem wrapper.
+ *
+ * [TAKE_OWNERSHIP] adopts the imported handle: closing the wrapper closes the underlying
+ * descriptor, HANDLE, or channel.
+ *
+ * [BORROW] keeps ownership with the caller: closing the wrapper only closes the wrapper view.
+ */
+enum class HandleImportOwnership {
+    TAKE_OWNERSHIP,
+    BORROW,
+}
+
 data class TreeTransferResult(
     val bytesCopied: Long = 0L,
     val filesCopied: Long = 0L,
@@ -232,6 +245,7 @@ enum class FilesystemOperation {
     FCNTL_UNLOCK,
     FDATASYNC,
     FDOPENDIR,
+    FILE_CHANNEL,
     FSTAT,
     FSTAT_OPEN,
     F_PREALLOCATE,
@@ -285,6 +299,7 @@ enum class FilesystemOperation {
     UNLOCK,
     VALIDATE_NO_SYMLINKS,
     WALK,
+    WINDOWS_HANDLE,
     WRITE_ALL_BYTES,
     UNKNOWN,
     ;
@@ -312,6 +327,7 @@ enum class FilesystemOperation {
                 "fcntl-unlock" -> FCNTL_UNLOCK
                 "fdatasync" -> FDATASYNC
                 "fdopendir" -> FDOPENDIR
+                "file-channel" -> FILE_CHANNEL
                 "fstat" -> FSTAT
                 "fstat-open" -> FSTAT_OPEN
                 "F_PREALLOCATE" -> F_PREALLOCATE
@@ -365,6 +381,7 @@ enum class FilesystemOperation {
                 "unlock" -> UNLOCK
                 "validate-no-symlinks" -> VALIDATE_NO_SYMLINKS
                 "walk" -> WALK
+                "windows-handle" -> WINDOWS_HANDLE
                 "write-all-bytes" -> WRITE_ALL_BYTES
                 else -> UNKNOWN
             }

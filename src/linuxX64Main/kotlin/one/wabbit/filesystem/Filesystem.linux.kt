@@ -196,6 +196,27 @@ internal actual fun platformOpenPosixRawDirectory(
     followSymlinks: Boolean,
 ): PosixRawDirectoryHandle = PlatformFilesystem.openPosixRawDirectory(path, followSymlinks)
 
+internal actual fun posixImportedDataSync(path: Path, fd: Int) {
+    linuxDataSync(path, fd)
+}
+
+internal actual fun posixImportedFullSync(path: Path, fd: Int) {
+    linuxFullSync(path, fd)
+}
+
+internal actual fun posixImportedPreallocate(
+    path: Path,
+    fd: Int,
+    size: Long,
+): PreallocationResult = linuxPreallocate(path, fd, size)
+
+internal actual fun posixImportedPunchHole(
+    path: Path,
+    fd: Int,
+    offset: Long,
+    length: Long,
+): HolePunchResult = linuxPunchHole(path, fd, offset, length)
+
 internal actual fun platformOpenPosixRaw(
     path: PosixRawPath,
     options: OpenOptions,

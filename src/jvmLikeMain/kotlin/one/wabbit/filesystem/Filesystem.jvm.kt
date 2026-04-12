@@ -39,6 +39,71 @@ import java.security.SecureRandom
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 
+fun FilesystemProvider.importReadableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importJvmReadableFileChannel(path, channel, ownership)
+
+fun FilesystemProvider.importWritableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importJvmWritableFileChannel(path, channel, ownership)
+
+fun FilesystemProvider.importFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importJvmFileChannel(path, channel, ownership)
+
+fun FilesystemProvider.importAtomicAppendFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership)
+
+fun Filesystem.importReadableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importJvmReadableFileChannel(path, channel, ownership)
+
+fun Filesystem.importWritableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importJvmWritableFileChannel(path, channel, ownership)
+
+fun Filesystem.importFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importJvmFileChannel(path, channel, ownership)
+
+fun Filesystem.importAtomicAppendFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership)
+
+fun OpenFileHandle.borrowFileChannel(): FileChannel =
+    jvmFileChannelOf(this)
+        ?: throw FilesystemException(
+            "Open handle is not backed by a FileChannel: $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "file-channel",
+        )
+
+fun OpenFileHandle.duplicateFileChannel(): FileChannel =
+    throw FilesystemException(
+        "JVM FileChannel duplication is not exposed by the standard runtime API for $path",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = "file-channel",
+    )
+
 internal class JvmFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
 ) {
@@ -836,6 +901,7 @@ private class JvmFileHandle(
     override val path: Path,
     internal val channel: FileChannel,
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+    private val closeAction: (FileChannel) -> Unit = { it.close() },
 ) : FileHandle {
     override fun readAt(
         offset: Long,
@@ -986,7 +1052,7 @@ private class JvmFileHandle(
     override fun close() {
         closeHandleFailClosed(lifecycle) {
             jvmFilesystem(path, "close") {
-                channel.close()
+                closeAction(channel)
             }
         }
     }
@@ -1011,8 +1077,9 @@ private class JvmFileHandle(
 
 private class JvmAtomicAppendingFileHandle(
     override val path: Path,
-    private val channel: FileChannel,
+    internal val channel: FileChannel,
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+    private val closeAction: (FileChannel) -> Unit = { it.close() },
 ) : AtomicAppendingFileHandle {
     override fun size(): Long {
         checkOpen()
@@ -1043,7 +1110,7 @@ private class JvmAtomicAppendingFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            channel.close()
+            closeAction(channel)
         }
     }
 
@@ -1053,7 +1120,7 @@ private class JvmAtomicAppendingFileHandle(
 }
 
 private class JvmAtomicReplaceTempFile(
-    private val delegate: FileHandle,
+    internal val delegate: JvmFileHandle,
     private val initialIdentity: FileIdentity?,
 ) : AtomicReplaceTempFile, FileHandle by delegate {
     override fun verifyPathStillMatches() {
@@ -1863,6 +1930,54 @@ private fun validateOpenedJvmHandle(
     validateJvmOpenMetadata(path, options.followSymlinks, operation, close = channel::close)
     return JvmFileHandle(path, channel)
 }
+
+private fun importJvmReadableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership,
+): ReadableFileHandle = importJvmFileChannel(path, channel, ownership)
+
+private fun importJvmWritableFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership,
+): WritableFileHandle = importJvmFileChannel(path, channel, ownership)
+
+private fun importJvmFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership,
+): FileHandle =
+    JvmFileHandle(
+        path = path,
+        channel = channel,
+        closeAction = jvmImportedChannelCloseAction(ownership),
+    )
+
+private fun importJvmAtomicAppendFileChannel(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership,
+): AtomicAppendingFileHandle =
+    JvmAtomicAppendingFileHandle(
+        path = path,
+        channel = channel,
+        closeAction = jvmImportedChannelCloseAction(ownership),
+    )
+
+private fun jvmImportedChannelCloseAction(ownership: HandleImportOwnership): (FileChannel) -> Unit =
+    when (ownership) {
+        HandleImportOwnership.TAKE_OWNERSHIP -> { imported -> imported.close() }
+        HandleImportOwnership.BORROW -> { _ -> }
+    }
+
+private fun jvmFileChannelOf(handle: OpenFileHandle): FileChannel? =
+    when (handle) {
+        is JvmFileHandle -> handle.channel
+        is JvmAtomicAppendingFileHandle -> handle.channel
+        is JvmAtomicReplaceTempFile -> handle.delegate.channel
+        else -> null
+    }
 
 private fun jvmOpenOptions(options: OpenOptions): Set<OpenOption> =
     buildSet {

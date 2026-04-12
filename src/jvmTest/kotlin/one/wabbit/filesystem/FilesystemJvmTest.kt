@@ -2,6 +2,7 @@ package one.wabbit.filesystem
 
 import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.DirectoryStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -13,6 +14,7 @@ import java.nio.file.OpenOption
 import java.nio.file.Paths
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
@@ -614,6 +616,62 @@ class FilesystemJvmTest {
             assertEquals(1, Filesystem.appendBytesAtomically(file, "d".encodeToByteArray()))
 
             assertEquals("abcd", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importedFileChannelsRespectBorrowedAndAdoptedOwnership() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-import-file-channel-")
+        try {
+            val file = tempDir.resolve("r.4.8.mca")
+            val path = Path(file.toString())
+            Files.write(file, "seed".encodeToByteArray())
+
+            val borrowedChannel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)
+            Filesystem.importFileChannel(path, borrowedChannel, HandleImportOwnership.BORROW).use { handle ->
+                assertTrue(handle.borrowFileChannel() === borrowedChannel)
+                val payload = "borrowed-channel".encodeToByteArray()
+                assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+                handle.truncate(payload.size.toLong())
+            }
+            assertTrue(borrowedChannel.isOpen)
+            assertEquals("borrowed-channel", Files.readString(file))
+            borrowedChannel.close()
+
+            val adoptedChannel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)
+            Filesystem.importFileChannel(path, adoptedChannel, HandleImportOwnership.TAKE_OWNERSHIP).use { handle ->
+                val payload = "adopted-channel".encodeToByteArray()
+                assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+                handle.truncate(payload.size.toLong())
+            }
+            assertFalse(adoptedChannel.isOpen)
+            assertEquals("adopted-channel", Files.readString(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fileChannelExportMakesBorrowExplicitAndDuplicateUnsupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-export-file-channel-")
+        try {
+            val file = Path(tempDir.resolve("r.4.9.mca").toString())
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                val borrowed = handle.borrowFileChannel()
+                assertTrue(borrowed.isOpen)
+
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        handle.duplicateFileChannel()
+                    }
+
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+                assertEquals(FilesystemOperation.FILE_CHANNEL, error.operationKind)
+                assertEquals(file, error.path)
+            }
         } finally {
             tempDir.toFile().deleteRecursively()
         }

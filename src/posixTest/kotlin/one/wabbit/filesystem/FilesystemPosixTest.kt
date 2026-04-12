@@ -22,6 +22,7 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import kotlin.time.Instant
+import platform.posix.EBADF
 import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EIO
@@ -564,6 +565,90 @@ class FilesystemPosixTest {
                 assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())
             }
         } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun importedPosixDescriptorsRespectBorrowedAndAdoptedOwnership() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-import-fd-")
+        var borrowedFd = -1
+        var adoptedFd = -1
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.writeAllBytes(file, "seed".encodeToByteArray())
+
+            borrowedFd = open(file.toString(), O_RDWR)
+            check(borrowedFd >= 0) { "open failed for $file" }
+            Filesystem.importPosixFileDescriptor(file, borrowedFd, HandleImportOwnership.BORROW).use { handle ->
+                assertEquals(borrowedFd, handle.borrowPosixFileDescriptor())
+                val payload = "borrowed-fd".encodeToByteArray()
+                assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+                handle.truncate(payload.size.toLong())
+            }
+            assertFdIsOpen(borrowedFd)
+            assertEquals("borrowed-fd", Filesystem.readAllBytes(file).decodeToString())
+            posixClose(borrowedFd)
+            borrowedFd = -1
+
+            adoptedFd = open(file.toString(), O_RDWR)
+            check(adoptedFd >= 0) { "open failed for $file" }
+            Filesystem.importPosixFileDescriptor(file, adoptedFd, HandleImportOwnership.TAKE_OWNERSHIP).use { handle ->
+                val payload = "adopted-fd".encodeToByteArray()
+                assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+                handle.truncate(payload.size.toLong())
+            }
+            assertFdClosed(adoptedFd)
+            adoptedFd = -1
+            assertEquals("adopted-fd", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            if (borrowedFd >= 0) {
+                posixClose(borrowedFd)
+            }
+            if (adoptedFd >= 0) {
+                posixClose(adoptedFd)
+            }
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun exportedPosixDescriptorsSupportBorrowAndDuplicateSemantics() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-export-fd-")
+        var borrowedFd = -1
+        var duplicatedFd = -1
+        try {
+            val file = childOf(tempDir, "region.bin")
+            val payload = "exported-fd".encodeToByteArray()
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                borrowedFd = handle.borrowPosixFileDescriptor()
+                duplicatedFd = handle.duplicatePosixFileDescriptor()
+
+                assertEquals(handle.requirePosixFileDescriptor(), borrowedFd)
+                assertTrue(duplicatedFd != borrowedFd)
+                assertFdHasCloseOnExec(duplicatedFd)
+                assertEquals(payload.size, handle.writeFullyAt(0L, payload))
+                handle.truncate(payload.size.toLong())
+            }
+
+            assertFdClosed(borrowedFd)
+            borrowedFd = -1
+
+            Filesystem.importPosixReadableFileDescriptor(file, duplicatedFd, HandleImportOwnership.BORROW).use { handle ->
+                val readBack = ByteArray(payload.size)
+                assertEquals(readBack.size, handle.readUpToAt(0L, readBack))
+                assertContentEquals(payload, readBack)
+            }
+            posixClose(duplicatedFd)
+            duplicatedFd = -1
+        } finally {
+            if (borrowedFd >= 0) {
+                posixClose(borrowedFd)
+            }
+            if (duplicatedFd >= 0) {
+                posixClose(duplicatedFd)
+            }
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
     }
@@ -1239,6 +1324,23 @@ private fun assertFdHasCloseOnExec(fd: Int) {
         )
     }
     assertTrue(flags and FD_CLOEXEC != 0, "descriptor $fd is missing FD_CLOEXEC")
+}
+
+private fun assertFdIsOpen(fd: Int) {
+    val flags = fcntl(fd, F_GETFD)
+    if (flags < 0) {
+        throw FilesystemException(
+            "Descriptor $fd is unexpectedly closed",
+            code = FilesystemErrorCode.IO,
+            operation = "fcntl-getfd-test",
+        )
+    }
+}
+
+private fun assertFdClosed(fd: Int) {
+    val flags = fcntl(fd, F_GETFD)
+    assertEquals(-1, flags, "descriptor $fd should be closed")
+    assertEquals(EBADF, errno, "descriptor $fd should fail with EBADF")
 }
 
 private fun setNonBlocking(fd: Int) {

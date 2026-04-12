@@ -78,6 +78,7 @@ import platform.posix.S_IFREG
 import platform.posix.close as posixClose
 import platform.posix.chmod
 import platform.posix.closedir
+import platform.posix.dup
 import platform.posix.errno
 import platform.posix.fdopendir
 import platform.posix.fcntl
@@ -277,7 +278,57 @@ fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
             operation = "open-posix-raw-directory",
         )
 
-internal fun OpenFileHandle.requirePosixFileDescriptor(): Int =
+fun FilesystemProvider.importPosixReadableFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importPosixReadableDescriptor(path, fd, ownership)
+
+fun FilesystemProvider.importPosixWritableFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importPosixWritableDescriptor(path, fd, ownership)
+
+fun FilesystemProvider.importPosixFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importPosixFileDescriptorHandle(path, fd, ownership)
+
+fun FilesystemProvider.importPosixAtomicAppendFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership)
+
+fun Filesystem.importPosixReadableFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): ReadableFileHandle = importPosixReadableDescriptor(path, fd, ownership)
+
+fun Filesystem.importPosixWritableFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): WritableFileHandle = importPosixWritableDescriptor(path, fd, ownership)
+
+fun Filesystem.importPosixFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): FileHandle = importPosixFileDescriptorHandle(path, fd, ownership)
+
+fun Filesystem.importPosixAtomicAppendFileDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership)
+
+fun OpenFileHandle.borrowPosixFileDescriptor(): Int = requirePosixFileDescriptor()
+
+fun OpenFileHandle.requirePosixFileDescriptor(): Int =
     posixFileDescriptorOf(this)
         ?: throw FilesystemException(
             "Open handle is not backed by a POSIX file descriptor: $path",
@@ -285,6 +336,21 @@ internal fun OpenFileHandle.requirePosixFileDescriptor(): Int =
             code = FilesystemErrorCode.UNSUPPORTED,
             operation = "posix-file-descriptor",
         )
+
+fun OpenFileHandle.duplicatePosixFileDescriptor(): Int {
+    val descriptor = requirePosixFileDescriptor()
+    val duplicated = retryPosixIntCall { dup(descriptor) }
+    if (duplicated < 0) {
+        throw errnoException("posix-file-descriptor", path)
+    }
+    try {
+        ensurePosixCloseOnExec(path, duplicated, "posix-file-descriptor")
+        return duplicated
+    } catch (t: Throwable) {
+        posixClose(duplicated)
+        throw t
+    }
+}
 
 internal fun DirectoryHandle.requirePosixDirectoryDescriptor(): Int =
     when (this) {
@@ -516,6 +582,14 @@ internal expect fun platformStatPosixRaw(
 ): FileMetadata
 
 internal expect fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath
+
+internal expect fun posixImportedDataSync(path: Path, fd: Int)
+
+internal expect fun posixImportedFullSync(path: Path, fd: Int)
+
+internal expect fun posixImportedPreallocate(path: Path, fd: Int, size: Long): PreallocationResult
+
+internal expect fun posixImportedPunchHole(path: Path, fd: Int, offset: Long, length: Long): HolePunchResult
 
 internal expect fun clearPosixErrno()
 
@@ -1582,6 +1656,60 @@ private class PosixRawFileHandleDelegate(
         get() = delegate.path
 }
 
+private fun importPosixReadableDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership,
+): ReadableFileHandle = importPosixFileDescriptorHandle(path, fd, ownership)
+
+private fun importPosixWritableDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership,
+): WritableFileHandle = importPosixFileDescriptorHandle(path, fd, ownership)
+
+private fun importPosixFileDescriptorHandle(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership,
+): FileHandle =
+    PosixFileHandle(
+        path = path,
+        fd = fd,
+        dataSync = ::posixImportedDataSync,
+        fullSync = ::posixImportedFullSync,
+        preallocate = ::posixImportedPreallocate,
+        punchHole = ::posixImportedPunchHole,
+        closeAction = posixImportedCloseAction(path, ownership),
+    )
+
+private fun importPosixAtomicAppendDescriptor(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership,
+): AtomicAppendingFileHandle =
+    PosixAtomicAppendingFileHandle(
+        path = path,
+        fd = fd,
+        dataSync = ::posixImportedDataSync,
+        fullSync = ::posixImportedFullSync,
+        closeAction = posixImportedCloseAction(path, ownership),
+    )
+
+private fun posixImportedCloseAction(
+    path: Path,
+    ownership: HandleImportOwnership,
+): (Int) -> Unit =
+    when (ownership) {
+        HandleImportOwnership.TAKE_OWNERSHIP ->
+            { importedFd ->
+                if (posixClose(importedFd) != 0) {
+                    throw errnoException("close", path)
+                }
+            }
+        HandleImportOwnership.BORROW -> { _ -> }
+    }
+
 private class PosixFileHandle(
     override val path: Path,
     override val fd: Int,
@@ -1589,6 +1717,11 @@ private class PosixFileHandle(
     private val fullSync: (Path, Int) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
+    private val closeAction: (Int) -> Unit = { importedFd ->
+        if (posixClose(importedFd) != 0) {
+            throw errnoException("close", path)
+        }
+    },
 ) : FileHandle, PosixDescriptorHandle {
     private val lifecycle = HandleLifecycleState()
 
@@ -1719,9 +1852,7 @@ private class PosixFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            if (posixClose(fd) != 0) {
-                throw errnoException("close", path)
-            }
+            closeAction(fd)
         }
     }
 
@@ -1776,6 +1907,11 @@ private class PosixAtomicAppendingFileHandle(
     internal val fd: Int,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
+    private val closeAction: (Int) -> Unit = { importedFd ->
+        if (posixClose(importedFd) != 0) {
+            throw errnoException("close", path)
+        }
+    },
 ) : AtomicAppendingFileHandle {
     private val lifecycle = HandleLifecycleState()
 
@@ -1818,9 +1954,7 @@ private class PosixAtomicAppendingFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            if (posixClose(fd) != 0) {
-                throw errnoException("close", path)
-            }
+            closeAction(fd)
         }
     }
 

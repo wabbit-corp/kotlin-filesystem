@@ -33,6 +33,7 @@ Current feature set:
 - symbolic-link and hard-link APIs
 - `mmap` regions plus whole-file helpers and common binary view APIs for bytes, `U16`, `U32`, `U64`, and copied byte ranges
 - explicit preallocation, advisory range locking, and sparse hole punching where supported
+- platform interop for importing and exporting `FileChannel`, POSIX file descriptor, and Windows `HANDLE` backed file handles, with explicit borrow-versus-adopt ownership
 - compression intentionally kept out of this library; pair it with a separate codec module
 
 Current target set:
@@ -205,6 +206,10 @@ Public mutation is intentionally narrower than inspection:
 - Native Windows file identity now prefers `GetFileInformationByHandleEx(FileIdInfo)` and falls back to legacy handle indexes when the newer query is unavailable.
 - `CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself)` now copies the link entry itself instead of treating “no follow” as a path that usually fails at open time.
 - JVM/Android, POSIX, and native Windows all implement `createSymbolicLink(...)`, `readLink(...)`, and `createHardLink(...)`. Native Windows `readLink(...)` supports symbolic links and junctions by reading the underlying reparse-point target.
+- Handle interop is intentionally explicit:
+  - JVM/Android can import and borrow `FileChannel` instances, but standard Java does not expose a truthful duplicate operation, so `duplicateFileChannel()` reports `UNSUPPORTED`.
+  - POSIX-native targets can import adopted or borrowed fds, return the borrowed fd for low-level interop, and duplicate with `dup`.
+  - Native Windows can import adopted or borrowed `HANDLE`s, return the borrowed handle, and duplicate it with `DuplicateHandle`.
 
 ## Verification
 
