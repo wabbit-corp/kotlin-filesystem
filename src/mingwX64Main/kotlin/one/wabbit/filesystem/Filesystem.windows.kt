@@ -140,11 +140,14 @@ private const val WINDOWS_FSCTL_GET_REPARSE_POINT: UInt = 0x000900A8u
 private const val WINDOWS_IO_REPARSE_TAG_MOUNT_POINT: UInt = 0xA0000003u
 private const val WINDOWS_IO_REPARSE_TAG_SYMLINK: UInt = 0xA000000Cu
 private const val WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE: Int = 16 * 1024
+private const val WINDOWS_FILE_ATTRIBUTE_HIDDEN: Int = 0x2
+private const val WINDOWS_FILE_ATTRIBUTE_SYSTEM: Int = 0x4
+private const val WINDOWS_FILE_ATTRIBUTE_ARCHIVE: Int = 0x20
 private val WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK: UInt =
     FILE_ATTRIBUTE_READONLY.toUInt() or
-        FILE_ATTRIBUTE_HIDDEN.toUInt() or
-        FILE_ATTRIBUTE_SYSTEM.toUInt() or
-        FILE_ATTRIBUTE_ARCHIVE.toUInt()
+        WINDOWS_FILE_ATTRIBUTE_HIDDEN.toUInt() or
+        WINDOWS_FILE_ATTRIBUTE_SYSTEM.toUInt() or
+        WINDOWS_FILE_ATTRIBUTE_ARCHIVE.toUInt()
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
@@ -455,9 +458,9 @@ internal actual object PlatformFilesystem {
 
         var updated = current
         updated = withWindowsAttribute(updated, FILE_ATTRIBUTE_READONLY, attributes.readOnly)
-        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_HIDDEN, attributes.hidden)
-        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_SYSTEM, attributes.system)
-        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_ARCHIVE, attributes.archive)
+        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_HIDDEN, attributes.hidden)
+        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_SYSTEM, attributes.system)
+        updated = withWindowsAttribute(updated, WINDOWS_FILE_ATTRIBUTE_ARCHIVE, attributes.archive)
         if (SetFileAttributesW(rawPath, updated) == 0) {
             throw windowsException("set-dos-attributes", path, GetLastError())
         }
@@ -2653,9 +2656,9 @@ private fun instantToWindowsFileTime(instant: Instant): Long =
 private fun windowsDosAttributes(attributes: UInt): DosFileAttributes =
     DosFileAttributes(
         readOnly = hasAttribute(attributes, FILE_ATTRIBUTE_READONLY),
-        hidden = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_HIDDEN),
-        system = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_SYSTEM),
-        archive = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_ARCHIVE),
+        hidden = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_HIDDEN),
+        system = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_SYSTEM),
+        archive = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_ARCHIVE),
     )
 
 private fun withWindowsAttribute(

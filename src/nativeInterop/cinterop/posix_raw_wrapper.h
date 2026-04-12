@@ -52,4 +52,8 @@ static inline int kotlin_filesystem_posix_at_symlink_nofollow(void) {
     return AT_SYMLINK_NOFOLLOW;
 }
 
+static inline int kotlin_filesystem_posix_at_fdcwd(void) {
+    return AT_FDCWD;
+}
+
 #endif

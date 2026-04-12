@@ -2,6 +2,7 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofollow
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
@@ -78,25 +79,25 @@ import platform.posix.fsync
 import platform.posix.ftruncate
 import platform.posix.getenv
 import platform.posix.getpagesize
-import platform.posix.lstat
 import platform.posix.link
 import platform.posix.memcpy
-import platform.posix.mkdir
 import platform.posix.mmap
 import platform.posix.msync
 import platform.posix.munmap
-import platform.posix.open
 import platform.posix.pread
 import platform.posix.pwrite
 import platform.posix.readdir
-import platform.posix.readlink
 import platform.posix.remove
 import platform.posix.rename
-import platform.posix.stat
 import platform.posix.strerror
-import platform.posix.symlink
 import platform.posix.write
+import platform.posix.lstat as posixLstat
+import platform.posix.mkdir as posixMkdir
+import platform.posix.open as posixOpen
+import platform.posix.readlink as posixReadlink
 import platform.posix.stat as PosixStat
+import platform.posix.stat as posixStat
+import platform.posix.symlink as posixSymlink
 
 private const val DEFAULT_FILE_MODE = 438
 private const val DEFAULT_DIRECTORY_MODE = 511
@@ -496,7 +497,7 @@ internal class PosixFilesystemDelegate(
         followSymlinks: Boolean,
     ): DirectoryHandle {
         val flags = O_RDONLY or (if (!followSymlinks) O_NOFOLLOW else 0)
-        val fd = retryPosixIntCall { open(path.toString(), flags, 0) }
+        val fd = retryPosixIntCall { posixOpen(path.toString(), flags, 0) }
         if (fd < 0) {
             val err = errno
             if (!followSymlinks && err == ELOOP) {
@@ -543,7 +544,9 @@ internal class PosixFilesystemDelegate(
         val fd =
             memScoped {
                 val rawPath = syscallPath.toCString(this)
-                retryPosixIntCall { open(rawPath, flags, 0) }
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_openat(kotlin_filesystem_posix_at_fdcwd(), rawPath.reinterpret(), flags, 0)
+                }
             }
         if (fd < 0) {
             val err = errno
@@ -598,7 +601,7 @@ internal class PosixFilesystemDelegate(
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
 
         val fd = retryPosixIntCall {
-            open(path.toString(), flags, DEFAULT_FILE_MODE)
+            posixOpen(path.toString(), flags, DEFAULT_FILE_MODE)
         }
         if (fd < 0) {
             val err = errno
@@ -647,7 +650,14 @@ internal class PosixFilesystemDelegate(
         val fd =
             memScoped {
                 val rawPath = syscallPath.toCString(this)
-                retryPosixIntCall { open(rawPath, flags, DEFAULT_FILE_MODE) }
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_openat(
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        rawPath.reinterpret(),
+                        flags,
+                        DEFAULT_FILE_MODE,
+                    )
+                }
             }
         if (fd < 0) {
             val err = errno
@@ -691,7 +701,7 @@ internal class PosixFilesystemDelegate(
                 (if (create) O_CREAT else 0) or
                 (if (!followSymlinks) O_NOFOLLOW else 0)
 
-        val fd = retryPosixIntCall { open(path.toString(), flags, DEFAULT_FILE_MODE) }
+        val fd = retryPosixIntCall { posixOpen(path.toString(), flags, DEFAULT_FILE_MODE) }
         if (fd < 0) {
             val err = errno
             if (!followSymlinks && err == ELOOP) {
@@ -734,9 +744,9 @@ internal class PosixFilesystemDelegate(
             val info = alloc<PosixStat>()
             val rc =
                 if (followSymlinks) {
-                    retryPosixIntCall { stat(syscallPath.toString(), info.ptr) }
+                    retryPosixIntCall { posixStat(syscallPath.toString(), info.ptr) }
                 } else {
-                    retryPosixIntCall { lstat(syscallPath.toString(), info.ptr) }
+                    retryPosixIntCall { posixLstat(syscallPath.toString(), info.ptr) }
                 }
 
             if (rc != 0) {
@@ -759,11 +769,15 @@ internal class PosixFilesystemDelegate(
             val displayPath = Path(syscallPath.toString())
             val info = alloc<PosixStat>()
             val rawPath = syscallPath.toCString(this)
+            val statFlags = if (followSymlinks) 0 else kotlin_filesystem_posix_at_symlink_nofollow()
             val rc =
-                if (followSymlinks) {
-                    retryPosixIntCall { stat(rawPath, info.ptr) }
-                } else {
-                    retryPosixIntCall { lstat(rawPath, info.ptr) }
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_fstatat(
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        rawPath.reinterpret(),
+                        info.ptr,
+                        statFlags,
+                    )
                 }
 
             if (rc != 0) {
@@ -860,7 +874,7 @@ internal class PosixFilesystemDelegate(
     }
 
     fun createDirectory(path: Path) {
-        if (retryPosixIntCall { mkdir(path.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+        if (retryPosixIntCall { posixMkdir(path.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
             return
         }
         throw errnoException("mkdir", path, errno)
@@ -894,7 +908,7 @@ internal class PosixFilesystemDelegate(
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd = retryPosixIntCall { open(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
+            val fd = retryPosixIntCall { posixOpen(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
             if (fd >= 0) {
                 if (posixClose(fd) != 0) {
                     val err = errno
@@ -924,7 +938,7 @@ internal class PosixFilesystemDelegate(
     ): AtomicReplaceTempFile {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd = retryPosixIntCall { open(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
+            val fd = retryPosixIntCall { posixOpen(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
             if (fd >= 0) {
                 try {
                     val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
@@ -958,7 +972,7 @@ internal class PosixFilesystemDelegate(
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            if (retryPosixIntCall { mkdir(candidate.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+            if (retryPosixIntCall { posixMkdir(candidate.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
                 return candidate
             }
             if (errno != EEXIST) {
@@ -979,7 +993,7 @@ internal class PosixFilesystemDelegate(
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
-        if (retryPosixIntCall { symlink(target.toString(), linkPath.toString()) } != 0) {
+        if (retryPosixIntCall { posixSymlink(target.toString(), linkPath.toString()) } != 0) {
             throw errnoException("symlink", target, targetPath = linkPath)
         }
     }
@@ -991,7 +1005,7 @@ internal class PosixFilesystemDelegate(
             val read =
                 buffer.usePinned { pinned ->
                     retryPosixSsizeCall {
-                        readlink(path.toString(), pinned.addressOf(0), buffer.size.convert())
+                        posixReadlink(path.toString(), pinned.addressOf(0), buffer.size.convert())
                     }
                 }
             if (read < 0) {
@@ -1015,7 +1029,12 @@ internal class PosixFilesystemDelegate(
             memScoped {
                 val rawPath = syscallPath.toCString(this)
                 retryPosixSsizeCall {
-                    readlink(rawPath, buffer, capacity)
+                    kotlin_filesystem_posix_readlinkat(
+                        kotlin_filesystem_posix_at_fdcwd(),
+                        rawPath.reinterpret(),
+                        buffer.reinterpret(),
+                        capacity,
+                    )
                 }
             }
         }
@@ -1044,9 +1063,9 @@ internal class PosixFilesystemDelegate(
         val sourcePath = if (followSourceSymlinks) source else normalizeNofollowPath(source)
         val rc =
             if (followSourceSymlinks) {
-                retryPosixIntCall { stat(sourcePath.toString(), info.ptr) }
+                retryPosixIntCall { posixStat(sourcePath.toString(), info.ptr) }
             } else {
-                retryPosixIntCall { lstat(sourcePath.toString(), info.ptr) }
+                retryPosixIntCall { posixLstat(sourcePath.toString(), info.ptr) }
             }
         if (rc != 0) {
             val err = errno
@@ -1105,7 +1124,7 @@ internal class PosixFilesystemDelegate(
                 )
         }
 
-        val fd = retryPosixIntCall { open(path.toString(), O_RDONLY, 0) }
+        val fd = retryPosixIntCall { posixOpen(path.toString(), O_RDONLY, 0) }
         if (fd < 0) {
             throw errnoException("open-directory", path)
         }
