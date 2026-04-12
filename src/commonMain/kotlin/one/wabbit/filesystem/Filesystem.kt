@@ -2226,7 +2226,7 @@ object Filesystem {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "stat.symlinkPolicy")
-        val effectivePath = effectivePathForSymlinkPolicy(path, symlinkPolicy)
+        val effectivePath = preparedPathForPathApi(path, symlinkPolicy, operation = "stat")
         val metadata = PlatformFilesystem.stat(effectivePath, symlinkPolicy.followsFinalComponent)
         return if (metadata.path == path) metadata else metadata.copy(path = path)
     }
@@ -2247,8 +2247,8 @@ object Filesystem {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): Boolean =
         PlatformFilesystem.sameFile(
-            effectivePathForSymlinkPolicy(first, symlinkPolicy),
-            effectivePathForSymlinkPolicy(second, symlinkPolicy),
+            preparedPathForPathApi(first, symlinkPolicy, operation = "same-file"),
+            preparedPathForPathApi(second, symlinkPolicy, operation = "same-file"),
             symlinkPolicy.followsFinalComponent,
         )
 
@@ -2288,7 +2288,7 @@ object Filesystem {
             return
         }
         PlatformFilesystem.setTimestamps(
-            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-timestamps"),
             update,
             symlinkPolicy.followsFinalComponent,
         )
@@ -2309,7 +2309,7 @@ object Filesystem {
     ) {
         requireNoCopyLinkItself(symlinkPolicy, "setPosixPermissions.symlinkPolicy")
         PlatformFilesystem.setPosixPermissions(
-            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-posix-permissions"),
             permissions,
             symlinkPolicy.followsFinalComponent,
         )
@@ -2330,7 +2330,7 @@ object Filesystem {
     ) {
         requireNoCopyLinkItself(symlinkPolicy, "setDosAttributes.symlinkPolicy")
         PlatformFilesystem.setDosAttributes(
-            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-dos-attributes"),
             attributes,
             symlinkPolicy.followsFinalComponent,
         )
@@ -3787,6 +3787,49 @@ internal fun validateNoSymlinksInPath(
     }
 }
 
+internal fun preparedPathForPathApi(
+    path: Path,
+    symlinkPolicy: SymlinkPolicy,
+    operation: String,
+    stat: (Path) -> FileMetadata = ::statNoFollowForPathPolicyValidation,
+): Path {
+    if (symlinkPolicy.rejectsAnyInPath) {
+        validateNoSymlinksInResolvedPrefix(path, operation, stat)
+    }
+    return effectivePathForSymlinkPolicy(path, symlinkPolicy)
+}
+
+internal fun validateNoSymlinksInResolvedPrefix(
+    path: Path,
+    operation: String,
+    stat: (Path) -> FileMetadata = ::statNoFollowForPathPolicyValidation,
+) {
+    val normalized = normalizeNofollowPath(path)
+    val components = pathWithParents(normalized)
+    val lastIndex = components.lastIndex
+
+    components.forEachIndexed { index, current ->
+        val metadata = stat(current)
+        if (!metadata.exists) {
+            return
+        }
+        if (metadata.isSymbolicLink) {
+            throw FilesystemException(
+                "Path contains symbolic link component: $current",
+                path = current,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+            )
+        }
+        if (index != lastIndex && !metadata.isDirectory) {
+            return
+        }
+    }
+}
+
+private fun statNoFollowForPathPolicyValidation(path: Path): FileMetadata =
+    PlatformFilesystem.stat(normalizeNofollowPath(path), followSymlinks = false)
+
 internal fun retryWindowsSymbolicLinkCreateWithoutUnprivilegedFlag(
     preferredFlags: UInt,
     fallbackFlags: UInt,
@@ -4443,7 +4486,7 @@ private fun listEachImpl(
     options: ListOptions,
     visitor: (Path) -> Unit,
 ) {
-    val listingPath = effectivePathForSymlinkPolicy(path, options.symlinkPolicy)
+    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "list")
     val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
     when {
         !metadata.exists ->
@@ -4468,7 +4511,7 @@ private fun deleteImpl(
     path: Path,
     options: DeleteOptions,
 ) {
-    val targetPath = effectivePathForSymlinkPolicy(path, options.traversal.symlinkPolicy)
+    val targetPath = preparedPathForPathApi(path, options.traversal.symlinkPolicy, operation = "delete")
     val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
     if (!targetMetadataNoFollow.exists) {
         if (options.ignoreMissing) {
@@ -4656,7 +4699,7 @@ private fun walkSequenceImpl(
     options: TraversalOptions,
 ): Sequence<Path> =
     sequence {
-        val rootPath = effectivePathForSymlinkPolicy(path, options.symlinkPolicy)
+        val rootPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "walk")
         val root = Filesystem.stat(rootPath, followSymlinks = options.followSymlinks)
         if (!root.exists) {
             return@sequence

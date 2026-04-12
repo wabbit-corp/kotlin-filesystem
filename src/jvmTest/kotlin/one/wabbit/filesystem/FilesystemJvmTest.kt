@@ -1217,6 +1217,116 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun rejectAnyInPathIsHonoredByAllAncestorSensitivePathApis() {
+        data class Operation(
+            val name: String,
+            val run: (AncestorSymlinkFixture) -> Unit,
+            val verify: (AncestorSymlinkFixture) -> Unit = {},
+        )
+
+        val operations =
+            listOf(
+                Operation(name = "stat", run = { fixture ->
+                    Filesystem.stat(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
+                }),
+                Operation(name = "exists", run = { fixture ->
+                    Filesystem.exists(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
+                }),
+                Operation(name = "stamp", run = { fixture ->
+                    Filesystem.stamp(fixture.linkedFile, SymlinkPolicy.RejectAnyInPath)
+                }),
+                Operation(name = "sameFile", run = { fixture ->
+                    Filesystem.sameFile(fixture.linkedFile, fixture.realFile, SymlinkPolicy.RejectAnyInPath)
+                }),
+                Operation(name = "setTimestamps", run = { fixture ->
+                    Filesystem.setTimestamps(
+                        fixture.linkedFile,
+                        FileTimestampUpdate(modifiedAt = Instant.fromEpochMilliseconds(1_700_001_000_000L)),
+                        SymlinkPolicy.RejectAnyInPath,
+                    )
+                }),
+                Operation(name = "setPosixPermissions", run = { fixture ->
+                    Filesystem.setPosixPermissions(
+                        fixture.linkedFile,
+                        PosixPermissions(0x1A4),
+                        SymlinkPolicy.RejectAnyInPath,
+                    )
+                }),
+                Operation(name = "setDosAttributes", run = { fixture ->
+                    Filesystem.setDosAttributes(
+                        fixture.linkedFile,
+                        DosFileAttributes(readOnly = true, hidden = true),
+                        SymlinkPolicy.RejectAnyInPath,
+                    )
+                }),
+                Operation(name = "listEach", run = { fixture ->
+                    Filesystem.listEach(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    ) {
+                        error("listEach visitor should not run after ancestor symlink rejection")
+                    }
+                }),
+                Operation(name = "list", run = { fixture ->
+                    Filesystem.list(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
+                }),
+                Operation(name = "listSorted", run = { fixture ->
+                    Filesystem.listSorted(
+                        fixture.linkedDir,
+                        ListOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
+                }),
+                Operation(name = "walkSequence", run = { fixture ->
+                    Filesystem.walkSequence(
+                        fixture.linkedDir,
+                        TraversalOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    ).toList()
+                }),
+                Operation(name = "walk", run = { fixture ->
+                    Filesystem.walk(
+                        fixture.linkedDir,
+                        TraversalOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                    )
+                }),
+                Operation(
+                    name = "delete",
+                    run = { fixture ->
+                        Filesystem.delete(
+                            fixture.linkedDir,
+                            DeleteOptions(
+                                recursive = true,
+                                ignoreMissing = false,
+                                traversal = TraversalOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                            ),
+                        )
+                    },
+                    verify = { fixture ->
+                        assertTrue(Files.exists(fixture.realFileNio), "delete should not touch the real tree")
+                    },
+                ),
+            )
+
+        operations.forEach { operation ->
+            val supported =
+                withAncestorSymlinkFixture("kotlin-filesystem-reject-any-${operation.name}-") { fixture ->
+                    val error =
+                        assertFailsWith<FilesystemException> {
+                            operation.run(fixture)
+                        }
+                    assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code, operation.name)
+                    assertEquals(fixture.symlinkComponent, error.path, operation.name)
+                    operation.verify(fixture)
+                }
+            if (!supported) {
+                return
+            }
+        }
+    }
+
+    @Test
     fun nofollowNormalizesTerminalSeparatorAndDotVariantsForFileSymlinks() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-open-nofollow-variants-")
         try {
@@ -3706,4 +3816,51 @@ private class ThrowingIteratorSecureDirectoryStream : SecureDirectoryStream<java
         type: Class<V>,
         vararg options: LinkOption,
     ): V? = null
+}
+
+private data class AncestorSymlinkFixture(
+    val linkedDir: Path,
+    val linkedFile: Path,
+    val realFile: Path,
+    val realFileNio: java.nio.file.Path,
+    val symlinkComponent: Path,
+)
+
+private inline fun withAncestorSymlinkFixture(
+    prefix: String,
+    block: (AncestorSymlinkFixture) -> Unit,
+): Boolean {
+        val tempDir = Files.createTempDirectory(prefix).toRealPath()
+    try {
+        val realDir = tempDir.resolve("real")
+        val nestedDir = realDir.resolve("nested")
+        val realFile = nestedDir.resolve("leaf.bin")
+        val aliasDir = tempDir.resolve("alias")
+
+        Files.createDirectories(nestedDir)
+        Files.writeString(realFile, "ancestor-link-payload")
+
+        try {
+            Files.createSymbolicLink(aliasDir, realDir.fileName)
+        } catch (_: UnsupportedOperationException) {
+            return false
+        } catch (_: FileSystemException) {
+            return false
+        } catch (_: SecurityException) {
+            return false
+        }
+
+        block(
+            AncestorSymlinkFixture(
+                linkedDir = Path(aliasDir.resolve("nested").toString()),
+                linkedFile = Path(aliasDir.resolve("nested").resolve("leaf.bin").toString()),
+                realFile = Path(realFile.toString()),
+                realFileNio = realFile,
+                symlinkComponent = Path(aliasDir.toString()),
+            ),
+        )
+        return true
+    } finally {
+        tempDir.toFile().deleteRecursively()
+    }
 }
