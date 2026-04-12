@@ -2210,9 +2210,11 @@ object Filesystem {
             ).use { output ->
                 val copied = input.copyTo(output, options.bufferSize)
                 if (metadataPreservation.isNotEmpty) {
-                    PlatformFilesystem.copyFileMetadata(
+                    preserveCopiedFileMetadata(
                         source = source,
+                        sourceHandle = input,
                         target = target,
+                        targetHandle = output,
                         followSourceSymlinks = options.followSourceSymlinks,
                         followTargetSymlinks = options.followTargetSymlinks,
                         preservation = metadataPreservation,
@@ -3159,6 +3161,56 @@ internal interface AtomicReplaceTempFile : FileHandle {
     fun verifyPathStillMatches()
 }
 
+internal fun preserveCopiedFileMetadata(
+    source: Path,
+    sourceHandle: ReadableFileHandle?,
+    target: Path,
+    targetHandle: WritableFileHandle,
+    followSourceSymlinks: Boolean,
+    followTargetSymlinks: Boolean,
+    preservation: MetadataPreservationProfile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> Boolean = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadataByPath:
+        (
+            Path,
+            Path,
+            Boolean,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> Unit = PlatformFilesystem::copyFileMetadata,
+) {
+    if (preservation.isEmpty) {
+        return
+    }
+    if (
+        copyFileMetadataToOpenHandle(
+            source,
+            sourceHandle,
+            target,
+            targetHandle,
+            followSourceSymlinks,
+            preservation,
+        )
+    ) {
+        return
+    }
+    copyFileMetadataByPath(
+        source,
+        target,
+        followSourceSymlinks,
+        followTargetSymlinks,
+        preservation,
+    )
+}
+
 internal fun <T : DirectoryHandle> requireAnchoredDirectoryHandle(
     handle: T,
     path: Path,
@@ -3193,6 +3245,15 @@ internal fun atomicReplaceImpl(
     stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
     createDirectories: (Path) -> Unit,
     createTempFile: (Path, String, String) -> AtomicReplaceTempFile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> Boolean = PlatformFilesystem::copyFileMetadataToOpenHandle,
     copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> Unit = PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
@@ -3244,12 +3305,16 @@ internal fun atomicReplaceImpl(
                 writer(tempFile, tempPath)
                 tempFile.verifyPathStillMatches()
                 if (metadataPreservation.isNotEmpty && existingTargetMetadata.isRegularFile) {
-                    copyFileMetadata(
-                        target,
-                        tempPath,
-                        false,
-                        true,
-                        metadataPreservation,
+                    preserveCopiedFileMetadata(
+                        source = target,
+                        sourceHandle = null,
+                        target = tempPath,
+                        targetHandle = tempFile,
+                        followSourceSymlinks = false,
+                        followTargetSymlinks = true,
+                        preservation = metadataPreservation,
+                        copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
+                        copyFileMetadataByPath = copyFileMetadata,
                     )
                 }
                 if (options.syncFile) {
@@ -3820,6 +3885,15 @@ internal expect object PlatformFilesystem {
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
     )
+
+    fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)
 

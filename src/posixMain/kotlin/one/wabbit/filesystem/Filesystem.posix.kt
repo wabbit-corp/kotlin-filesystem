@@ -4,7 +4,9 @@ package one.wabbit.filesystem
 
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofollow
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fchmod
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdtemp
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemp
@@ -520,6 +522,7 @@ internal class PosixFilesystemDelegate(
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
     private val setTimestampsImpl: (Path, FileTimestampUpdate, Boolean) -> Unit,
     private val copyTimestamps: (Path, PosixStat, Path, Boolean, MetadataPreservationProfile) -> Unit,
+    private val copyTimestampsToHandle: (Path, PosixStat, Path, Int, MetadataPreservationProfile) -> Unit,
     private val moveNoReplace: (Path, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
@@ -1119,6 +1122,33 @@ internal class PosixFilesystemDelegate(
         if (preservation.preservesAnyTimestamp) {
             copyTimestamps(source, info, target, followTargetSymlinks, preservation)
         }
+    }
+
+    fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean {
+        val targetFd = posixFileDescriptorOf(targetHandle) ?: return false
+        if (preservation.isEmpty) {
+            return true
+        }
+
+        withPosixCopySourceStat(source, sourceHandle, followSourceSymlinks) { sourceInfo ->
+            if (MetadataPreservationAspect.POSIX_MODE in preservation) {
+                val permissionBits = sourceInfo.st_mode.toInt() and 0x0FFF
+                if (retryPosixIntCall { kotlin_filesystem_posix_fchmod(targetFd, permissionBits) } != 0) {
+                    throw errnoException("copy-metadata", source, targetPath = target)
+                }
+            }
+            if (preservation.preservesAnyTimestamp) {
+                copyTimestampsToHandle(source, sourceInfo, target, targetFd, preservation)
+            }
+        }
+        return true
     }
 
     fun move(
@@ -2814,6 +2844,44 @@ private fun posixTempTemplateBuffer(
 private fun posixTempTemplateResultPath(buffer: ByteArray): Path {
     val nulIndex = buffer.indexOf(POSIX_NUL_BYTE).let { if (it >= 0) it else buffer.size }
     return Path(buffer.copyOf(nulIndex).decodeToString())
+}
+
+private fun posixFileDescriptorOf(handle: OpenFileHandle?): Int? =
+    when (handle) {
+        is PosixFileHandle -> handle.fd
+        is PosixAtomicReplaceTempFile -> handle.delegate.fd
+        else -> null
+    }
+
+private inline fun withPosixCopySourceStat(
+    source: Path,
+    sourceHandle: ReadableFileHandle?,
+    followSourceSymlinks: Boolean,
+    block: (PosixStat) -> Unit,
+): Boolean {
+    memScoped {
+        val info = alloc<PosixStat>()
+        val sourceFd = posixFileDescriptorOf(sourceHandle)
+        val sourcePath = if (followSourceSymlinks) source else normalizeNofollowPath(source)
+        val rc =
+            when {
+                sourceFd != null -> retryPosixIntCall { fstat(sourceFd, info.ptr) }
+                followSourceSymlinks -> retryPosixIntCall { posixStat(sourcePath.toString(), info.ptr) }
+                else -> retryPosixIntCall { posixLstat(sourcePath.toString(), info.ptr) }
+            }
+        if (rc != 0) {
+            val err = errno
+            if (err == ENOENT || err == ENOTDIR) {
+                return false
+            }
+            throw errnoException("copy-metadata", source, err)
+        }
+        if (entryTypeOf(info) != EntryType.FILE) {
+            return false
+        }
+        block(info)
+    }
+    return true
 }
 
 private fun openedPosixType(

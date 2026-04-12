@@ -10,6 +10,7 @@ import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 import one.wabbit.filesystem.statx.kotlin_filesystem_statx_btime
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import platform.posix.EINVAL
 import platform.posix.ENOSYS
 import platform.posix.EOPNOTSUPP
@@ -33,6 +34,7 @@ internal actual object PlatformFilesystem {
             metadataFromStat = ::linuxMetadata,
             setTimestampsImpl = ::linuxSetTimestamps,
             copyTimestamps = ::linuxCopyTimestamps,
+            copyTimestampsToHandle = ::linuxCopyTimestampsToHandle,
             moveNoReplace = ::linuxMoveNoReplace,
             preallocate = ::linuxPreallocate,
             punchHole = ::linuxPunchHole,
@@ -130,6 +132,23 @@ internal actual object PlatformFilesystem {
             preservation,
         )
     }
+
+    actual fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean =
+        delegate.copyFileMetadataToOpenHandle(
+            source,
+            sourceHandle,
+            target,
+            targetHandle,
+            followSourceSymlinks,
+            preservation,
+        )
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
@@ -260,6 +279,36 @@ private fun linuxCopyTimestamps(
                 stat.st_mtim.tv_nsec,
                 if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) 0 else 1,
                 if (followTargetSymlinks) 1 else 0,
+            )
+        } != 0
+    ) {
+        throw errnoException("copy-metadata", source, targetPath = target)
+    }
+}
+
+private fun linuxCopyTimestampsToHandle(
+    source: Path,
+    stat: PosixStat,
+    target: Path,
+    targetFd: Int,
+    preservation: MetadataPreservationProfile,
+) {
+    if (
+        MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
+        MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
+    ) {
+        return
+    }
+    if (
+        retryPosixIntCall {
+            kotlin_filesystem_posix_futimens_set(
+                targetFd,
+                stat.st_atim.tv_sec,
+                stat.st_atim.tv_nsec,
+                if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) 0 else 1,
+                stat.st_mtim.tv_sec,
+                stat.st_mtim.tv_nsec,
+                if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) 0 else 1,
             )
         } != 0
     ) {

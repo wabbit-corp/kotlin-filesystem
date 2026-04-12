@@ -119,6 +119,23 @@ internal actual object PlatformFilesystem {
         )
     }
 
+    actual fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean =
+        delegate.copyFileMetadataToOpenHandle(
+            source,
+            sourceHandle,
+            target,
+            targetHandle,
+            followSourceSymlinks,
+            preservation,
+        )
+
     actual fun move(
         source: Path,
         target: Path,

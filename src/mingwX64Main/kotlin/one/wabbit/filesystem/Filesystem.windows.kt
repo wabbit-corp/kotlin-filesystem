@@ -648,28 +648,7 @@ internal actual object PlatformFilesystem {
             return
         }
 
-        val sourceMetadata = windowsStat(source, followSourceSymlinks)
-        if (!sourceMetadata.exists || !sourceMetadata.isRegularFile) {
-            return
-        }
-
-        val sourceAttributes =
-            if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
-                withWindowsMetadataHandle(
-                    path = source,
-                    followSymlinks = followSourceSymlinks,
-                    desiredAccess = FILE_READ_ATTRIBUTES.toUInt(),
-                    operation = "copy-metadata",
-                ) { handle ->
-                    readWindowsHandleInfo(handle, source).attributes
-                }
-            } else {
-                null
-            }
-
-        if (!(MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) && !preservation.preservesAnyTimestamp) {
-            return
-        }
+        val sourceInfo = readWindowsCopySourceHandleInfo(source, null, followSourceSymlinks, preservation) ?: return
 
         withWindowsMetadataHandle(
             path = target,
@@ -677,44 +656,25 @@ internal actual object PlatformFilesystem {
             desiredAccess = FILE_READ_ATTRIBUTES.toUInt() or FILE_WRITE_ATTRIBUTES.toUInt(),
             operation = "copy-metadata",
         ) { typedHandle ->
-            if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
-                val currentAttributes = readWindowsHandleInfo(typedHandle, target).attributes
-                val updatedAttributes =
-                    applyWindowsDosAttributes(
-                        currentAttributes = currentAttributes,
-                        attributes = windowsDosAttributes(requireNotNull(sourceAttributes)),
-                    )
-                writeWindowsHandleBasicAttributes(typedHandle, target, updatedAttributes, operation = "copy-metadata")
-            }
-
-            if (!preservation.preservesAnyTimestamp) {
-                return@withWindowsMetadataHandle
-            }
-
-            memScoped {
-                val creationTime =
-                    allocWindowsFileTime(
-                        sourceMetadata.createdAt?.takeIf {
-                            MetadataPreservationAspect.CREATION_TIME in preservation
-                        },
-                    )
-                val accessTime =
-                    allocWindowsFileTime(
-                        sourceMetadata.accessedAt?.takeIf {
-                            MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
-                        },
-                    )
-                val writeTime =
-                    allocWindowsFileTime(
-                        sourceMetadata.modifiedAt?.takeIf {
-                            MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
-                        },
-                    )
-                if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
-                    throw windowsException("copy-metadata", source, GetLastError(), target)
-                }
-            }
+            copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedHandle, preservation)
         }
+    }
+
+    actual fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean {
+        if (preservation.isEmpty) {
+            return true
+        }
+        val typedTargetHandle = windowsFileHandleOf(targetHandle) ?: return false
+        val sourceInfo = readWindowsCopySourceHandleInfo(source, sourceHandle, followSourceSymlinks, preservation) ?: return true
+        copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedTargetHandle, preservation)
+        return true
     }
 
     actual fun move(
@@ -1368,7 +1328,7 @@ private class WindowsAtomicAppendingFileHandle(
 }
 
 private class WindowsAtomicReplaceTempFile(
-    private val delegate: FileHandle,
+    internal val delegate: WindowsFileHandle,
     private val initialIdentity: FileIdentity?,
 ) : AtomicReplaceTempFile, FileHandle by delegate {
     override fun verifyPathStillMatches() {
@@ -2288,6 +2248,89 @@ private fun readWindowsHandleInfo(
             linkCount = info.nNumberOfLinks.toLong(),
             reparseTag = readWindowsHandleReparseTag(handle, path, info.dwFileAttributes),
         )
+    }
+
+private fun readWindowsCopySourceHandleInfo(
+    source: Path,
+    sourceHandle: ReadableFileHandle?,
+    followSourceSymlinks: Boolean,
+    preservation: MetadataPreservationProfile,
+): WindowsHandleInfo? {
+    if (!(MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) && !preservation.preservesAnyTimestamp) {
+        return null
+    }
+
+    val typedSourceHandle = windowsFileHandleOf(sourceHandle)
+    if (typedSourceHandle != null) {
+        return readWindowsHandleInfo(typedSourceHandle, source)
+    }
+
+    val sourceMetadata = windowsStat(source, followSourceSymlinks)
+    if (!sourceMetadata.exists || !sourceMetadata.isRegularFile) {
+        return null
+    }
+
+    return withWindowsMetadataHandle(
+        path = source,
+        followSymlinks = followSourceSymlinks,
+        desiredAccess = FILE_READ_ATTRIBUTES.toUInt(),
+        operation = "copy-metadata",
+    ) { handle ->
+        readWindowsHandleInfo(handle, source)
+    }
+}
+
+private fun copyWindowsMetadataFromInfoToHandle(
+    source: Path,
+    target: Path,
+    sourceInfo: WindowsHandleInfo,
+    targetHandle: platform.windows.HANDLE,
+    preservation: MetadataPreservationProfile,
+) {
+    if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
+        val currentAttributes = readWindowsHandleInfo(targetHandle, target).attributes
+        val updatedAttributes =
+            applyWindowsDosAttributes(
+                currentAttributes = currentAttributes,
+                attributes = windowsDosAttributes(sourceInfo.attributes),
+            )
+        writeWindowsHandleBasicAttributes(targetHandle, target, updatedAttributes, operation = "copy-metadata")
+    }
+
+    if (!preservation.preservesAnyTimestamp) {
+        return
+    }
+
+    memScoped {
+        val creationTime =
+            allocWindowsFileTime(
+                sourceInfo.createdAt?.takeIf {
+                    MetadataPreservationAspect.CREATION_TIME in preservation
+                },
+            )
+        val accessTime =
+            allocWindowsFileTime(
+                sourceInfo.accessedAt?.takeIf {
+                    MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
+                },
+            )
+        val writeTime =
+            allocWindowsFileTime(
+                sourceInfo.modifiedAt?.takeIf {
+                    MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
+                },
+            )
+        if (SetFileTime(targetHandle, creationTime, accessTime, writeTime) == 0) {
+            throw windowsException("copy-metadata", source, GetLastError(), target)
+        }
+    }
+}
+
+private fun windowsFileHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? =
+    when (handle) {
+        is WindowsFileHandle -> handle.handle
+        is WindowsAtomicReplaceTempFile -> handle.delegate.handle
+        else -> null
     }
 
 private fun writeWindowsHandleBasicAttributes(

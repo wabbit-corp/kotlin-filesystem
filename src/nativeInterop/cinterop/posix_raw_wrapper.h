@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static inline int kotlin_filesystem_posix_openat(
@@ -78,6 +79,30 @@ static inline int kotlin_filesystem_posix_mkdtemp(
     uint8_t *path
 ) {
     return mkdtemp((char *)path) != NULL ? 0 : -1;
+}
+
+static inline int kotlin_filesystem_posix_fchmod(
+    int fd,
+    int mode
+) {
+    return fchmod(fd, (mode_t)mode);
+}
+
+static inline int kotlin_filesystem_posix_futimens_set(
+    int fd,
+    int64_t access_seconds,
+    int64_t access_nanos,
+    int omit_access,
+    int64_t modified_seconds,
+    int64_t modified_nanos,
+    int omit_modified
+) {
+    struct timespec times[2];
+    times[0].tv_sec = (time_t)access_seconds;
+    times[0].tv_nsec = omit_access ? UTIME_OMIT : (long)access_nanos;
+    times[1].tv_sec = (time_t)modified_seconds;
+    times[1].tv_nsec = omit_modified ? UTIME_OMIT : (long)modified_nanos;
+    return futimens(fd, times);
 }
 
 #endif

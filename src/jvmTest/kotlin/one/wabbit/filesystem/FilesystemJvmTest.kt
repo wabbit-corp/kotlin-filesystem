@@ -1957,6 +1957,66 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun preserveCopiedFileMetadataPrefersOpenHandleCopyWhenAvailable() {
+        val sourceHandle = TestFailureFileHandle()
+        val targetHandle = TestFailureFileHandle()
+        val calls = mutableListOf<String>()
+
+        preserveCopiedFileMetadata(
+            source = Path("/source.bin"),
+            sourceHandle = sourceHandle,
+            target = Path("/target.bin"),
+            targetHandle = targetHandle,
+            followSourceSymlinks = true,
+            followTargetSymlinks = false,
+            preservation = MetadataPreservationProfile.PERMISSIONS,
+            copyFileMetadataToOpenHandle = { source, readable, target, writable, followSourceSymlinks, preservation ->
+                calls +=
+                    "handle:$source->$target:${readable === sourceHandle}:${writable === targetHandle}:" +
+                        "$followSourceSymlinks:${preservation == MetadataPreservationProfile.PERMISSIONS}"
+                true
+            },
+            copyFileMetadataByPath = { _, _, _, _, _ ->
+                calls += "path"
+            },
+        )
+
+        assertEquals(
+            listOf("handle:/source.bin->/target.bin:true:true:true:true"),
+            calls,
+        )
+    }
+
+    @Test
+    fun preserveCopiedFileMetadataFallsBackToPathCopyWhenHandleCopyIsUnavailable() {
+        val calls = mutableListOf<String>()
+
+        preserveCopiedFileMetadata(
+            source = Path("/source.bin"),
+            sourceHandle = null,
+            target = Path("/target.bin"),
+            targetHandle = TestFailureFileHandle(),
+            followSourceSymlinks = false,
+            followTargetSymlinks = true,
+            preservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+            copyFileMetadataToOpenHandle = { _, _, _, _, _, _ ->
+                calls += "handle"
+                false
+            },
+            copyFileMetadataByPath = { source, target, followSourceSymlinks, followTargetSymlinks, preservation ->
+                calls +=
+                    "path:$source->$target:$followSourceSymlinks:$followTargetSymlinks:" +
+                        "${preservation == MetadataPreservationProfile.LEGACY_TIMESTAMPS}"
+            },
+        )
+
+        assertEquals(
+            listOf("handle", "path:/source.bin->/target.bin:false:true:true"),
+            calls,
+        )
+    }
+
+    @Test
     fun atomicReplacePreservesWriterFailureAndSuppressesCleanupFailures() {
         val writerError =
             assertFailsWith<IllegalStateException> {
@@ -2046,6 +2106,136 @@ class FilesystemJvmTest {
 
         assertEquals("sync-failure", syncError.message)
         assertEquals(listOf("close-failure", "delete-failure"), syncError.suppressedExceptions.map { it.message })
+    }
+
+    @Test
+    fun atomicReplacePrefersOpenHandleMetadataPreservationWhenAvailable() {
+        val calls = mutableListOf<String>()
+        val target = Path("/target/region/r.0.5.mca")
+        val temp = Path("/target/region/.r.0.5.mca.tmp")
+        lateinit var tempHandle: AtomicReplaceTempFile
+
+        atomicReplaceImpl(
+            target = target,
+            options =
+                ReplaceOptions(
+                    syncFile = true,
+                    syncDirectory = false,
+                    createParentDirectories = false,
+                    metadataPreservation = MetadataPreservationProfile.PERMISSIONS,
+                ),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.SUPPORTED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.SUPPORTED,
+                    atomicReplace = CapabilitySupport.SUPPORTED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.SUPPORTED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            stat = { path, _ ->
+                when (path) {
+                    Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
+                    target -> FileMetadata(path, EntryType.FILE)
+                    else -> FileMetadata.missing(path)
+                }
+            },
+            createDirectories = { calls += "mkdir:$it" },
+            createTempFile = { _, _, _ ->
+                TestAtomicReplaceTempFile(
+                    path = temp,
+                    delegate =
+                        object : FileHandle {
+                            override val path: Path = temp
+
+                            override fun readAt(
+                                offset: Long,
+                                destination: ByteArray,
+                                destinationOffset: Int,
+                                byteCount: Int,
+                            ): Int = 0
+
+                            override fun writeAt(
+                                offset: Long,
+                                source: ByteArray,
+                                sourceOffset: Int,
+                                byteCount: Int,
+                            ): Int {
+                                calls += "write"
+                                return byteCount
+                            }
+
+                            override fun size(): Long = 0L
+
+                            override fun truncate(size: Long) = Unit
+
+                            override fun sync(mode: SyncMode) {
+                                calls += "sync:$mode"
+                            }
+
+                            override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+                            override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+
+                            override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+                            override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock =
+                                error("not needed for test")
+
+                            override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion =
+                                error("not needed for test")
+
+                            override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion =
+                                error("not needed for test")
+
+                            override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion =
+                                error("not needed for test")
+
+                            override fun close() = Unit
+                        },
+                ).also {
+                    tempHandle = it
+                    calls += "temp"
+                }
+            },
+            copyFileMetadataToOpenHandle = { source, sourceHandle, replacementTemp, targetHandle, followSourceSymlinks, preservation ->
+                calls +=
+                    "preserve-handle:$source->$replacementTemp:${sourceHandle == null}:" +
+                        "${targetHandle === tempHandle}:$followSourceSymlinks:" +
+                        "${preservation == MetadataPreservationProfile.PERMISSIONS}"
+                true
+            },
+            copyFileMetadata = { _, _, _, _, _ ->
+                calls += "preserve-path"
+            },
+            move = { source, destination, _, _ ->
+                calls += "move:$source->$destination"
+            },
+            syncDirectory = { path -> calls += "dirsync:$path" },
+            delete = { path, _, _ -> calls += "delete:$path" },
+        ) { handle, _ ->
+            handle.writeFullyAt(0L, "payload".encodeToByteArray())
+        }
+
+        assertEquals(
+            listOf(
+                "temp",
+                "write",
+                "preserve-handle:/target/region/r.0.5.mca->/target/region/.r.0.5.mca.tmp:true:true:false:true",
+                "sync:FULL",
+                "move:/target/region/.r.0.5.mca.tmp->/target/region/r.0.5.mca",
+            ),
+            calls,
+        )
     }
 
     @Test

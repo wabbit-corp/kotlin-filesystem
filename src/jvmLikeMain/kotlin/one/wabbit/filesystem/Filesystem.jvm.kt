@@ -503,6 +503,19 @@ internal class JvmFilesystemDelegate(
         }
     }
 
+    fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean {
+        // Public JDK APIs expose attribute views by path, not by FileChannel/FileDescriptor.
+        // Keep the common helper honest: JVM-like backends currently degrade to path-based replay.
+        return false
+    }
+
     fun move(
         source: Path,
         target: Path,

@@ -4,6 +4,7 @@ package one.wabbit.filesystem
 
 import one.wabbit.filesystem.apple_timestamps.kotlin_filesystem_apple_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
@@ -46,6 +47,7 @@ internal actual object PlatformFilesystem {
             metadataFromStat = ::appleMetadata,
             setTimestampsImpl = ::appleSetTimestamps,
             copyTimestamps = ::appleCopyTimestamps,
+            copyTimestampsToHandle = ::appleCopyTimestampsToHandle,
             moveNoReplace = ::appleMoveNoReplace,
             preallocate = ::applePreallocate,
             punchHole = ::applePunchHole,
@@ -143,6 +145,23 @@ internal actual object PlatformFilesystem {
             preservation,
         )
     }
+
+    actual fun copyFileMetadataToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle?,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        followSourceSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+    ): Boolean =
+        delegate.copyFileMetadataToOpenHandle(
+            source,
+            sourceHandle,
+            target,
+            targetHandle,
+            followSourceSymlinks,
+            preservation,
+        )
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
@@ -246,6 +265,36 @@ private fun appleCopyTimestamps(
     val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
     val flags = if (followTargetSymlinks) 0 else AT_SYMLINK_NOFOLLOW
     if (retryPosixIntCall { utimensat(AT_FDCWD, targetPath.toString(), times, flags) } != 0) {
+        throw errnoException("copy-metadata", source, targetPath = target)
+    }
+}
+
+private fun appleCopyTimestampsToHandle(
+    source: Path,
+    stat: PosixStat,
+    target: Path,
+    targetFd: Int,
+    preservation: MetadataPreservationProfile,
+) {
+    if (
+        MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
+        MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
+    ) {
+        return
+    }
+    if (
+        retryPosixIntCall {
+            kotlin_filesystem_posix_futimens_set(
+                targetFd,
+                stat.st_atimespec.tv_sec,
+                stat.st_atimespec.tv_nsec,
+                if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) 0 else 1,
+                stat.st_mtimespec.tv_sec,
+                stat.st_mtimespec.tv_nsec,
+                if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) 0 else 1,
+            )
+        } != 0
+    ) {
         throw errnoException("copy-metadata", source, targetPath = target)
     }
 }
