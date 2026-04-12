@@ -163,6 +163,7 @@ data class FileMetadata(
     val owner: FileOwner? = null,
     val group: FileGroup? = null,
     val linkCount: Long? = null,
+    val windowsReparseTag: Long? = null,
 ) {
     val exists: Boolean
         get() = type != EntryType.MISSING

@@ -26,6 +26,7 @@ import platform.posix.system
 import platform.windows.CloseHandle
 import platform.windows.CreateFileW
 import platform.windows.ERROR_ACCESS_DENIED
+import platform.windows.FILE_ATTRIBUTE_REPARSE_POINT
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.FILETIME
 import platform.windows.FILE_SHARE_DELETE
@@ -422,6 +423,74 @@ class FilesystemWindowsNativeTest {
             assertTrue(noFollow.isSymbolicLink)
             assertTrue(follow.isDirectory)
             assertEquals(listOf(childOf(linkedDir, "r.0.0.mca").toString()), listed)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun statExposesMountPointReparseTagForJunctions() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-junction-tag-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val linkedDir = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            createWindowsJunction(linkedDir, targetDir)
+
+            val noFollow = Filesystem.stat(linkedDir, followSymlinks = false)
+            val follow = Filesystem.stat(linkedDir, followSymlinks = true)
+
+            assertTrue(noFollow.isSymbolicLink)
+            assertEquals(0xA0000003L, noFollow.windowsReparseTag)
+            assertTrue(follow.isDirectory)
+            assertNull(follow.windowsReparseTag)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun statClassifiesUnsupportedReparseTagsAsOther() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-custom-reparse-")
+        try {
+            val backingFile = childOf(tempDir, "backing.bin")
+            Filesystem.atomicReplaceBytes(backingFile, "metadata".encodeToByteArray())
+            val customTag = 0x90000042u
+            val metadata =
+                windowsStat(
+                    path = childOf(tempDir, "custom-reparse"),
+                    followSymlinks = false,
+                    entryAttributesProvider = { FILE_ATTRIBUTE_REPARSE_POINT.toUInt() },
+                    followedAttributesProvider = { FILE_ATTRIBUTE_REPARSE_POINT.toUInt() },
+                    openHandleProvider = { _, _ ->
+                        CreateFileW(
+                            backingFile.toString().replace('/', '\\'),
+                            GENERIC_READ,
+                            (FILE_SHARE_READ.toLong() or FILE_SHARE_WRITE.toLong() or FILE_SHARE_DELETE.toLong()).toUInt(),
+                            null,
+                            OPEN_EXISTING.toUInt(),
+                            FILE_ATTRIBUTE_NORMAL.toUInt(),
+                            null,
+                        )
+                    },
+                    handleInfoProvider = { _, _ ->
+                        WindowsHandleInfo(
+                            attributes = FILE_ATTRIBUTE_REPARSE_POINT.toUInt(),
+                            size = 17L,
+                            identity = null,
+                            createdAt = null,
+                            modifiedAt = null,
+                            accessedAt = null,
+                            linkCount = 1L,
+                            reparseTag = customTag,
+                        )
+                    },
+                )
+
+            assertEquals(EntryType.OTHER, metadata.type)
+            assertFalse(metadata.isSymbolicLink)
+            assertEquals(customTag.toLong(), metadata.windowsReparseTag)
+            assertEquals(17L, metadata.size)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

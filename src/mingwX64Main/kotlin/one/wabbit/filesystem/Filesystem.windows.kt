@@ -776,6 +776,7 @@ internal data class WindowsHandleInfo(
     val modifiedAt: Instant?,
     val accessedAt: Instant?,
     val linkCount: Long?,
+    val reparseTag: UInt?,
 )
 
 internal fun windowsStat(
@@ -837,7 +838,12 @@ internal fun windowsStat(
         val info = handleInfoProvider(handle!!, path)
         val type =
             when {
-                !followSymlinks && hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) -> EntryType.SYMLINK
+                !followSymlinks && hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) ->
+                    if (isWindowsLinkLikeReparseTag(info.reparseTag)) {
+                        EntryType.SYMLINK
+                    } else {
+                        EntryType.OTHER
+                    }
                 hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY) -> EntryType.DIRECTORY
                 else -> EntryType.FILE
             }
@@ -852,6 +858,7 @@ internal fun windowsStat(
             accessedAt = info.accessedAt,
             dosAttributes = windowsDosAttributes(info.attributes),
             linkCount = info.linkCount,
+            windowsReparseTag = info.reparseTag?.toLong(),
         )
     } finally {
         CloseHandle(handle)
@@ -2279,6 +2286,7 @@ private fun readWindowsHandleInfo(
             modifiedAt = fileTimeToInstant(info.ftLastWriteTime.dwLowDateTime, info.ftLastWriteTime.dwHighDateTime),
             accessedAt = fileTimeToInstant(info.ftLastAccessTime.dwLowDateTime, info.ftLastAccessTime.dwHighDateTime),
             linkCount = info.nNumberOfLinks.toLong(),
+            reparseTag = readWindowsHandleReparseTag(handle, path, info.dwFileAttributes),
         )
     }
 
@@ -2371,10 +2379,39 @@ private fun windowsPath(path: Path): String {
     }
 }
 
+private data class WindowsReparseData(
+    val buffer: ByteArray,
+    val byteCount: Int,
+)
+
+private fun readWindowsHandleReparseTag(
+    handle: platform.windows.HANDLE,
+    path: Path,
+    attributes: UInt,
+): UInt? {
+    if (!hasAttribute(attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return null
+    }
+    val data = readWindowsReparseData(handle, path, operation = "stat")
+    require(data.byteCount >= 8) {
+        "Invalid reparse buffer length ${data.byteCount}"
+    }
+    return readWindowsUIntLe(data.buffer, 0)
+}
+
 private fun readWindowsReparseTarget(
     path: Path,
     handle: platform.windows.HANDLE,
 ): Path {
+    val data = readWindowsReparseData(handle, path, operation = "readlink")
+    return parseWindowsReparseTarget(data.buffer, data.byteCount, path)
+}
+
+private fun readWindowsReparseData(
+    handle: platform.windows.HANDLE,
+    path: Path,
+    operation: String,
+): WindowsReparseData {
     val buffer = ByteArray(WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
     val bytesReturned = UIntArray(1)
     bytesReturned.usePinned { count ->
@@ -2391,12 +2428,15 @@ private fun readWindowsReparseTarget(
                     null,
                 ) == 0
             ) {
-                throw windowsException("readlink", path, GetLastError())
+                throw windowsException(operation, path, GetLastError())
             }
         }
     }
-    return parseWindowsReparseTarget(buffer, bytesReturned[0].toInt(), path)
+    return WindowsReparseData(buffer, bytesReturned[0].toInt())
 }
+
+private fun isWindowsLinkLikeReparseTag(tag: UInt?): Boolean =
+    tag == WINDOWS_IO_REPARSE_TAG_SYMLINK || tag == WINDOWS_IO_REPARSE_TAG_MOUNT_POINT
 
 internal fun parseWindowsReparseTargetForTesting(
     buffer: ByteArray,
