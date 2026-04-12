@@ -1956,6 +1956,7 @@ private fun jvmDirectoryEntry(
 }
 
 private data class JvmMetadataDetails(
+    val type: EntryType? = null,
     val permissions: PosixPermissions? = null,
     val dosAttributes: DosFileAttributes? = null,
     val owner: FileOwner? = null,
@@ -1969,7 +1970,10 @@ private fun FileMetadata.withJvmMetadataDetails(
     followSymlinks: Boolean,
 ): FileMetadata {
     val details = readJvmMetadataDetails(path, followSymlinks)
+    val resolvedType = details.type ?: type
     return copy(
+        type = resolvedType,
+        size = logicalMetadataSize(resolvedType, size),
         changedAt = details.changedAt,
         permissions = details.permissions,
         dosAttributes = details.dosAttributes,
@@ -1985,6 +1989,7 @@ private fun readJvmMetadataDetails(
 ): JvmMetadataDetails {
     val nioPath = nioPathOf(path)
     val linkOptions = linkOptions(followSymlinks)
+    var type: EntryType? = null
     var permissions: PosixPermissions? = null
     var dosAttributes: DosFileAttributes? = null
     var owner: FileOwner? = null
@@ -1996,6 +2001,7 @@ private fun readJvmMetadataDetails(
         val unix = Files.readAttributes(nioPath, "unix:mode,uid,gid,nlink,ctime", *linkOptions)
         val modeBits = (unix["mode"] as? Number)?.toInt()
         if (modeBits != null) {
+            type = entryTypeOfPosixModeBits(modeBits)
             permissions = PosixPermissions(modeBits and 0x0FFF)
         }
         val ownerId = (unix["uid"] as? Number)?.toLong()
@@ -2054,6 +2060,7 @@ private fun readJvmMetadataDetails(
     }
 
     return JvmMetadataDetails(
+        type = type,
         permissions = permissions,
         dosAttributes = dosAttributes,
         owner = owner,

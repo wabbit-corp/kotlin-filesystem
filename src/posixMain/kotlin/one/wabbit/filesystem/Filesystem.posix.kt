@@ -2701,12 +2701,7 @@ private fun posixSegmentForRange(
 }
 
 internal fun entryTypeOf(stat: PosixStat): EntryType =
-    when (stat.st_mode.toInt() and S_IFMT) {
-        S_IFREG -> EntryType.FILE
-        S_IFDIR -> EntryType.DIRECTORY
-        S_IFLNK -> EntryType.SYMLINK
-        else -> EntryType.OTHER
-    }
+    entryTypeOfPosixModeBits(stat.st_mode.toInt())
 
 internal fun resizeOnlyPreallocate(
     path: Path,
@@ -2877,6 +2872,10 @@ private fun posixDirentTypeHint(entry: CPointer<platform.posix.dirent>): EntryTy
         platform.posix.DT_REG.toInt() -> EntryType.FILE
         platform.posix.DT_DIR.toInt() -> EntryType.DIRECTORY
         platform.posix.DT_LNK.toInt() -> EntryType.SYMLINK
+        platform.posix.DT_FIFO.toInt() -> EntryType.FIFO
+        platform.posix.DT_SOCK.toInt() -> EntryType.SOCKET
+        platform.posix.DT_BLK.toInt() -> EntryType.BLOCK_DEVICE
+        platform.posix.DT_CHR.toInt() -> EntryType.CHARACTER_DEVICE
         platform.posix.DT_UNKNOWN.toInt() -> null
         else -> EntryType.OTHER
     }
@@ -3204,12 +3203,7 @@ private fun openedPosixType(
         if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
             throw errnoException("fstat-open", path)
         }
-        when (info.st_mode.toInt() and S_IFMT) {
-            S_IFDIR -> EntryType.DIRECTORY
-            S_IFREG -> EntryType.FILE
-            S_IFLNK -> EntryType.SYMLINK
-            else -> EntryType.OTHER
-        }
+        entryTypeOfPosixModeBits(info.st_mode.toInt())
     }
 
 private fun filesystemErrorCodeForErrno(errno: Int): FilesystemErrorCode =

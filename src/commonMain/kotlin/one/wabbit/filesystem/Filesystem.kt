@@ -8,9 +8,50 @@ enum class EntryType {
     FILE,
     DIRECTORY,
     SYMLINK,
+    FIFO,
+    SOCKET,
+    BLOCK_DEVICE,
+    CHARACTER_DEVICE,
     OTHER,
     MISSING,
+
+    ;
+
+    val isSpecialFile: Boolean
+        get() =
+            when (this) {
+                FIFO, SOCKET, BLOCK_DEVICE, CHARACTER_DEVICE -> true
+                else -> false
+            }
+
+    internal val requiresExplicitSpecialFilePolicy: Boolean
+        get() =
+            when (this) {
+                FILE, DIRECTORY, SYMLINK, MISSING -> false
+                FIFO, SOCKET, BLOCK_DEVICE, CHARACTER_DEVICE, OTHER -> true
+            }
 }
+
+internal const val POSIX_MODE_TYPE_MASK: Int = 0xF000
+internal const val POSIX_MODE_FIFO: Int = 0x1000
+internal const val POSIX_MODE_CHARACTER_DEVICE: Int = 0x2000
+internal const val POSIX_MODE_DIRECTORY: Int = 0x4000
+internal const val POSIX_MODE_BLOCK_DEVICE: Int = 0x6000
+internal const val POSIX_MODE_FILE: Int = 0x8000
+internal const val POSIX_MODE_SYMLINK: Int = 0xA000
+internal const val POSIX_MODE_SOCKET: Int = 0xC000
+
+internal fun entryTypeOfPosixModeBits(modeBits: Int): EntryType =
+    when (modeBits and POSIX_MODE_TYPE_MASK) {
+        POSIX_MODE_FILE -> EntryType.FILE
+        POSIX_MODE_DIRECTORY -> EntryType.DIRECTORY
+        POSIX_MODE_SYMLINK -> EntryType.SYMLINK
+        POSIX_MODE_FIFO -> EntryType.FIFO
+        POSIX_MODE_SOCKET -> EntryType.SOCKET
+        POSIX_MODE_BLOCK_DEVICE -> EntryType.BLOCK_DEVICE
+        POSIX_MODE_CHARACTER_DEVICE -> EntryType.CHARACTER_DEVICE
+        else -> EntryType.OTHER
+    }
 
 enum class SyncMode {
     DATA,
@@ -459,6 +500,21 @@ data class FileMetadata(
 
     val isSymbolicLink: Boolean
         get() = type == EntryType.SYMLINK
+
+    val isFifo: Boolean
+        get() = type == EntryType.FIFO
+
+    val isSocket: Boolean
+        get() = type == EntryType.SOCKET
+
+    val isBlockDevice: Boolean
+        get() = type == EntryType.BLOCK_DEVICE
+
+    val isCharacterDevice: Boolean
+        get() = type == EntryType.CHARACTER_DEVICE
+
+    val isSpecialFile: Boolean
+        get() = type.isSpecialFile
 
     val timestamps: FileTimestamps
         get() =
@@ -917,9 +973,13 @@ internal fun logicalMetadataSize(
     type: EntryType,
     rawSize: Long?,
 ): Long? =
-    // Directory and symlink sizes are backend/provider-specific and do not represent
-    // a portable logical content length.
-    if (type == EntryType.DIRECTORY || type == EntryType.SYMLINK) {
+    // Directory, symlink, and explicit special-file sizes are backend/provider-specific
+    // and do not represent a portable logical content length.
+    if (
+        type == EntryType.DIRECTORY ||
+        type == EntryType.SYMLINK ||
+        type.isSpecialFile
+    ) {
         null
     } else {
         rawSize
@@ -4698,7 +4758,7 @@ private fun requireSupportedCopySourceEntry(
     metadata: FileMetadata,
     operation: String,
 ) {
-    if (metadata.type == EntryType.OTHER) {
+    if (metadata.type.requiresExplicitSpecialFilePolicy) {
         throw FilesystemException(
             "$operation does not support streaming special filesystem entries without an explicit special-file policy: $source -> $target",
             path = source,
@@ -4715,7 +4775,7 @@ private fun requireSupportedCopyTargetEntry(
     metadata: FileMetadata,
     operation: String,
 ) {
-    if (metadata.exists && metadata.type == EntryType.OTHER) {
+    if (metadata.exists && metadata.type.requiresExplicitSpecialFilePolicy) {
         throw FilesystemException(
             "$operation does not support writing through special filesystem entries without an explicit special-file policy: $source -> $target",
             path = source,

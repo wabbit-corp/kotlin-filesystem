@@ -90,6 +90,35 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun posixModeBitsClassifySpecialEntryKinds() {
+        assertEquals(EntryType.FIFO, entryTypeOfPosixModeBits(POSIX_MODE_FIFO))
+        assertEquals(EntryType.SOCKET, entryTypeOfPosixModeBits(POSIX_MODE_SOCKET))
+        assertEquals(EntryType.BLOCK_DEVICE, entryTypeOfPosixModeBits(POSIX_MODE_BLOCK_DEVICE))
+        assertEquals(EntryType.CHARACTER_DEVICE, entryTypeOfPosixModeBits(POSIX_MODE_CHARACTER_DEVICE))
+        assertEquals(EntryType.FILE, entryTypeOfPosixModeBits(POSIX_MODE_FILE))
+        assertEquals(EntryType.DIRECTORY, entryTypeOfPosixModeBits(POSIX_MODE_DIRECTORY))
+        assertEquals(EntryType.SYMLINK, entryTypeOfPosixModeBits(POSIX_MODE_SYMLINK))
+    }
+
+    @Test
+    fun statClassifiesFifoAsSpecialFile() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-stat-fifo-")
+        try {
+            val fifo = childOf(tempDir, "pipe")
+            check(mkfifo(fifo.toString(), 0x180.convert()) == 0) { "mkfifo failed for $fifo" }
+
+            val metadata = Filesystem.stat(fifo, followSymlinks = false)
+
+            assertEquals(EntryType.FIFO, metadata.type)
+            assertTrue(metadata.isFifo)
+            assertTrue(metadata.isSpecialFile)
+            assertNull(metadata.size)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun errnoExceptionExposesStructuredDiagnostics() {
         val error = errnoException("open", Path("/tmp/missing"), explicitErrno = ENOENT)
 
