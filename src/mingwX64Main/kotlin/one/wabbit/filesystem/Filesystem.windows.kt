@@ -143,6 +143,8 @@ private const val WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE: Int = 16 * 1024
 private const val WINDOWS_FILE_ATTRIBUTE_HIDDEN: Int = 0x2
 private const val WINDOWS_FILE_ATTRIBUTE_SYSTEM: Int = 0x4
 private const val WINDOWS_FILE_ATTRIBUTE_ARCHIVE: Int = 0x20
+private const val WINDOWS_FILE_ATTRIBUTE_SPARSE_FILE: Int = 0x200
+private const val WINDOWS_FILE_ATTRIBUTE_COMPRESSED: Int = 0x800
 private val WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK: UInt =
     FILE_ATTRIBUTE_READONLY.toUInt() or
         WINDOWS_FILE_ATTRIBUTE_HIDDEN.toUInt() or
@@ -643,14 +645,15 @@ internal actual object PlatformFilesystem {
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) {
+    ): MetadataPreservationProfile {
         if (preservation.isEmpty) {
-            return
+            return MetadataPreservationProfile.NONE
         }
 
-        val sourceInfo = readWindowsCopySourceHandleInfo(source, null, followSourceSymlinks, preservation) ?: return
+        val sourceInfo = readWindowsCopySourceHandleInfo(source, null, followSourceSymlinks, preservation)
+            ?: return MetadataPreservationProfile.NONE
 
-        withWindowsMetadataHandle(
+        return withWindowsMetadataHandle(
             path = target,
             followSymlinks = followTargetSymlinks,
             desiredAccess = FILE_READ_ATTRIBUTES.toUInt() or FILE_WRITE_ATTRIBUTES.toUInt(),
@@ -667,14 +670,14 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean {
+    ): MetadataPreservationProfile? {
         if (preservation.isEmpty) {
-            return true
+            return MetadataPreservationProfile.NONE
         }
-        val typedTargetHandle = windowsFileHandleOf(targetHandle) ?: return false
-        val sourceInfo = readWindowsCopySourceHandleInfo(source, sourceHandle, followSourceSymlinks, preservation) ?: return true
-        copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedTargetHandle, preservation)
-        return true
+        val typedTargetHandle = windowsFileHandleOf(targetHandle) ?: return null
+        val sourceInfo = readWindowsCopySourceHandleInfo(source, sourceHandle, followSourceSymlinks, preservation)
+            ?: return MetadataPreservationProfile.NONE
+        return copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedTargetHandle, preservation)
     }
 
     actual fun cloneFileToOpenHandle(
@@ -820,11 +823,19 @@ internal fun windowsStat(
             type = type,
             size = logicalMetadataSize(type, info.size),
             fileIdentity = info.identity,
+            allocation = windowsAllocationInfo(info.attributes),
             createdAt = info.createdAt,
             modifiedAt = info.modifiedAt,
             accessedAt = info.accessedAt,
             dosAttributes = windowsDosAttributes(info.attributes),
             linkCount = info.linkCount,
+            windowsReparseMetadata =
+                info.reparseTag?.let { tag ->
+                    WindowsReparseMetadata(
+                        tag = tag.toLong(),
+                        isLinkLike = isWindowsLinkLikeReparseTag(tag),
+                    )
+                },
             windowsReparseTag = info.reparseTag?.toLong(),
         )
     } finally {
@@ -2293,7 +2304,8 @@ private fun copyWindowsMetadataFromInfoToHandle(
     sourceInfo: WindowsHandleInfo,
     targetHandle: platform.windows.HANDLE,
     preservation: MetadataPreservationProfile,
-) {
+): MetadataPreservationProfile {
+    var applied = MetadataPreservationProfile.NONE
     if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
         val currentAttributes = readWindowsHandleInfo(targetHandle, target).attributes
         val updatedAttributes =
@@ -2302,10 +2314,11 @@ private fun copyWindowsMetadataFromInfoToHandle(
                 attributes = windowsDosAttributes(sourceInfo.attributes),
             )
         writeWindowsHandleBasicAttributes(targetHandle, target, updatedAttributes, operation = "copy-metadata")
+        applied += MetadataPreservationAspect.DOS_ATTRIBUTES
     }
 
     if (!preservation.preservesAnyTimestamp) {
-        return
+        return applied
     }
 
     memScoped {
@@ -2326,11 +2339,12 @@ private fun copyWindowsMetadataFromInfoToHandle(
                 sourceInfo.modifiedAt?.takeIf {
                     MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
                 },
-            )
+        )
         if (SetFileTime(targetHandle, creationTime, accessTime, writeTime) == 0) {
             throw windowsException("copy-metadata", source, GetLastError(), target)
         }
     }
+    return applied + requestedTimestampPreservation(preservation, includeCreationTime = true)
 }
 
 private fun windowsFileHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? =
@@ -2368,17 +2382,34 @@ private fun MemScope.readWindowsFileIdentity(
     val fileIdInfo = alloc<kotlin_filesystem_windows_file_id_info_result>()
     if (kotlin_filesystem_windows_query_file_id_info(handle, fileIdInfo.ptr) != 0) {
         return FileIdentity(
-            "windows:${fileIdInfo.volume_serial_number}:${windowsFileIdHex(fileIdInfo)}",
+            key = "windows:${fileIdInfo.volume_serial_number}:${windowsFileIdHex(fileIdInfo)}",
+            objectId =
+                WindowsFileObjectId(
+                    volumeSerialNumber = fileIdInfo.volume_serial_number.toULong(),
+                    fileIdHex = windowsFileIdHex(fileIdInfo),
+                ),
         )
     }
 
+    val fallbackFileIdHex = combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow).toULong().toString(16)
     return FileIdentity(
-        "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow)}",
+        key = "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow)}",
+        objectId =
+            WindowsFileObjectId(
+                volumeSerialNumber = fallbackInfo.dwVolumeSerialNumber.toULong(),
+                fileIdHex = fallbackFileIdHex,
+            ),
     )
 }
 
 private fun windowsFileIdHex(info: kotlin_filesystem_windows_file_id_info_result): String =
     info.file_id_hex.toKString()
+
+private fun windowsAllocationInfo(attributes: UInt): FileAllocationInfo =
+    FileAllocationInfo(
+        isSparse = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_SPARSE_FILE),
+        isCompressed = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_COMPRESSED),
+    )
 
 private fun findPathAttributes(path: String): UInt =
     memScoped {

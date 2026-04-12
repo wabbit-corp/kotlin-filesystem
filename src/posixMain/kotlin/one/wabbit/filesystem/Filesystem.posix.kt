@@ -525,8 +525,8 @@ internal class PosixFilesystemDelegate(
     private val fullSync: (Path, Int) -> Unit,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
     private val setTimestampsImpl: (Path, FileTimestampUpdate, Boolean) -> Unit,
-    private val copyTimestamps: (Path, PosixStat, Path, Boolean, MetadataPreservationProfile) -> Unit,
-    private val copyTimestampsToHandle: (Path, PosixStat, Path, Int, MetadataPreservationProfile) -> Unit,
+    private val copyTimestamps: (Path, PosixStat, Path, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile,
+    private val copyTimestampsToHandle: (Path, PosixStat, Path, Int, MetadataPreservationProfile) -> MetadataPreservationProfile,
     private val moveNoReplace: (Path, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
@@ -1094,9 +1094,9 @@ internal class PosixFilesystemDelegate(
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) = memScoped {
+    ): MetadataPreservationProfile = memScoped {
         if (preservation.isEmpty) {
-            return@memScoped
+            return@memScoped MetadataPreservationProfile.NONE
         }
         val info = alloc<PosixStat>()
         val sourcePath = if (followSourceSymlinks) source else normalizeNofollowPath(source)
@@ -1109,23 +1109,26 @@ internal class PosixFilesystemDelegate(
         if (rc != 0) {
             val err = errno
             if (err == ENOENT || err == ENOTDIR) {
-                return@memScoped
+                return@memScoped MetadataPreservationProfile.NONE
             }
             throw errnoException("copy-metadata", source, err, targetPath = target)
         }
         if (entryTypeOf(info) != EntryType.FILE) {
-            return@memScoped
+            return@memScoped MetadataPreservationProfile.NONE
         }
 
+        var applied = MetadataPreservationProfile.NONE
         if (MetadataPreservationAspect.POSIX_MODE in preservation) {
             val permissionBits = info.st_mode.toInt() and 0x0FFF
             if (retryPosixIntCall { chmod(target.toString(), permissionBits.convert()) } != 0) {
                 throw errnoException("copy-metadata", source, targetPath = target)
             }
+            applied += MetadataPreservationAspect.POSIX_MODE
         }
         if (preservation.preservesAnyTimestamp) {
-            copyTimestamps(source, info, target, followTargetSymlinks, preservation)
+            applied += copyTimestamps(source, info, target, followTargetSymlinks, preservation)
         }
+        applied
     }
 
     fun copyFileMetadataToOpenHandle(
@@ -1135,24 +1138,26 @@ internal class PosixFilesystemDelegate(
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean {
-        val targetFd = posixFileDescriptorOf(targetHandle) ?: return false
+    ): MetadataPreservationProfile? {
+        val targetFd = posixFileDescriptorOf(targetHandle) ?: return null
         if (preservation.isEmpty) {
-            return true
+            return MetadataPreservationProfile.NONE
         }
 
-        withPosixCopySourceStat(source, sourceHandle, followSourceSymlinks) { sourceInfo ->
+        var applied = MetadataPreservationProfile.NONE
+        val copied = withPosixCopySourceStat(source, sourceHandle, followSourceSymlinks) { sourceInfo ->
             if (MetadataPreservationAspect.POSIX_MODE in preservation) {
                 val permissionBits = sourceInfo.st_mode.toInt() and 0x0FFF
                 if (retryPosixIntCall { kotlin_filesystem_posix_fchmod(targetFd, permissionBits) } != 0) {
                     throw errnoException("copy-metadata", source, targetPath = target)
                 }
+                applied += MetadataPreservationAspect.POSIX_MODE
             }
             if (preservation.preservesAnyTimestamp) {
-                copyTimestampsToHandle(source, sourceInfo, target, targetFd, preservation)
+                applied += copyTimestampsToHandle(source, sourceInfo, target, targetFd, preservation)
             }
         }
-        return true
+        return if (copied) applied else MetadataPreservationProfile.NONE
     }
 
     fun move(

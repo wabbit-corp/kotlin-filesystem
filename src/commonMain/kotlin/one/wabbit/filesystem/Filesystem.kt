@@ -51,6 +51,7 @@ enum class CopyMethod {
 data class CopyResult(
     val bytesCopied: Long,
     val method: CopyMethod,
+    val metadataPreservation: MetadataPreservationResult = MetadataPreservationResult.NONE,
 ) {
     init {
         require(bytesCopied >= 0L) {
@@ -360,6 +361,7 @@ data class FileMetadata(
     val type: EntryType,
     val size: Long? = null,
     val fileIdentity: FileIdentity? = null,
+    val allocation: FileAllocationInfo? = null,
     val createdAt: Instant? = null,
     val modifiedAt: Instant? = null,
     val accessedAt: Instant? = null,
@@ -369,6 +371,8 @@ data class FileMetadata(
     val owner: FileOwner? = null,
     val group: FileGroup? = null,
     val linkCount: Long? = null,
+    val posixFileFlags: PosixFileFlags? = null,
+    val windowsReparseMetadata: WindowsReparseMetadata? = null,
     val windowsReparseTag: Long? = null,
 ) {
     val exists: Boolean
@@ -512,10 +516,49 @@ data class FileTimestampUpdate(
  * It is not a content fingerprint, may be absent, and may change after delete/recreate,
  * atomic replace, copy, restore, or on providers/filesystems with weaker identity support.
  *
- * Do not parse [key].
+ * Do not parse [key]. Backends may optionally attach structured [objectId] details when the
+ * platform exposes stable same-file fields such as POSIX device/inode or a Windows file id.
  */
 data class FileIdentity(
     val key: String,
+    val objectId: FileObjectId? = null,
+)
+
+sealed interface FileObjectId
+
+data class PosixFileObjectId(
+    val deviceId: ULong,
+    val inode: ULong,
+) : FileObjectId
+
+data class WindowsFileObjectId(
+    val volumeSerialNumber: ULong,
+    val fileIdHex: String,
+) : FileObjectId
+
+data class FileAllocationInfo(
+    val allocatedSize: Long? = null,
+    val blockCount: Long? = null,
+    val isSparse: Boolean? = null,
+    val isCompressed: Boolean? = null,
+) {
+    init {
+        require(allocatedSize == null || allocatedSize >= 0L) {
+            "allocatedSize must be >= 0 when present, got $allocatedSize"
+        }
+        require(blockCount == null || blockCount >= 0L) {
+            "blockCount must be >= 0 when present, got $blockCount"
+        }
+    }
+}
+
+data class PosixFileFlags(
+    val rawBits: ULong,
+)
+
+data class WindowsReparseMetadata(
+    val tag: Long,
+    val isLinkLike: Boolean,
 )
 
 /**
@@ -577,6 +620,12 @@ data class MetadataPreservationProfile(
     operator fun plus(other: MetadataPreservationProfile): MetadataPreservationProfile =
         MetadataPreservationProfile(aspects + other.aspects)
 
+    operator fun minus(other: MetadataPreservationProfile): MetadataPreservationProfile =
+        MetadataPreservationProfile(aspects - other.aspects)
+
+    fun intersect(other: MetadataPreservationProfile): MetadataPreservationProfile =
+        MetadataPreservationProfile(aspects intersect other.aspects)
+
     companion object {
         val NONE = MetadataPreservationProfile()
 
@@ -621,6 +670,51 @@ internal val MetadataPreservationProfile.preservesAnyTimestamp: Boolean
         MetadataPreservationAspect.LAST_MODIFIED_TIME in this ||
             MetadataPreservationAspect.LAST_ACCESSED_TIME in this ||
             MetadataPreservationAspect.CREATION_TIME in this
+
+internal fun requestedTimestampPreservation(
+    preservation: MetadataPreservationProfile,
+    includeCreationTime: Boolean,
+): MetadataPreservationProfile {
+    var applied = MetadataPreservationProfile.NONE
+    if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) {
+        applied += MetadataPreservationAspect.LAST_MODIFIED_TIME
+    }
+    if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) {
+        applied += MetadataPreservationAspect.LAST_ACCESSED_TIME
+    }
+    if (includeCreationTime && MetadataPreservationAspect.CREATION_TIME in preservation) {
+        applied += MetadataPreservationAspect.CREATION_TIME
+    }
+    return applied
+}
+
+data class MetadataPreservationResult(
+    val requested: MetadataPreservationProfile,
+    val applied: MetadataPreservationProfile,
+) {
+    init {
+        require((applied.aspects - requested.aspects).isEmpty()) {
+            "applied preservation aspects must be a subset of requested aspects"
+        }
+    }
+
+    val unapplied: MetadataPreservationProfile
+        get() = requested - applied
+
+    val isEmpty: Boolean
+        get() = requested.isEmpty && applied.isEmpty
+
+    val isFullyApplied: Boolean
+        get() = requested == applied
+
+    companion object {
+        val NONE =
+            MetadataPreservationResult(
+                requested = MetadataPreservationProfile.NONE,
+                applied = MetadataPreservationProfile.NONE,
+            )
+    }
+}
 
 /**
  * Symlink handling policy for path-based APIs.
@@ -884,6 +978,7 @@ enum class AtomicReplaceMoveMode {
 data class AtomicReplaceResult(
     val moveMode: AtomicReplaceMoveMode,
     val attemptedAtomicMove: Boolean,
+    val metadataPreservation: MetadataPreservationResult = MetadataPreservationResult.NONE,
 ) {
     val usedAtomicMove: Boolean
         get() = moveMode == AtomicReplaceMoveMode.ATOMIC
@@ -1841,6 +1936,12 @@ interface FilesystemProvider {
         options: CopyOptions,
     ): Long
 
+    fun copyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): CopyResult
+
     fun copySparse(
         source: Path,
         target: Path,
@@ -2540,7 +2641,13 @@ object Filesystem {
         source: Path,
         target: Path,
         options: CopyOptions,
-    ): Long = copyPathResult(source, target, options, CopyTransferStrategy.BUFFERED).bytesCopied
+    ): Long = copyResult(source, target, options).bytesCopied
+
+    fun copyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.BUFFERED)
 
     /**
      * Copies file bytes while preserving sparse zero runs when possible.
@@ -3183,6 +3290,12 @@ object LocalFileSystem : FilesystemProvider {
         options: CopyOptions,
     ): Long = Filesystem.copy(source, target, options)
 
+    override fun copyResult(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): CopyResult = Filesystem.copyResult(source, target, options)
+
     override fun copySparse(
         source: Path,
         target: Path,
@@ -3564,7 +3677,7 @@ internal fun preserveCopiedFileMetadata(
             WritableFileHandle,
             Boolean,
             MetadataPreservationProfile,
-        ) -> Boolean = PlatformFilesystem::copyFileMetadataToOpenHandle,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
     copyFileMetadataByPath:
         (
             Path,
@@ -3572,12 +3685,12 @@ internal fun preserveCopiedFileMetadata(
             Boolean,
             Boolean,
             MetadataPreservationProfile,
-        ) -> Unit = PlatformFilesystem::copyFileMetadata,
-) {
+        ) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+): MetadataPreservationResult {
     if (preservation.isEmpty) {
-        return
+        return MetadataPreservationResult.NONE
     }
-    if (
+    val appliedByHandle =
         copyFileMetadataToOpenHandle(
             source,
             sourceHandle,
@@ -3586,15 +3699,22 @@ internal fun preserveCopiedFileMetadata(
             followSourceSymlinks,
             preservation,
         )
-    ) {
-        return
+    if (appliedByHandle != null) {
+        return MetadataPreservationResult(
+            requested = preservation,
+            applied = appliedByHandle.intersect(preservation),
+        )
     }
-    copyFileMetadataByPath(
-        source,
-        target,
-        followSourceSymlinks,
-        followTargetSymlinks,
-        preservation,
+    return MetadataPreservationResult(
+        requested = preservation,
+        applied =
+            copyFileMetadataByPath(
+                source,
+                target,
+                followSourceSymlinks,
+                followTargetSymlinks,
+                preservation,
+            ).intersect(preservation),
     )
 }
 
@@ -3824,8 +3944,8 @@ internal fun atomicReplaceImpl(
             WritableFileHandle,
             Boolean,
             MetadataPreservationProfile,
-        ) -> Boolean = PlatformFilesystem::copyFileMetadataToOpenHandle,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> Unit = PlatformFilesystem::copyFileMetadata,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -3867,6 +3987,7 @@ internal fun atomicReplaceImpl(
         }
     val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix)
     val tempPath = tempFile.path
+    var metadataResult = MetadataPreservationResult.NONE
     var failure: Throwable? = null
     var movedSuccessfully = false
     var replaceResult: AtomicReplaceResult? = null
@@ -3876,7 +3997,8 @@ internal fun atomicReplaceImpl(
                 writer(tempFile, tempPath)
                 tempFile.verifyPathStillMatches()
                 if (metadataPreservation.isNotEmpty && existingTargetMetadata.isRegularFile) {
-                    preserveCopiedFileMetadata(
+                    metadataResult =
+                        preserveCopiedFileMetadata(
                         source = target,
                         sourceHandle = null,
                         target = tempPath,
@@ -3910,7 +4032,7 @@ internal fun atomicReplaceImpl(
                 capability = filesystemCapabilities.atomicReplace,
                 fallback = options.atomicMoveFallback,
                 move = move,
-            )
+            ).copy(metadataPreservation = metadataResult)
         movedSuccessfully = true
         if (options.syncDirectory && filesystemCapabilities.directorySync.isAvailable) {
             directoriesToSyncForAtomicReplace(parent, createdDirectories)
@@ -4093,7 +4215,7 @@ private fun copyPathResult(
             truncateExisting = options.replaceExisting,
             followSymlinks = options.followTargetSymlinks,
         ).use { output ->
-            val result =
+            val bytesResult =
                 when (transferStrategy) {
                     CopyTransferStrategy.BUFFERED ->
                         CopyResult(
@@ -4111,18 +4233,21 @@ private fun copyPathResult(
                             input.copySparseTo(output, options.bufferSize)
                         }
                 }
-            if (metadataPreservation.isNotEmpty) {
-                preserveCopiedFileMetadata(
-                    source = source,
-                    sourceHandle = input,
-                    target = target,
-                    targetHandle = output,
-                    followSourceSymlinks = options.followSourceSymlinks,
-                    followTargetSymlinks = options.followTargetSymlinks,
-                    preservation = metadataPreservation,
-                )
-            }
-            result
+            val metadataResult =
+                if (metadataPreservation.isNotEmpty) {
+                    preserveCopiedFileMetadata(
+                        source = source,
+                        sourceHandle = input,
+                        target = target,
+                        targetHandle = output,
+                        followSourceSymlinks = options.followSourceSymlinks,
+                        followTargetSymlinks = options.followTargetSymlinks,
+                        preservation = metadataPreservation,
+                    )
+                } else {
+                    MetadataPreservationResult.NONE
+                }
+            bytesResult.copy(metadataPreservation = metadataResult)
         }
     }
 }
@@ -4180,16 +4305,27 @@ private fun copySymbolicLinkResult(
         targetIsDirectory = targetMetadata.takeIf { it.exists }?.isDirectory,
     )
     val metadataPreservation = options.effectiveMetadataPreservation
-    if (metadataPreservation.isNotEmpty) {
-        PlatformFilesystem.copyFileMetadata(
-            source = source,
-            target = target,
-            followSourceSymlinks = false,
-            followTargetSymlinks = false,
-            preservation = metadataPreservation,
-        )
-    }
-    return CopyResult(bytesCopied = 0L, method = CopyMethod.SYMLINK)
+    val metadataResult =
+        if (metadataPreservation.isNotEmpty) {
+            MetadataPreservationResult(
+                requested = metadataPreservation,
+                applied =
+                    PlatformFilesystem.copyFileMetadata(
+                        source = source,
+                        target = target,
+                        followSourceSymlinks = false,
+                        followTargetSymlinks = false,
+                        preservation = metadataPreservation,
+                    ).intersect(metadataPreservation),
+            )
+        } else {
+            MetadataPreservationResult.NONE
+        }
+    return CopyResult(
+        bytesCopied = 0L,
+        method = CopyMethod.SYMLINK,
+        metadataPreservation = metadataResult,
+    )
 }
 
 private fun validateTempNameFragment(
@@ -4644,7 +4780,7 @@ internal expect object PlatformFilesystem {
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    )
+    ): MetadataPreservationProfile
 
     fun copyFileMetadataToOpenHandle(
         source: Path,
@@ -4653,7 +4789,7 @@ internal expect object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean
+    ): MetadataPreservationProfile?
 
     fun cloneFileToOpenHandle(
         source: Path,

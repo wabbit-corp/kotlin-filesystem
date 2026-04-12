@@ -758,7 +758,8 @@ class FilesystemJvmTest {
                     null
                 }
 
-            Filesystem.copy(
+            val result =
+                Filesystem.copyResult(
                 source = Path(source.toString()),
                 target = target,
                 options =
@@ -767,12 +768,16 @@ class FilesystemJvmTest {
                             MetadataPreservationProfile.PERMISSIONS +
                                 MetadataPreservationProfile.LEGACY_TIMESTAMPS,
                     ),
-            )
+                )
 
             assertEquals("copy-with-metadata", Filesystem.readAllBytes(target).decodeToString())
             assertEquals(sourceTime.toMillis(), Files.getLastModifiedTime(java.nio.file.Path.of(target.toString())).toMillis())
+            assertTrue(MetadataPreservationAspect.LAST_MODIFIED_TIME in result.metadataPreservation.applied)
+            assertTrue(MetadataPreservationAspect.LAST_ACCESSED_TIME in result.metadataPreservation.applied)
+            assertTrue(MetadataPreservationAspect.CREATION_TIME in result.metadataPreservation.applied)
             if (sourcePermissions != null) {
                 assertEquals(sourcePermissions, Files.getPosixFilePermissions(java.nio.file.Path.of(target.toString())))
+                assertTrue(MetadataPreservationAspect.POSIX_MODE in result.metadataPreservation.applied)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -2170,7 +2175,8 @@ class FilesystemJvmTest {
         val targetHandle = TestFailureFileHandle()
         val calls = mutableListOf<String>()
 
-        preserveCopiedFileMetadata(
+        val result =
+            preserveCopiedFileMetadata(
             source = Path("/source.bin"),
             sourceHandle = sourceHandle,
             target = Path("/target.bin"),
@@ -2182,10 +2188,11 @@ class FilesystemJvmTest {
                 calls +=
                     "handle:$source->$target:${readable === sourceHandle}:${writable === targetHandle}:" +
                         "$followSourceSymlinks:${preservation == MetadataPreservationProfile.PERMISSIONS}"
-                true
+                MetadataPreservationProfile.PERMISSIONS
             },
             copyFileMetadataByPath = { _, _, _, _, _ ->
                 calls += "path"
+                MetadataPreservationProfile.NONE
             },
         )
 
@@ -2193,13 +2200,21 @@ class FilesystemJvmTest {
             listOf("handle:/source.bin->/target.bin:true:true:true:true"),
             calls,
         )
+        assertEquals(
+            MetadataPreservationResult(
+                requested = MetadataPreservationProfile.PERMISSIONS,
+                applied = MetadataPreservationProfile.PERMISSIONS,
+            ),
+            result,
+        )
     }
 
     @Test
     fun preserveCopiedFileMetadataFallsBackToPathCopyWhenHandleCopyIsUnavailable() {
         val calls = mutableListOf<String>()
 
-        preserveCopiedFileMetadata(
+        val result =
+            preserveCopiedFileMetadata(
             source = Path("/source.bin"),
             sourceHandle = null,
             target = Path("/target.bin"),
@@ -2209,18 +2224,26 @@ class FilesystemJvmTest {
             preservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS,
             copyFileMetadataToOpenHandle = { _, _, _, _, _, _ ->
                 calls += "handle"
-                false
+                null
             },
             copyFileMetadataByPath = { source, target, followSourceSymlinks, followTargetSymlinks, preservation ->
                 calls +=
                     "path:$source->$target:$followSourceSymlinks:$followTargetSymlinks:" +
                         "${preservation == MetadataPreservationProfile.LEGACY_TIMESTAMPS}"
+                MetadataPreservationProfile.TIMESTAMPS
             },
         )
 
         assertEquals(
             listOf("handle", "path:/source.bin->/target.bin:false:true:true"),
             calls,
+        )
+        assertEquals(
+            MetadataPreservationResult(
+                requested = MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                applied = MetadataPreservationProfile.TIMESTAMPS,
+            ),
+            result,
         )
     }
 
@@ -2323,7 +2346,8 @@ class FilesystemJvmTest {
         val temp = Path("/target/region/.r.0.5.mca.tmp")
         lateinit var tempHandle: AtomicReplaceTempFile
 
-        atomicReplaceImpl(
+        val result =
+            atomicReplaceImpl(
             target = target,
             options =
                 ReplaceOptions(
@@ -2420,10 +2444,11 @@ class FilesystemJvmTest {
                     "preserve-handle:$source->$replacementTemp:${sourceHandle == null}:" +
                         "${targetHandle === tempHandle}:$followSourceSymlinks:" +
                         "${preservation == MetadataPreservationProfile.PERMISSIONS}"
-                true
+                MetadataPreservationProfile.PERMISSIONS
             },
             copyFileMetadata = { _, _, _, _, _ ->
                 calls += "preserve-path"
+                MetadataPreservationProfile.NONE
             },
             move = { source, destination, _, _ ->
                 calls += "move:$source->$destination"
@@ -2444,6 +2469,7 @@ class FilesystemJvmTest {
             ),
             calls,
         )
+        assertEquals(MetadataPreservationProfile.PERMISSIONS, result.metadataPreservation.applied)
     }
 
     @Test
@@ -2782,6 +2808,7 @@ class FilesystemJvmTest {
                 val aspectNames = preservation.aspects.map { it.name }.sorted().joinToString(",")
                 calls +=
                     "preserve:$existingTarget->$replacementTemp:$followSourceSymlinks:$followTargetSymlinks:$aspectNames"
+                preservation
             },
             move = { source, destination, _, _ ->
                 calls += "move:$source->$destination"

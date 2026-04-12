@@ -109,7 +109,7 @@ internal actual object PlatformFilesystem {
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) {
+    ): MetadataPreservationProfile =
         delegate.copyFileMetadata(
             source,
             target,
@@ -117,7 +117,6 @@ internal actual object PlatformFilesystem {
             followTargetSymlinks,
             preservation,
         )
-    }
 
     actual fun copyFileMetadataToOpenHandle(
         source: Path,
@@ -126,7 +125,7 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean =
+    ): MetadataPreservationProfile? =
         delegate.copyFileMetadataToOpenHandle(
             source,
             sourceHandle,

@@ -15,12 +15,12 @@ Current feature set:
 
 - `pread`/`pwrite` style reads and writes with `Long` offsets
 - file sizing, truncation, and metadata queries
-- rich `FileMetadata` with timestamps, change time, POSIX mode bits, DOS attributes, owner/group hints, link count, weak file identity, and weak change stamps
+- rich `FileMetadata` with timestamps, change time, POSIX mode bits, DOS attributes, owner/group hints, link count, weak file identity, structured POSIX/Windows file IDs where available, allocation hints, and weak change stamps
 - weak file stamps and best-effort same-file detection
 - temp file and temp directory creation
 - open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers and best-effort no-symlink preflight open helpers
 - convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
-- sparse-aware `copySparse(...)` and best-effort `cloneOrCopy(...)` helpers with `CopyResult` reporting
+- `copyResult(...)`, sparse-aware `copySparseResult(...)`, and best-effort `cloneOrCopyResult(...)` helpers with `CopyResult` reporting
 - crash-safe temp-file replace with atomic rename where supported
 - file sync, data sync, and directory sync with explicit capability reporting
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
@@ -61,7 +61,8 @@ rejects that atomic move for the current path or filesystem:
 
 Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the caller needs to know
 which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
-was atomic or whether a non-atomic fallback was used after an atomic attempt.
+was atomic or whether a non-atomic fallback was used after an atomic attempt, and also reports the
+requested-vs-applied metadata preservation outcome for the temp-file replay phase.
 
 `ReplaceOptions.targetPathPolicy` is the symlink-sensitive replace knob. The default
 `REPLACE_PATH_ENTRY` matches actual rename/replace semantics: the library replaces the target
@@ -83,12 +84,14 @@ crash-safe replace semantics. Use `openAtomicAppend(...)` or `appendBytesAtomica
 need provider-backed append semantics instead of “compute EOF in user code.”
 
 `copy(...)` now has a `CopyOptions(...)` overload for best-effort metadata preservation via
-`metadataPreservation`, plus whole-path symlink rejection on source and target paths. The current
-implementation can preserve POSIX mode bits, the common DOS attribute set, modified/access
-timestamps, and creation time where the backend can actually set them.
+`metadataPreservation`, plus whole-path symlink rejection on source and target paths. Use
+`copyResult(...)` when the caller needs structured reporting about which requested preservation
+aspects were actually applied. The current implementation can preserve POSIX mode bits, the common
+DOS attribute set, modified/access timestamps, and creation time where the backend can actually set
+them.
 
-`copySparseResult(...)` and `cloneOrCopyResult(...)` return a `CopyResult` that reports whether
-the data path was:
+`copyResult(...)`, `copySparseResult(...)`, and `cloneOrCopyResult(...)` return a `CopyResult` that
+reports whether the data path was:
 
 - `BUFFERED` for a plain byte copy
 - `SPARSE_AWARE` for a zero-run-skipping sparse-aware copy
@@ -106,12 +109,17 @@ straight to the sparse-aware fallback and still report that honestly through `Co
 - `FileMetadata.owner` and `FileMetadata.group` as read-only best-effort identity hints
 - `FileMetadata.linkCount` and `FileMetadata.changedAt` where the backend can report them
 - `FileMetadata.timestamps` as a grouped view over created/modified/accessed/changed time
+- `FileMetadata.fileIdentity.objectId` for structured POSIX device/inode and Windows volume/file-id pairs where the backend can expose them
+- `FileMetadata.allocation` for allocated-size/block-count and sparse/compressed hints where the backend can expose them
+- `FileMetadata.posixFileFlags` on Apple platforms
+- `FileMetadata.windowsReparseMetadata` on native Windows
 
 Public mutation is intentionally narrower than inspection:
 
 - `setTimestamps(...)` is available on all backends, but support for individual fields is backend-dependent
 - `setPosixPermissions(...)` is supported on POSIX and JVM/Android providers with a POSIX view
 - `setDosAttributes(...)` is supported on Windows and JVM/Android providers with a DOS view
+- `CopyResult.metadataPreservation` and `AtomicReplaceResult.metadataPreservation` report which requested preservation aspects were actually applied instead of silently implying success
 - advanced preservation categories such as owner/group, ACLs, security descriptors, xattrs,
   file flags, and Windows reparse metadata are now expressible in the API but remain
   backend-dependent future work

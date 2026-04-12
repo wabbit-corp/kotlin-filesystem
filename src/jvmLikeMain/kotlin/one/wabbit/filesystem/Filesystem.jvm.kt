@@ -412,9 +412,9 @@ internal class JvmFilesystemDelegate(
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) {
+    ): MetadataPreservationProfile {
         if (preservation.isEmpty) {
-            return
+            return MetadataPreservationProfile.NONE
         }
 
         val sourcePath = nioPathOf(source)
@@ -430,14 +430,15 @@ internal class JvmFilesystemDelegate(
                 )
             } catch (e: Exception) {
                 if (isMissingStatException(e)) {
-                    return
+                    return MetadataPreservationProfile.NONE
                 }
                 throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
             }
         if (!attributes.isRegularFile) {
-            return
+            return MetadataPreservationProfile.NONE
         }
 
+        var applied = MetadataPreservationProfile.NONE
         try {
             if (MetadataPreservationAspect.POSIX_MODE in preservation) {
                 val sourcePosix =
@@ -454,6 +455,7 @@ internal class JvmFilesystemDelegate(
                     )
                 if (sourcePosix != null && destinationPosix != null) {
                     destinationPosix.setPermissions(sourcePosix.readAttributes().permissions())
+                    applied += MetadataPreservationAspect.POSIX_MODE
                 }
             }
 
@@ -476,6 +478,7 @@ internal class JvmFilesystemDelegate(
                     destinationDos.setHidden(sourceDosAttributes.isHidden)
                     destinationDos.setSystem(sourceDosAttributes.isSystem)
                     destinationDos.setArchive(sourceDosAttributes.isArchive)
+                    applied += MetadataPreservationAspect.DOS_ATTRIBUTES
                 }
             }
 
@@ -497,10 +500,22 @@ internal class JvmFilesystemDelegate(
                         MetadataPreservationAspect.CREATION_TIME in preservation
                     },
                 )
+                if (targetBasic != null) {
+                    if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) {
+                        applied += MetadataPreservationAspect.LAST_MODIFIED_TIME
+                    }
+                    if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) {
+                        applied += MetadataPreservationAspect.LAST_ACCESSED_TIME
+                    }
+                    if (MetadataPreservationAspect.CREATION_TIME in preservation) {
+                        applied += MetadataPreservationAspect.CREATION_TIME
+                    }
+                }
             }
         } catch (e: Exception) {
             throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
         }
+        return applied
     }
 
     fun copyFileMetadataToOpenHandle(
@@ -510,10 +525,10 @@ internal class JvmFilesystemDelegate(
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean {
+    ): MetadataPreservationProfile? {
         // Public JDK APIs expose attribute views by path, not by FileChannel/FileDescriptor.
         // Keep the common helper honest: JVM-like backends currently degrade to path-based replay.
-        return false
+        return null
     }
 
     fun cloneFileToOpenHandle(

@@ -943,6 +943,10 @@ class FilesystemPosixTest {
             assertNotNull(metadata.linkCount)
             assertTrue(assertNotNull(metadata.linkCount) >= 1L)
             assertNotNull(metadata.changedAt)
+            assertTrue(assertNotNull(metadata.fileIdentity?.objectId) is PosixFileObjectId)
+            assertNotNull(metadata.allocation)
+            assertNotNull(assertNotNull(metadata.allocation).allocatedSize)
+            assertNotNull(assertNotNull(metadata.allocation).blockCount)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

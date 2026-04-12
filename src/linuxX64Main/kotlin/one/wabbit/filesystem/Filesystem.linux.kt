@@ -128,7 +128,7 @@ internal actual object PlatformFilesystem {
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) {
+    ): MetadataPreservationProfile =
         delegate.copyFileMetadata(
             source,
             target,
@@ -136,7 +136,6 @@ internal actual object PlatformFilesystem {
             followTargetSymlinks,
             preservation,
         )
-    }
 
     actual fun copyFileMetadataToOpenHandle(
         source: Path,
@@ -145,7 +144,7 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean =
+    ): MetadataPreservationProfile? =
         delegate.copyFileMetadataToOpenHandle(
             source,
             sourceHandle,
@@ -240,11 +239,17 @@ private fun linuxMetadata(
     followSymlinks: Boolean,
 ): FileMetadata {
     val type = entryTypeOf(stat)
+    val logicalSize = logicalMetadataSize(type, stat.st_size)
     return FileMetadata(
         path = path,
         type = type,
-        size = logicalMetadataSize(type, stat.st_size),
-        fileIdentity = FileIdentity("linux:${stat.st_dev}:${stat.st_ino}"),
+        size = logicalSize,
+        fileIdentity =
+            FileIdentity(
+                key = "linux:${stat.st_dev}:${stat.st_ino}",
+                objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
+            ),
+        allocation = posixAllocationInfo(stat.st_blocks.toLong(), logicalSize),
         createdAt = linuxCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec),
         accessedAt = instantOrNull(stat.st_atim.tv_sec, stat.st_atim.tv_nsec),
@@ -296,12 +301,12 @@ private fun linuxCopyTimestamps(
     target: Path,
     followTargetSymlinks: Boolean,
     preservation: MetadataPreservationProfile,
-) {
+): MetadataPreservationProfile {
     if (
         MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
         MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
     ) {
-        return
+        return MetadataPreservationProfile.NONE
     }
     val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
     if (
@@ -320,6 +325,7 @@ private fun linuxCopyTimestamps(
     ) {
         throw errnoException("copy-metadata", source, targetPath = target)
     }
+    return requestedTimestampPreservation(preservation, includeCreationTime = false)
 }
 
 private fun linuxCopyTimestampsToHandle(
@@ -328,12 +334,12 @@ private fun linuxCopyTimestampsToHandle(
     target: Path,
     targetFd: Int,
     preservation: MetadataPreservationProfile,
-) {
+): MetadataPreservationProfile {
     if (
         MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
         MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
     ) {
-        return
+        return MetadataPreservationProfile.NONE
     }
     if (
         retryPosixIntCall {
@@ -350,6 +356,22 @@ private fun linuxCopyTimestampsToHandle(
     ) {
         throw errnoException("copy-metadata", source, targetPath = target)
     }
+    return requestedTimestampPreservation(preservation, includeCreationTime = false)
+}
+
+private fun posixAllocationInfo(
+    blockCount: Long?,
+    logicalSize: Long?,
+): FileAllocationInfo? {
+    if (blockCount == null || blockCount < 0L) {
+        return null
+    }
+    val allocatedSize = blockCount * 512L
+    return FileAllocationInfo(
+        allocatedSize = allocatedSize,
+        blockCount = blockCount,
+        isSparse = logicalSize?.let { allocatedSize < it },
+    )
 }
 
 private fun linuxSetTimestamps(

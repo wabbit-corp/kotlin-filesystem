@@ -136,7 +136,7 @@ internal actual object PlatformFilesystem {
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ) {
+    ): MetadataPreservationProfile =
         delegate.copyFileMetadata(
             source,
             target,
@@ -144,7 +144,6 @@ internal actual object PlatformFilesystem {
             followTargetSymlinks,
             preservation,
         )
-    }
 
     actual fun copyFileMetadataToOpenHandle(
         source: Path,
@@ -153,7 +152,7 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
         preservation: MetadataPreservationProfile,
-    ): Boolean =
+    ): MetadataPreservationProfile? =
         delegate.copyFileMetadataToOpenHandle(
             source,
             sourceHandle,
@@ -224,11 +223,17 @@ private fun appleMetadata(
     followSymlinks: Boolean,
 ): FileMetadata {
     val type = entryTypeOf(stat)
+    val logicalSize = logicalMetadataSize(type, stat.st_size)
     return FileMetadata(
         path = path,
         type = type,
-        size = logicalMetadataSize(type, stat.st_size),
-        fileIdentity = FileIdentity("apple:${stat.st_dev}:${stat.st_ino}"),
+        size = logicalSize,
+        fileIdentity =
+            FileIdentity(
+                key = "apple:${stat.st_dev}:${stat.st_ino}",
+                objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
+            ),
+        allocation = appleAllocationInfo(stat.st_blocks.toLong(), logicalSize),
         createdAt = appleCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtimespec.tv_sec, stat.st_mtimespec.tv_nsec),
         accessedAt = instantOrNull(stat.st_atimespec.tv_sec, stat.st_atimespec.tv_nsec),
@@ -237,6 +242,7 @@ private fun appleMetadata(
         owner = FileOwner(id = stat.st_uid.toLong()),
         group = FileGroup(id = stat.st_gid.toLong()),
         linkCount = stat.st_nlink.toLong(),
+        posixFileFlags = PosixFileFlags(stat.st_flags.toULong()),
     )
 }
 
@@ -251,12 +257,12 @@ private fun appleCopyTimestamps(
     target: Path,
     followTargetSymlinks: Boolean,
     preservation: MetadataPreservationProfile,
-) = memScoped {
+): MetadataPreservationProfile = memScoped {
     if (
         MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
         MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
     ) {
-        return@memScoped
+        return@memScoped MetadataPreservationProfile.NONE
     }
     val times = allocArray<timespec>(2)
     times[0].tv_sec = stat.st_atimespec.tv_sec
@@ -274,6 +280,7 @@ private fun appleCopyTimestamps(
     if (retryPosixIntCall { utimensat(AT_FDCWD, targetPath.toString(), times, flags) } != 0) {
         throw errnoException("copy-metadata", source, targetPath = target)
     }
+    requestedTimestampPreservation(preservation, includeCreationTime = false)
 }
 
 private fun appleCopyTimestampsToHandle(
@@ -282,12 +289,12 @@ private fun appleCopyTimestampsToHandle(
     target: Path,
     targetFd: Int,
     preservation: MetadataPreservationProfile,
-) {
+): MetadataPreservationProfile {
     if (
         MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation &&
         MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation
     ) {
-        return
+        return MetadataPreservationProfile.NONE
     }
     if (
         retryPosixIntCall {
@@ -304,6 +311,22 @@ private fun appleCopyTimestampsToHandle(
     ) {
         throw errnoException("copy-metadata", source, targetPath = target)
     }
+    return requestedTimestampPreservation(preservation, includeCreationTime = false)
+}
+
+private fun appleAllocationInfo(
+    blockCount: Long?,
+    logicalSize: Long?,
+): FileAllocationInfo? {
+    if (blockCount == null || blockCount < 0L) {
+        return null
+    }
+    val allocatedSize = blockCount * 512L
+    return FileAllocationInfo(
+        allocatedSize = allocatedSize,
+        blockCount = blockCount,
+        isSparse = logicalSize?.let { allocatedSize < it },
+    )
 }
 
 private fun appleSetTimestamps(
