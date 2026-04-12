@@ -64,13 +64,16 @@ internal actual object PlatformFilesystem {
         directory: Path,
         prefix: String,
         suffix: String,
-    ): AtomicReplaceTempFile = delegate.createAtomicReplaceTempFile(directory, prefix, suffix)
+        creationAttributes: CreationAttributes,
+    ): AtomicReplaceTempFile =
+        delegate.createAtomicReplaceTempFile(directory, prefix, suffix, creationAttributes)
 
     actual fun openAtomicAppend(
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
-    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks)
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
 
     actual fun tempDirectory(): Path = delegate.tempDirectory()
 
@@ -103,8 +106,11 @@ internal actual object PlatformFilesystem {
         delegate.setDosAttributes(path, attributes, followSymlinks)
     }
 
-    actual fun createDirectory(path: Path) {
-        delegate.createDirectory(path)
+    actual fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes,
+    ) {
+        delegate.createDirectory(path, creationAttributes)
     }
 
     actual fun listEach(
@@ -114,11 +120,19 @@ internal actual object PlatformFilesystem {
         delegate.listEach(path, emit)
     }
 
-    actual fun createTempFile(directory: Path, prefix: String, suffix: String): Path =
-        delegate.createTempFile(directory, prefix, suffix)
+    actual fun createTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path = delegate.createTempFile(directory, prefix, suffix, creationAttributes)
 
-    actual fun createTempDirectory(directory: Path, prefix: String, suffix: String): Path =
-        delegate.createTempDirectory(directory, prefix, suffix)
+    actual fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path = delegate.createTempDirectory(directory, prefix, suffix, creationAttributes)
 
     actual fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?) {
         delegate.createSymbolicLink(link, target, targetIsDirectory)

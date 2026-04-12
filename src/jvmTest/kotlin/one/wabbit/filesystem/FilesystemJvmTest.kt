@@ -5094,6 +5094,105 @@ private class TestFailureMappedRegion(
     }
 
     @Test
+    fun openCreateNewCanApplyRequestedPosixPermissions() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-open-create-permissions-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val file = Path(tempDir.resolve("region.bin").toString())
+
+            Filesystem.openWriteOnly(
+                path = file,
+                createNew = true,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+            ).use { handle ->
+                handle.writeAllBytes("payload".encodeToByteArray())
+            }
+
+            assertEquals(0x180, assertNotNull(Filesystem.stat(file).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createDirectoryCanApplyRequestedPosixPermissions() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-directory-create-permissions-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val directory = Path(tempDir.resolve("region").toString())
+
+            Filesystem.createDirectory(
+                directory,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+            )
+
+            assertEquals(0x1C0, assertNotNull(Filesystem.stat(directory).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tempCreationCanApplyRequestedPosixPermissions() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-temp-create-permissions-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val parent = Path(tempDir.toString())
+
+            val tempFile =
+                Filesystem.createTempFile(
+                    directory = parent,
+                    prefix = "region-",
+                    suffix = ".tmp",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                )
+            val tempDirectory =
+                Filesystem.createTempDirectory(
+                    directory = parent,
+                    prefix = "dimension-",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+                )
+
+            assertEquals(0x180, assertNotNull(Filesystem.stat(tempFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x1C0, assertNotNull(Filesystem.stat(tempDirectory).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicReplaceCanApplyRequestedTempPosixPermissionsForNewTargets() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-atomic-replace-create-permissions-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val target = Path(tempDir.resolve("region.bin").toString())
+
+            Filesystem.atomicReplace(
+                target = target,
+                options =
+                    ReplaceOptions(
+                        metadataPreservation = MetadataPreservationProfile.NONE,
+                        tempCreationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                    ),
+            ) { handle, _ ->
+                handle.writeAllBytes("payload".encodeToByteArray())
+            }
+
+            assertEquals(0x180, assertNotNull(Filesystem.stat(target).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun jvmMetadataDosSetterUpdatesDosMetadataWhenSupported() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-dos-metadata-")
         try {

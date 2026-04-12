@@ -120,6 +120,7 @@ import platform.windows.PAGE_WRITECOPY
 import platform.windows.ReadFile
 import platform.windows.ReplaceFileW
 import platform.windows.RemoveDirectoryW
+import platform.windows.SECURITY_ATTRIBUTES
 import platform.windows.SetEndOfFile
 import platform.windows.SetFileInformationByHandle
 import platform.windows.SetFilePointerEx
@@ -229,6 +230,32 @@ private val WINDOWS_SETTABLE_DOS_ATTRIBUTE_MASK: UInt =
 @Suppress("DEPRECATION")
 private val WINDOWS_FILE_BASIC_INFO_CLASS: FILE_INFO_BY_HANDLE_CLASS = platform.windows._FILE_INFO_BY_HANDLE_CLASS.byValue(0u)
 
+private inline fun <T> withWindowsCreationSecurityAttributes(
+    path: Path,
+    creationAttributes: CreationAttributes,
+    operation: String,
+    block: (CPointer<SECURITY_ATTRIBUTES>?) -> T,
+): T {
+    if (creationAttributes.posixPermissions != null) {
+        throw FilesystemException(
+            "POSIX permissions are not supported on native Windows create-time attributes for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    }
+    val descriptor = creationAttributes.windowsSecurityDescriptor ?: return block(null)
+    return memScoped {
+        val securityAttributes = alloc<SECURITY_ATTRIBUTES>()
+        securityAttributes.nLength = sizeOf<SECURITY_ATTRIBUTES>().convert()
+        securityAttributes.bInheritHandle = 0
+        descriptor.selfRelativeBytes.usePinned { pinned ->
+            securityAttributes.lpSecurityDescriptor = pinned.addressOf(0).reinterpret()
+            block(securityAttributes.ptr)
+        }
+    }
+}
+
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
 
@@ -306,18 +333,20 @@ internal actual object PlatformFilesystem {
                 else -> OPEN_EXISTING
             }
         val handle =
-            CreateFileW(
-                windowsPath(path),
-                desiredAccess.toUInt(),
-                WINDOWS_FILE_SHARE_MODE,
-                null,
-                creationDisposition.toUInt(),
-                (
-                    FILE_ATTRIBUTE_NORMAL.toLong() or
-                        (if (!options.followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
-                ).toUInt(),
-                null,
-            )
+            withWindowsCreationSecurityAttributes(path, options.creationAttributes, "open") { securityAttributes ->
+                CreateFileW(
+                    windowsPath(path),
+                    desiredAccess.toUInt(),
+                    WINDOWS_FILE_SHARE_MODE,
+                    securityAttributes,
+                    creationDisposition.toUInt(),
+                    (
+                        FILE_ATTRIBUTE_NORMAL.toLong() or
+                            (if (!options.followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+                    ).toUInt(),
+                    null,
+                )
+            }
         if (isInvalidHandle(handle)) {
             val error = GetLastError()
             classifyWindowsOpenFailure(path, options, error, operation = "open")?.let { throw it }
@@ -353,19 +382,22 @@ internal actual object PlatformFilesystem {
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): AtomicReplaceTempFile {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
             val handle =
-                CreateFileW(
-                    windowsPath(candidate),
-                    (GENERIC_READ.toLong() or GENERIC_WRITE.toLong()).toUInt(),
-                    WINDOWS_FILE_SHARE_MODE,
-                    null,
-                    CREATE_NEW.toUInt(),
-                    FILE_ATTRIBUTE_NORMAL.toUInt(),
-                    null,
-                )
+                withWindowsCreationSecurityAttributes(candidate, creationAttributes, "create-temp") { securityAttributes ->
+                    CreateFileW(
+                        windowsPath(candidate),
+                        (GENERIC_READ.toLong() or GENERIC_WRITE.toLong()).toUInt(),
+                        WINDOWS_FILE_SHARE_MODE,
+                        securityAttributes,
+                        CREATE_NEW.toUInt(),
+                        FILE_ATTRIBUTE_NORMAL.toUInt(),
+                        null,
+                    )
+                }
             if (!isInvalidHandle(handle)) {
                 val typedHandle = handle!!
                 try {
@@ -397,26 +429,33 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
         val creationDisposition = if (create) OPEN_ALWAYS else OPEN_EXISTING
         val handle =
-            CreateFileW(
-                windowsPath(path),
-                FILE_APPEND_DATA.toUInt(),
-                WINDOWS_FILE_SHARE_MODE,
-                null,
-                creationDisposition.toUInt(),
-                (
-                    FILE_ATTRIBUTE_NORMAL.toLong() or
-                        (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
-                ).toUInt(),
-                null,
-            )
+            withWindowsCreationSecurityAttributes(path, creationAttributes, "open-atomic-append") { securityAttributes ->
+                CreateFileW(
+                    windowsPath(path),
+                    FILE_APPEND_DATA.toUInt(),
+                    WINDOWS_FILE_SHARE_MODE,
+                    securityAttributes,
+                    creationDisposition.toUInt(),
+                    (
+                        FILE_ATTRIBUTE_NORMAL.toLong() or
+                            (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+                    ).toUInt(),
+                    null,
+                )
+            }
         if (isInvalidHandle(handle)) {
             val error = GetLastError()
             classifyWindowsOpenFailure(
                 path,
-                OpenOptions.writeOnly(create = create, followSymlinks = followSymlinks),
+                OpenOptions.writeOnly(
+                    create = create,
+                    followSymlinks = followSymlinks,
+                    creationAttributes = creationAttributes,
+                ),
                 error,
                 operation = "open-atomic-append",
             )
@@ -524,8 +563,14 @@ internal actual object PlatformFilesystem {
         }
     }
 
-    actual fun createDirectory(path: Path) {
-        if (CreateDirectoryW(windowsPath(path), null) != 0) {
+    actual fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes,
+    ) {
+        if (withWindowsCreationSecurityAttributes(path, creationAttributes, "mkdir") { securityAttributes ->
+                CreateDirectoryW(windowsPath(path), securityAttributes)
+            } != 0
+        ) {
             return
         }
         throw windowsException("mkdir", path, GetLastError())
@@ -571,19 +616,22 @@ internal actual object PlatformFilesystem {
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
             val handle =
-                CreateFileW(
-                    windowsPath(candidate),
-                    (GENERIC_READ.toLong() or GENERIC_WRITE.toLong()).toUInt(),
-                    WINDOWS_FILE_SHARE_MODE,
-                    null,
-                    CREATE_NEW.toUInt(),
-                    FILE_ATTRIBUTE_NORMAL.toUInt(),
-                    null,
-                )
+                withWindowsCreationSecurityAttributes(candidate, creationAttributes, "create-temp") { securityAttributes ->
+                    CreateFileW(
+                        windowsPath(candidate),
+                        (GENERIC_READ.toLong() or GENERIC_WRITE.toLong()).toUInt(),
+                        WINDOWS_FILE_SHARE_MODE,
+                        securityAttributes,
+                        CREATE_NEW.toUInt(),
+                        FILE_ATTRIBUTE_NORMAL.toUInt(),
+                        null,
+                    )
+                }
             if (!isInvalidHandle(handle)) {
                 CloseHandle(handle)
                 return candidate
@@ -606,10 +654,15 @@ internal actual object PlatformFilesystem {
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            if (CreateDirectoryW(windowsPath(candidate), null) != 0) {
+            if (
+                withWindowsCreationSecurityAttributes(candidate, creationAttributes, "create-temp-directory") { securityAttributes ->
+                    CreateDirectoryW(windowsPath(candidate), securityAttributes)
+                } != 0
+            ) {
                 return candidate
             }
             val error = GetLastError()
@@ -1084,7 +1137,7 @@ private class WindowsDirectoryHandle(
     override fun createDirectory(name: Path) {
         checkOpen()
         ensurePathFallbackStillMatches("mkdir")
-        PlatformFilesystem.createDirectory(directoryEntryPath(path, name))
+        PlatformFilesystem.createDirectory(directoryEntryPath(path, name), CreationAttributes.NONE)
     }
 
     override fun sync() {

@@ -729,6 +729,7 @@ internal class PosixFilesystemDelegate(
         path: Path,
         options: OpenOptions,
     ): FileHandle {
+        val creationMode = posixCreationMode(path, options.creationAttributes, "open", DEFAULT_FILE_MODE)
         val flags =
             (when {
                 options.read && options.write -> O_RDWR
@@ -741,7 +742,7 @@ internal class PosixFilesystemDelegate(
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
 
         val fd = openPosixDescriptorWithCloseOnExec(path, flags, operation = "open") { openFlags ->
-            posixOpen(path.toString(), openFlags, DEFAULT_FILE_MODE)
+            posixOpen(path.toString(), openFlags, creationMode)
         }
         if (fd < 0) {
             val err = errno
@@ -777,6 +778,7 @@ internal class PosixFilesystemDelegate(
     ): PosixRawFileHandle {
         val syscallPath = if (options.followSymlinks) path else normalizeNofollowRawPath(path)
         val displayPath = Path(syscallPath.toString())
+        val creationMode = posixCreationMode(displayPath, options.creationAttributes, "open", DEFAULT_FILE_MODE)
         val flags =
             (when {
                 options.read && options.write -> O_RDWR
@@ -795,7 +797,7 @@ internal class PosixFilesystemDelegate(
                         kotlin_filesystem_posix_at_fdcwd(),
                         rawPath.reinterpret(),
                         openFlags,
-                        DEFAULT_FILE_MODE,
+                        creationMode,
                     )
                 }
             }
@@ -834,7 +836,9 @@ internal class PosixFilesystemDelegate(
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
+        val creationMode = posixCreationMode(path, creationAttributes, "open-atomic-append", DEFAULT_FILE_MODE)
         val flags =
             O_WRONLY or
                 O_APPEND or
@@ -843,7 +847,7 @@ internal class PosixFilesystemDelegate(
 
         val fd =
             openPosixDescriptorWithCloseOnExec(path, flags, operation = "open-atomic-append") { openFlags ->
-                posixOpen(path.toString(), openFlags, DEFAULT_FILE_MODE)
+                posixOpen(path.toString(), openFlags, creationMode)
             }
         if (fd < 0) {
             val err = errno
@@ -1016,8 +1020,12 @@ internal class PosixFilesystemDelegate(
         )
     }
 
-    fun createDirectory(path: Path) {
-        if (retryPosixIntCall { posixMkdir(path.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+    fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes,
+    ) {
+        val creationMode = posixCreationMode(path, creationAttributes, "mkdir", DEFAULT_DIRECTORY_MODE)
+        if (retryPosixIntCall { posixMkdir(path.toString(), creationMode.convert()) } == 0) {
             return
         }
         throw errnoException("mkdir", path, errno)
@@ -1048,8 +1056,10 @@ internal class PosixFilesystemDelegate(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path {
-        val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp")
+        val (candidate, fd) =
+            createPosixTempDescriptor(directory, prefix, suffix, creationAttributes, operation = "create-temp")
         if (posixClose(fd) != 0) {
             val err = errno
             retryPosixIntCall { remove(candidate.toString()) }
@@ -1062,8 +1072,10 @@ internal class PosixFilesystemDelegate(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): AtomicReplaceTempFile {
-        val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp")
+        val (candidate, fd) =
+            createPosixTempDescriptor(directory, prefix, suffix, creationAttributes, operation = "create-temp")
         try {
             val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
             return PosixAtomicReplaceTempFile(
@@ -1080,13 +1092,23 @@ internal class PosixFilesystemDelegate(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path {
         if (suffix.isEmpty()) {
-            return createPosixTempDirectoryWithoutSuffix(directory, prefix)
+            return createPosixTempDirectoryWithoutSuffix(directory, prefix, creationAttributes)
         }
+        val creationMode =
+            posixCreationMode(directory, creationAttributes, "create-temp-directory", DEFAULT_DIRECTORY_MODE)
 
         repeat(128) {
-            val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp-directory")
+            val (candidate, fd) =
+                createPosixTempDescriptor(
+                    directory,
+                    prefix,
+                    suffix,
+                    creationAttributes,
+                    operation = "create-temp-directory",
+                )
             var closeError: FilesystemException? = null
             if (posixClose(fd) != 0) {
                 closeError = errnoException("close", candidate, errno)
@@ -1100,7 +1122,7 @@ internal class PosixFilesystemDelegate(
             }
             closeError?.let { throw it }
 
-            if (retryPosixIntCall { posixMkdir(candidate.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+            if (retryPosixIntCall { posixMkdir(candidate.toString(), creationMode.convert()) } == 0) {
                 return candidate
             }
             if (errno != EEXIST) {
@@ -3023,8 +3045,10 @@ private fun createPosixTempDescriptor(
     directory: Path,
     prefix: String,
     suffix: String,
+    creationAttributes: CreationAttributes,
     operation: String,
 ): Pair<Path, Int> {
+    val requestedPermissions = validatePosixCreationAttributes(directory, creationAttributes, operation)
     val template = posixTempTemplateBuffer(directory, prefix, suffix)
     val templatePath = posixTempTemplatePath(directory, prefix, suffix)
     val fd =
@@ -3047,6 +3071,15 @@ private fun createPosixTempDescriptor(
     val candidate = posixTempTemplateResultPath(template)
     try {
         ensurePosixCloseOnExec(candidate, fd, operation)
+        if (requestedPermissions != null) {
+            val chmodResult =
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_fchmod(fd, requestedPermissions.modeBits.convert())
+                }
+            if (chmodResult != 0) {
+                throw errnoException(operation, candidate, errno)
+            }
+        }
         return candidate to fd
     } catch (t: Throwable) {
         posixClose(fd)
@@ -3055,10 +3088,35 @@ private fun createPosixTempDescriptor(
     }
 }
 
+private fun posixCreationMode(
+    path: Path,
+    creationAttributes: CreationAttributes,
+    operation: String,
+    defaultMode: Int,
+): Int = validatePosixCreationAttributes(path, creationAttributes, operation)?.modeBits ?: defaultMode
+
+private fun validatePosixCreationAttributes(
+    path: Path,
+    creationAttributes: CreationAttributes,
+    operation: String,
+): PosixPermissions? {
+    if (creationAttributes.windowsSecurityDescriptor != null) {
+        throw FilesystemException(
+            "Windows security descriptors are not supported on this POSIX backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    }
+    return creationAttributes.posixPermissions
+}
+
 private fun createPosixTempDirectoryWithoutSuffix(
     directory: Path,
     prefix: String,
+    creationAttributes: CreationAttributes,
 ): Path {
+    val requestedPermissions = validatePosixCreationAttributes(directory, creationAttributes, "create-temp-directory")
     val template = posixTempTemplateBuffer(directory, prefix, suffix = "")
     val templatePath = posixTempTemplatePath(directory, prefix, suffix = "")
     val result =
@@ -3070,7 +3128,16 @@ private fun createPosixTempDirectoryWithoutSuffix(
     if (result != 0) {
         throw errnoException("create-temp-directory", templatePath)
     }
-    return posixTempTemplateResultPath(template)
+    val candidate = posixTempTemplateResultPath(template)
+    if (requestedPermissions != null) {
+        val chmodResult = retryPosixIntCall { chmod(candidate.toString(), requestedPermissions.modeBits.convert()) }
+        if (chmodResult != 0) {
+            val err = errno
+            retryPosixIntCall { remove(candidate.toString()) }
+            throw errnoException("create-temp-directory", candidate, err)
+        }
+    }
+    return candidate
 }
 
 private fun posixTempTemplatePath(

@@ -511,6 +511,37 @@ data class PosixPermissions(
         get() = (modeBits and 0x001) != 0
 }
 
+data class WindowsSecurityDescriptor(
+    val selfRelativeBytes: ByteArray,
+) {
+    init {
+        require(selfRelativeBytes.isNotEmpty()) {
+            "Windows security descriptor must not be empty"
+        }
+    }
+}
+
+data class CreationAttributes(
+    val posixPermissions: PosixPermissions? = null,
+    val windowsSecurityDescriptor: WindowsSecurityDescriptor? = null,
+) {
+    init {
+        require(posixPermissions == null || windowsSecurityDescriptor == null) {
+            "CreationAttributes cannot combine POSIX permissions with a Windows security descriptor"
+        }
+    }
+
+    val isEmpty: Boolean
+        get() = posixPermissions == null && windowsSecurityDescriptor == null
+
+    val isNotEmpty: Boolean
+        get() = !isEmpty
+
+    companion object {
+        val NONE: CreationAttributes = CreationAttributes()
+    }
+}
+
 data class DosFileAttributes(
     val readOnly: Boolean = false,
     val hidden: Boolean = false,
@@ -900,6 +931,7 @@ data class OpenOptions(
     val createNew: Boolean = false,
     val truncateExisting: Boolean = false,
     val symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    val creationAttributes: CreationAttributes = CreationAttributes.NONE,
 ) {
     init {
         require(read || write) {
@@ -913,6 +945,9 @@ data class OpenOptions(
         }
         require(!truncateExisting || write) {
             "truncateExisting requires write access."
+        }
+        require(create || createNew || creationAttributes.isEmpty) {
+            "creationAttributes require create or createNew."
         }
         requireNoCopyLinkItself(symlinkPolicy, "OpenOptions.symlinkPolicy")
     }
@@ -937,6 +972,7 @@ data class OpenOptions(
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
             symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+            creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
                 read = true,
@@ -945,6 +981,7 @@ data class OpenOptions(
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
             )
 
         fun readWrite(
@@ -952,6 +989,7 @@ data class OpenOptions(
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
             followSymlinks: Boolean,
+            creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
                 read = true,
@@ -960,6 +998,7 @@ data class OpenOptions(
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy(followSymlinks),
+                creationAttributes = creationAttributes,
             )
 
         fun writeOnly(
@@ -967,6 +1006,7 @@ data class OpenOptions(
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
             symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+            creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
                 read = false,
@@ -975,6 +1015,7 @@ data class OpenOptions(
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
             )
 
         fun writeOnly(
@@ -982,6 +1023,7 @@ data class OpenOptions(
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
             followSymlinks: Boolean,
+            creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
                 read = false,
@@ -990,6 +1032,7 @@ data class OpenOptions(
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy(followSymlinks),
+                creationAttributes = creationAttributes,
             )
     }
 }
@@ -1018,6 +1061,7 @@ data class ReplaceOptions(
     val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     val targetPathPolicy: ReplaceTargetPathPolicy = defaultReplaceTargetPathPolicy(targetSymlinkPolicy),
     val atomicMoveFallback: AtomicMoveFallback = AtomicMoveFallback.FALLBACK_TO_NON_ATOMIC,
+    val tempCreationAttributes: CreationAttributes = CreationAttributes.NONE,
     val tempPrefix: String? = null,
     val tempSuffix: String = ".tmp",
 ) {
@@ -2497,6 +2541,7 @@ object Filesystem {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): FileHandle =
         open(
             path,
@@ -2505,6 +2550,7 @@ object Filesystem {
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
             ),
         )
 
@@ -2514,6 +2560,7 @@ object Filesystem {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): FileHandle =
         openReadWrite(
             path = path,
@@ -2521,6 +2568,7 @@ object Filesystem {
             createNew = createNew,
             truncateExisting = truncateExisting,
             symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
         )
 
     /**
@@ -2535,6 +2583,7 @@ object Filesystem {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): FileHandle =
         open(
             path,
@@ -2543,6 +2592,7 @@ object Filesystem {
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                creationAttributes = creationAttributes,
             ),
         )
 
@@ -2572,6 +2622,7 @@ object Filesystem {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): WritableFileHandle =
         open(
             path,
@@ -2580,6 +2631,7 @@ object Filesystem {
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
             ),
         )
 
@@ -2589,6 +2641,7 @@ object Filesystem {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): WritableFileHandle =
         openWriteOnly(
             path = path,
@@ -2596,6 +2649,7 @@ object Filesystem {
             createNew = createNew,
             truncateExisting = truncateExisting,
             symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
         )
 
     /**
@@ -2610,6 +2664,7 @@ object Filesystem {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): WritableFileHandle =
         open(
             path,
@@ -2618,6 +2673,7 @@ object Filesystem {
                 createNew = createNew,
                 truncateExisting = truncateExisting,
                 symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                creationAttributes = creationAttributes,
             ),
         )
 
@@ -2650,12 +2706,14 @@ object Filesystem {
         path: Path,
         create: Boolean = true,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): AppendingFileHandle =
         DefaultAppendingFileHandle(
             openWriteOnly(
                 path = path,
                 create = create,
                 symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
             ),
         )
 
@@ -2663,14 +2721,25 @@ object Filesystem {
         path: Path,
         create: Boolean = true,
         followSymlinks: Boolean,
-    ): AppendingFileHandle = openAppend(path, create = create, symlinkPolicy = symlinkPolicy(followSymlinks))
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
+    ): AppendingFileHandle =
+        openAppend(
+            path,
+            create = create,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
+        )
 
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): AtomicAppendingFileHandle {
         requireNoCopyLinkItself(symlinkPolicy, "openAtomicAppend.symlinkPolicy")
+        require(create || creationAttributes.isEmpty) {
+            "creationAttributes require create=true for openAtomicAppend"
+        }
         if (symlinkPolicy.rejectsAnyInPath) {
             validateNoSymlinksInPath(
                 path = path,
@@ -2682,6 +2751,7 @@ object Filesystem {
             effectivePathForSymlinkPolicy(path, symlinkPolicy),
             create = create,
             followSymlinks = symlinkPolicy.followsFinalComponent,
+            creationAttributes = creationAttributes,
         )
     }
 
@@ -2690,11 +2760,13 @@ object Filesystem {
         create: Boolean,
         followSymlinks: Boolean,
         rejectSymlinksInPath: Boolean,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): AtomicAppendingFileHandle =
         openAtomicAppend(
             path = path,
             create = create,
             symlinkPolicy = symlinkPolicy(followSymlinks, rejectAnyInPath = rejectSymlinksInPath),
+            creationAttributes = creationAttributes,
         )
 
     /**
@@ -2707,11 +2779,13 @@ object Filesystem {
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): AtomicAppendingFileHandle =
         openAtomicAppend(
             path = path,
             create = create,
             symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+            creationAttributes = creationAttributes,
         )
 
     @Deprecated(
@@ -2766,6 +2840,7 @@ object Filesystem {
         bytes: ByteArray,
         createParentDirectories: Boolean = false,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ) {
         if (createParentDirectories && symlinkPolicy.rejectsAnyInPath) {
             validateNoSymlinksInPath(
@@ -2782,6 +2857,7 @@ object Filesystem {
             create = true,
             truncateExisting = true,
             symlinkPolicy = symlinkPolicy,
+            creationAttributes = creationAttributes,
         ).use { handle ->
             handle.writeAllBytes(bytes)
         }
@@ -2792,12 +2868,14 @@ object Filesystem {
         bytes: ByteArray,
         createParentDirectories: Boolean,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ) {
         writeAllBytes(
             path = path,
             bytes = bytes,
             createParentDirectories = createParentDirectories,
             symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
         )
     }
 
@@ -3108,12 +3186,18 @@ object Filesystem {
         setDosAttributes(path, attributes, symlinkPolicy = symlinkPolicy(followSymlinks))
     }
 
-    fun createDirectory(path: Path) {
-        PlatformFilesystem.createDirectory(path)
+    fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
+    ) {
+        PlatformFilesystem.createDirectory(path, creationAttributes)
     }
 
-    fun createDirectories(path: Path) {
-        createDirectoriesImpl(path)
+    fun createDirectories(
+        path: Path,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
+    ) {
+        createDirectoriesImpl(path, creationAttributes)
     }
 
     fun listEach(
@@ -3195,29 +3279,32 @@ object Filesystem {
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = ".tmp",
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): Path {
         validateTempNameFragment(prefix, "prefix")
         validateTempNameFragment(suffix, "suffix")
-        return PlatformFilesystem.createTempFile(directory, prefix, suffix)
+        return PlatformFilesystem.createTempFile(directory, prefix, suffix, creationAttributes)
     }
 
     fun createTempDirectory(
         prefix: String = ".tmp-",
         suffix: String = "",
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): Path {
         validateTempNameFragment(prefix, "prefix")
         validateTempNameFragment(suffix, "suffix")
-        return PlatformFilesystem.createTempDirectory(tempDirectory(), prefix, suffix)
+        return PlatformFilesystem.createTempDirectory(tempDirectory(), prefix, suffix, creationAttributes)
     }
 
     fun createTempDirectory(
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = "",
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ): Path {
         validateTempNameFragment(prefix, "prefix")
         validateTempNameFragment(suffix, "suffix")
-        return PlatformFilesystem.createTempDirectory(directory, prefix, suffix)
+        return PlatformFilesystem.createTempDirectory(directory, prefix, suffix, creationAttributes)
     }
 
     fun createSymbolicLink(
@@ -4274,6 +4361,45 @@ internal fun atomicReplaceImpl(
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
     writer: (FileHandle, Path) -> Unit,
+): AtomicReplaceResult =
+    atomicReplaceImpl(
+        target = target,
+        options = options,
+        capabilities = capabilities,
+        stat = stat,
+        createDirectories = createDirectories,
+        createTempFile = { directory, prefix, suffix, _ ->
+            createTempFile(directory, prefix, suffix)
+        },
+        copyFileMetadataToOpenHandle = copyFileMetadataToOpenHandle,
+        copyFileMetadata = copyFileMetadata,
+        move = move,
+        syncDirectory = syncDirectory,
+        delete = delete,
+        writer = writer,
+    )
+
+internal fun atomicReplaceImpl(
+    target: Path,
+    options: ReplaceOptions,
+    capabilities: () -> FilesystemCapabilities,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
+    createDirectories: (Path) -> Unit,
+    createTempFile: (Path, String, String, CreationAttributes) -> AtomicReplaceTempFile,
+    copyFileMetadataToOpenHandle:
+        (
+            Path,
+            ReadableFileHandle?,
+            Path,
+            WritableFileHandle,
+            Boolean,
+            MetadataPreservationProfile,
+        ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    move: (Path, Path, Boolean, Boolean) -> Unit,
+    syncDirectory: (Path) -> Unit,
+    delete: (Path, Boolean, Boolean) -> Unit,
+    writer: (FileHandle, Path) -> Unit,
 ): AtomicReplaceResult {
     val filesystemCapabilities = capabilities()
     val parent = defaultReplaceParent(target)
@@ -4309,7 +4435,7 @@ internal fun atomicReplaceImpl(
         } else {
             FileMetadata.missing(target)
     }
-    val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix)
+    val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix, options.tempCreationAttributes)
     val tempPath = tempFile.path
     var metadataResult =
         if (metadataPreservation.isNotEmpty) {
@@ -5857,9 +5983,19 @@ internal expect object PlatformFilesystem {
 
     fun open(path: Path, options: OpenOptions): FileHandle
 
-    fun createAtomicReplaceTempFile(directory: Path, prefix: String, suffix: String): AtomicReplaceTempFile
+    fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): AtomicReplaceTempFile
 
-    fun openAtomicAppend(path: Path, create: Boolean, followSymlinks: Boolean): AtomicAppendingFileHandle
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle
 
     fun stat(path: Path, followSymlinks: Boolean): FileMetadata
 
@@ -5871,13 +6007,23 @@ internal expect object PlatformFilesystem {
 
     fun setDosAttributes(path: Path, attributes: DosFileAttributes, followSymlinks: Boolean)
 
-    fun createDirectory(path: Path)
+    fun createDirectory(path: Path, creationAttributes: CreationAttributes)
 
     fun listEach(path: Path, emit: (Path) -> Unit)
 
-    fun createTempFile(directory: Path, prefix: String, suffix: String): Path
+    fun createTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path
 
-    fun createTempDirectory(directory: Path, prefix: String, suffix: String): Path
+    fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path
 
     fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?)
 
@@ -6806,7 +6952,10 @@ private fun preferredSeparator(style: LexicalPathStyle): Char =
         LexicalPathStyle.WINDOWS -> '\\'
     }
 
-private fun createDirectoriesImpl(path: Path) {
+private fun createDirectoriesImpl(
+    path: Path,
+    creationAttributes: CreationAttributes,
+) {
     pathWithParents(path)
         .forEach { current ->
             val metadata = Filesystem.stat(current, followSymlinks = true)
@@ -6818,7 +6967,7 @@ private fun createDirectoriesImpl(path: Path) {
                         path = current,
                         code = FilesystemErrorCode.ALREADY_EXISTS,
                     )
-                else -> Filesystem.createDirectory(current)
+                else -> Filesystem.createDirectory(current, creationAttributes)
             }
         }
 }

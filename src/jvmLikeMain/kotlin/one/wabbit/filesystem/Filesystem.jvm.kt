@@ -26,11 +26,13 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileOwnerAttributeView
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.GroupPrincipal
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipal
 import java.nio.channels.ClosedChannelException
 import java.io.IOException
@@ -192,6 +194,7 @@ internal class JvmFilesystemDelegate(
     ): FileHandle {
         val operation = "open"
         try {
+            val creationFileAttributes = jvmCreationFileAttributes(path, options.creationAttributes, operation)
             val openOptions: Set<OpenOption> =
                 buildSet {
                     if (options.read) add(StandardOpenOption.READ)
@@ -202,7 +205,12 @@ internal class JvmFilesystemDelegate(
                     if (!options.followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
                 }
 
-            val channel = FileChannel.open(nioPathOf(path), openOptions)
+            val channel =
+                if (creationFileAttributes.isEmpty()) {
+                    FileChannel.open(nioPathOf(path), openOptions)
+                } else {
+                    FileChannel.open(nioPathOf(path), openOptions, *creationFileAttributes)
+                }
             return validateOpenedJvmHandle(path, options, channel, operation)
         } catch (e: FilesystemException) {
             throw e
@@ -215,9 +223,11 @@ internal class JvmFilesystemDelegate(
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
         val operation = "open-atomic-append"
         try {
+            val creationFileAttributes = jvmCreationFileAttributes(path, creationAttributes, operation)
             val openOptions: Set<OpenOption> =
                 buildSet {
                     add(StandardOpenOption.WRITE)
@@ -226,7 +236,12 @@ internal class JvmFilesystemDelegate(
                     if (!followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
                 }
 
-            val channel = FileChannel.open(nioPathOf(path), openOptions)
+            val channel =
+                if (creationFileAttributes.isEmpty()) {
+                    FileChannel.open(nioPathOf(path), openOptions)
+                } else {
+                    FileChannel.open(nioPathOf(path), openOptions, *creationFileAttributes)
+                }
             validateJvmOpenMetadata(path, followSymlinks, operation, close = channel::close)
             return JvmAtomicAppendingFileHandle(path, channel)
         } catch (e: FilesystemException) {
@@ -234,7 +249,11 @@ internal class JvmFilesystemDelegate(
         } catch (e: Exception) {
             throw classifyJvmOpenException(
                 path,
-                OpenOptions.writeOnly(create = create, followSymlinks = followSymlinks),
+                OpenOptions.writeOnly(
+                    create = create,
+                    followSymlinks = followSymlinks,
+                    creationAttributes = creationAttributes,
+                ),
                 e,
                 operation,
             )
@@ -374,9 +393,13 @@ internal class JvmFilesystemDelegate(
         }
     }
 
-    fun createDirectory(path: Path) {
+    fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes,
+    ) {
+        val attributes = jvmCreationFileAttributes(path, creationAttributes, "mkdir")
         jvmFilesystem(path, "mkdir") {
-            Files.createDirectory(nioPathOf(path))
+            Files.createDirectory(nioPathOf(path), *attributes)
         }
     }
 
@@ -398,27 +421,43 @@ internal class JvmFilesystemDelegate(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path =
         jvmFilesystem(directory, "create-temp") {
-            Path(Files.createTempFile(nioPathOf(directory), prefix, suffix).toString())
+            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp")
+            Path(Files.createTempFile(nioPathOf(directory), prefix, suffix, *attributes).toString())
         }
 
     fun createAtomicReplaceTempFile(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): AtomicReplaceTempFile =
         jvmFilesystem(directory, "create-temp") {
+            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp")
             repeat(128) {
                 val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
                 try {
                     val channel =
-                        FileChannel.open(
-                            nioPathOf(candidate),
-                            StandardOpenOption.READ,
-                            StandardOpenOption.WRITE,
-                            StandardOpenOption.CREATE_NEW,
-                        )
+                        if (attributes.isEmpty()) {
+                            FileChannel.open(
+                                nioPathOf(candidate),
+                                StandardOpenOption.READ,
+                                StandardOpenOption.WRITE,
+                                StandardOpenOption.CREATE_NEW,
+                            )
+                        } else {
+                            FileChannel.open(
+                                nioPathOf(candidate),
+                                setOf(
+                                    StandardOpenOption.READ,
+                                    StandardOpenOption.WRITE,
+                                    StandardOpenOption.CREATE_NEW,
+                                ),
+                                *attributes,
+                            )
+                        }
                     val initialIdentity = tryReadJvmOpenMetadata(candidate)?.fileIdentity
                     return@jvmFilesystem JvmAtomicReplaceTempFile(
                         delegate = JvmFileHandle(candidate, channel),
@@ -439,12 +478,14 @@ internal class JvmFilesystemDelegate(
         directory: Path,
         prefix: String,
         suffix: String,
+        creationAttributes: CreationAttributes,
     ): Path =
         jvmFilesystem(directory, "create-temp-directory") {
+            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp-directory")
             repeat(128) {
                 val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
                 try {
-                    Files.createDirectory(nioPathOf(candidate))
+                    Files.createDirectory(nioPathOf(candidate), *attributes)
                     return@jvmFilesystem candidate
                 } catch (_: FileAlreadyExistsException) {
                 }
@@ -2261,6 +2302,26 @@ private fun jvmModeBitsFromPosixPermissions(permissions: Set<PosixFilePermission
     if (PosixFilePermission.OTHERS_WRITE in permissions) modeBits = modeBits or 0x002
     if (PosixFilePermission.OTHERS_EXECUTE in permissions) modeBits = modeBits or 0x001
     return modeBits
+}
+
+private fun jvmCreationFileAttributes(
+    path: Path,
+    creationAttributes: CreationAttributes,
+    operation: String,
+): Array<FileAttribute<*>> {
+    if (creationAttributes.isEmpty) {
+        return emptyArray()
+    }
+    if (creationAttributes.windowsSecurityDescriptor != null) {
+        throw FilesystemException(
+            "Windows security descriptors are not supported on this JVM backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    }
+    val posixPermissions = creationAttributes.posixPermissions ?: return emptyArray()
+    return arrayOf(PosixFilePermissions.asFileAttribute(jvmPosixPermissions(posixPermissions.modeBits)))
 }
 
 private fun jvmPosixPermissions(modeBits: Int): Set<PosixFilePermission> =

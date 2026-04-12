@@ -387,6 +387,70 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun createPathsCanApplyRequestedPosixPermissions() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-create-permissions-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            val directory = childOf(tempDir, "region")
+            val tempFile =
+                Filesystem.createTempFile(
+                    directory = tempDir,
+                    prefix = "temp-region-",
+                    suffix = ".tmp",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                )
+            val tempDirectory =
+                Filesystem.createTempDirectory(
+                    directory = tempDir,
+                    prefix = "temp-dimension-",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+                )
+
+            Filesystem.openWriteOnly(
+                path = file,
+                createNew = true,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+            ).use { handle ->
+                handle.writeAllBytes("payload".encodeToByteArray())
+            }
+            Filesystem.createDirectory(
+                directory,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+            )
+
+            assertEquals(0x180, assertNotNull(Filesystem.stat(file).permissions).modeBits and 0x1FF)
+            assertEquals(0x1C0, assertNotNull(Filesystem.stat(directory).permissions).modeBits and 0x1FF)
+            assertEquals(0x180, assertNotNull(Filesystem.stat(tempFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x1C0, assertNotNull(Filesystem.stat(tempDirectory).permissions).modeBits and 0x1FF)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun atomicReplaceCanApplyRequestedTempPosixPermissionsForNewTargets() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-create-permissions-")
+        try {
+            val target = childOf(tempDir, "region.bin")
+
+            Filesystem.atomicReplace(
+                target = target,
+                options =
+                    ReplaceOptions(
+                        metadataPreservation = MetadataPreservationProfile.NONE,
+                        tempCreationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                    ),
+            ) { handle, _ ->
+                handle.writeAllBytes("payload".encodeToByteArray())
+            }
+
+            assertEquals(0x180, assertNotNull(Filesystem.stat(target).permissions).modeBits and 0x1FF)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun preallocateSyncAndCapabilitiesWork() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-")
         try {
@@ -679,7 +743,7 @@ class FilesystemPosixTest {
                 assertFdHasCloseOnExec(directory.requirePosixDirectoryDescriptor())
             }
 
-            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp", CreationAttributes.NONE).use { tempFile ->
                 assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())
             }
         } finally {
@@ -722,7 +786,7 @@ class FilesystemPosixTest {
                 assertFdClosedAcrossExec(directory.requirePosixDirectoryDescriptor(), regionDir)
             }
 
-            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp", CreationAttributes.NONE).use { tempFile ->
                 assertFdClosedAcrossExec(tempFile.requirePosixFileDescriptor(), tempFile.path)
             }
         } finally {
@@ -806,7 +870,7 @@ class FilesystemPosixTest {
             assertTrue(fileNameOf(directory).startsWith("dimension-"))
             assertTrue(fileNameOf(directory).endsWith(".cache"))
 
-            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp", CreationAttributes.NONE).use { tempFile ->
                 assertTrue(fileNameOf(tempFile.path).startsWith("swap-"))
                 assertTrue(fileNameOf(tempFile.path).endsWith(".tmp"))
                 assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())

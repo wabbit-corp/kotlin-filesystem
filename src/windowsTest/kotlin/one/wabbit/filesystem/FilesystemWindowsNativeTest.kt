@@ -1077,7 +1077,7 @@ class FilesystemWindowsNativeTest {
             assertTrue(fileNameOf(directory).startsWith("dimension-"))
             assertTrue(fileNameOf(directory).endsWith(".cache"))
 
-            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp", CreationAttributes.NONE).use { tempFile ->
                 assertTrue(fileNameOf(tempFile.path).startsWith("swap-"))
                 assertTrue(fileNameOf(tempFile.path).endsWith(".tmp"))
             }
