@@ -144,7 +144,42 @@ internal actual object PlatformFilesystem {
     actual fun deleteLeaf(path: Path, ignoreMissing: Boolean) {
         delegate.deleteLeaf(path, ignoreMissing)
     }
+
+    internal fun openPosixRawDirectory(
+        path: PosixRawPath,
+        followSymlinks: Boolean,
+    ): PosixRawDirectoryHandle = delegate.openRawDirectory(path, followSymlinks)
+
+    internal fun openPosixRaw(
+        path: PosixRawPath,
+        options: OpenOptions,
+    ): PosixRawFileHandle = delegate.openRaw(path, options)
+
+    internal fun statPosixRaw(
+        path: PosixRawPath,
+        followSymlinks: Boolean,
+    ): FileMetadata = delegate.statRaw(path, followSymlinks)
+
+    internal fun readPosixRawLink(path: PosixRawPath): PosixRawPath = delegate.readRawLink(path)
 }
+
+internal actual fun platformOpenPosixRawDirectory(
+    path: PosixRawPath,
+    followSymlinks: Boolean,
+): PosixRawDirectoryHandle = PlatformFilesystem.openPosixRawDirectory(path, followSymlinks)
+
+internal actual fun platformOpenPosixRaw(
+    path: PosixRawPath,
+    options: OpenOptions,
+): PosixRawFileHandle = PlatformFilesystem.openPosixRaw(path, options)
+
+internal actual fun platformStatPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean,
+): FileMetadata = PlatformFilesystem.statPosixRaw(path, followSymlinks)
+
+internal actual fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath =
+    PlatformFilesystem.readPosixRawLink(path)
 
 private fun linuxMetadata(
     path: Path,

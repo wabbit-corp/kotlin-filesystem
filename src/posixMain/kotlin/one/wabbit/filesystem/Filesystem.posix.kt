@@ -274,6 +274,206 @@ fun Filesystem.openPosixRawDirectory(
     followSymlinks: Boolean = true,
 ): PosixRawDirectoryHandle = openDirectory(path, followSymlinks).requirePosixRawDirectoryHandle()
 
+fun FilesystemProvider.openPosixRawDirectory(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawDirectoryHandle {
+    requireLocalPosixRawSupport(path, "open-posix-raw-directory")
+    return platformOpenPosixRawDirectory(path, followSymlinks)
+}
+
+fun Filesystem.openPosixRawDirectory(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawDirectoryHandle = platformOpenPosixRawDirectory(path, followSymlinks)
+
+fun FilesystemProvider.statPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): FileMetadata {
+    requireLocalPosixRawSupport(path, "stat-posix-raw")
+    return platformStatPosixRaw(path, followSymlinks)
+}
+
+fun Filesystem.statPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): FileMetadata = platformStatPosixRaw(path, followSymlinks)
+
+fun FilesystemProvider.existsPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): Boolean = statPosixRaw(path, followSymlinks).exists
+
+fun Filesystem.existsPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): Boolean = statPosixRaw(path, followSymlinks).exists
+
+fun FilesystemProvider.openPosixRawReadOnly(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawReadableFileHandle {
+    requireLocalPosixRawSupport(path, "open-posix-raw")
+    return platformOpenPosixRaw(path, OpenOptions.readOnly(followSymlinks)).also {
+        require(it is PosixRawReadableFileHandle) {
+            "Expected a readable POSIX raw handle for $path"
+        }
+    }
+}
+
+fun Filesystem.openPosixRawReadOnly(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawReadableFileHandle = platformOpenPosixRaw(path, OpenOptions.readOnly(followSymlinks))
+
+fun FilesystemProvider.openPosixRawReadWrite(
+    path: PosixRawPath,
+    create: Boolean = false,
+    createNew: Boolean = false,
+    truncateExisting: Boolean = false,
+    followSymlinks: Boolean = true,
+): PosixRawFileHandle {
+    requireLocalPosixRawSupport(path, "open-posix-raw")
+    return platformOpenPosixRaw(
+        path,
+        OpenOptions.readWrite(
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            followSymlinks = followSymlinks,
+        ),
+    )
+}
+
+fun Filesystem.openPosixRawReadWrite(
+    path: PosixRawPath,
+    create: Boolean = false,
+    createNew: Boolean = false,
+    truncateExisting: Boolean = false,
+    followSymlinks: Boolean = true,
+): PosixRawFileHandle =
+    platformOpenPosixRaw(
+        path,
+        OpenOptions.readWrite(
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            followSymlinks = followSymlinks,
+        ),
+    )
+
+fun FilesystemProvider.openPosixRawWriteOnly(
+    path: PosixRawPath,
+    create: Boolean = false,
+    createNew: Boolean = false,
+    truncateExisting: Boolean = false,
+    followSymlinks: Boolean = true,
+): PosixRawWritableFileHandle {
+    requireLocalPosixRawSupport(path, "open-posix-raw")
+    return platformOpenPosixRaw(
+        path,
+        OpenOptions.writeOnly(
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            followSymlinks = followSymlinks,
+        ),
+    ).also {
+        require(it is PosixRawWritableFileHandle) {
+            "Expected a writable POSIX raw handle for $path"
+        }
+    }
+}
+
+fun Filesystem.openPosixRawWriteOnly(
+    path: PosixRawPath,
+    create: Boolean = false,
+    createNew: Boolean = false,
+    truncateExisting: Boolean = false,
+    followSymlinks: Boolean = true,
+): PosixRawWritableFileHandle =
+    platformOpenPosixRaw(
+        path,
+        OpenOptions.writeOnly(
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            followSymlinks = followSymlinks,
+        ),
+    )
+
+fun FilesystemProvider.listPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): List<PosixRawName> =
+    openPosixRawDirectory(path, followSymlinks).use { directory ->
+        directory.listRaw()
+    }
+
+fun Filesystem.listPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): List<PosixRawName> =
+    openPosixRawDirectory(path, followSymlinks).use { directory ->
+        directory.listRaw()
+    }
+
+fun FilesystemProvider.listPosixRawSorted(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): List<PosixRawName> =
+    openPosixRawDirectory(path, followSymlinks).use { directory ->
+        directory.listRawSorted()
+    }
+
+fun Filesystem.listPosixRawSorted(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): List<PosixRawName> =
+    openPosixRawDirectory(path, followSymlinks).use { directory ->
+        directory.listRawSorted()
+    }
+
+fun FilesystemProvider.readPosixRawLink(path: PosixRawPath): PosixRawPath {
+    requireLocalPosixRawSupport(path, "readlink-posix-raw")
+    return platformReadPosixRawLink(path)
+}
+
+fun Filesystem.readPosixRawLink(path: PosixRawPath): PosixRawPath = platformReadPosixRawLink(path)
+
+private fun FilesystemProvider.requireLocalPosixRawSupport(
+    path: PosixRawPath,
+    operation: String,
+) {
+    if (this === LocalFileSystem) {
+        return
+    }
+    throw FilesystemException(
+        "POSIX raw-path APIs are only supported by LocalFileSystem for $path",
+        path = Path(path.toString()),
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = operation,
+    )
+}
+
+internal expect fun platformOpenPosixRawDirectory(
+    path: PosixRawPath,
+    followSymlinks: Boolean,
+): PosixRawDirectoryHandle
+
+internal expect fun platformOpenPosixRaw(
+    path: PosixRawPath,
+    options: OpenOptions,
+): PosixRawFileHandle
+
+internal expect fun platformStatPosixRaw(
+    path: PosixRawPath,
+    followSymlinks: Boolean,
+): FileMetadata
+
+internal expect fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath
+
 internal expect fun clearPosixErrno()
 
 internal class PosixFilesystemDelegate(
@@ -333,6 +533,55 @@ internal class PosixFilesystemDelegate(
         }
     }
 
+    fun openRawDirectory(
+        path: PosixRawPath,
+        followSymlinks: Boolean,
+    ): PosixRawDirectoryHandle {
+        val syscallPath = if (followSymlinks) path else normalizeNofollowRawPath(path)
+        val displayPath = Path(syscallPath.toString())
+        val flags = O_RDONLY or (if (!followSymlinks) O_NOFOLLOW else 0)
+        val fd =
+            memScoped {
+                val rawPath = syscallPath.toCString(this)
+                retryPosixIntCall { open(rawPath, flags, 0) }
+            }
+        if (fd < 0) {
+            val err = errno
+            if (!followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $displayPath",
+                    path = displayPath,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-directory",
+                )
+            }
+            throw errnoException("open-directory", displayPath, err)
+        }
+        try {
+            if (openedPosixType(displayPath, fd) != EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is not a directory: $displayPath",
+                    path = displayPath,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+            }
+            return PosixDirectoryHandle(
+                path = displayPath,
+                fd = fd,
+                metadataFromStat = metadataFromStat,
+                dataSync = dataSync,
+                fullSync = fullSync,
+                preallocate = preallocate,
+                punchHole = punchHole,
+                rawPath = syscallPath,
+            )
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
+        }
+    }
+
     fun open(
         path: Path,
         options: OpenOptions,
@@ -373,6 +622,58 @@ internal class PosixFilesystemDelegate(
                 )
             }
             return PosixFileHandle(path, fd, dataSync, fullSync, preallocate, punchHole)
+        } catch (e: Throwable) {
+            posixClose(fd)
+            throw e
+        }
+    }
+
+    fun openRaw(
+        path: PosixRawPath,
+        options: OpenOptions,
+    ): PosixRawFileHandle {
+        val syscallPath = if (options.followSymlinks) path else normalizeNofollowRawPath(path)
+        val displayPath = Path(syscallPath.toString())
+        val flags =
+            (when {
+                options.read && options.write -> O_RDWR
+                options.write -> O_WRONLY
+                else -> O_RDONLY
+            }) or
+                (if (options.create) O_CREAT else 0) or
+                (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
+                (if (options.truncateExisting) O_TRUNC else 0) or
+                (if (!options.followSymlinks) O_NOFOLLOW else 0)
+        val fd =
+            memScoped {
+                val rawPath = syscallPath.toCString(this)
+                retryPosixIntCall { open(rawPath, flags, DEFAULT_FILE_MODE) }
+            }
+        if (fd < 0) {
+            val err = errno
+            if (!options.followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $displayPath",
+                    path = displayPath,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open",
+                )
+            }
+            throw errnoException("open", displayPath, err)
+        }
+        try {
+            if (openedPosixType(displayPath, fd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $displayPath",
+                    path = displayPath,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open",
+                )
+            }
+            return PosixRawFileHandleDelegate(
+                delegate = PosixFileHandle(displayPath, fd, dataSync, fullSync, preallocate, punchHole),
+                rawPath = syscallPath,
+            )
         } catch (e: Throwable) {
             posixClose(fd)
             throw e
@@ -447,6 +748,33 @@ internal class PosixFilesystemDelegate(
             }
 
             metadataFromStat(path, info, followSymlinks)
+        }
+
+    fun statRaw(
+        path: PosixRawPath,
+        followSymlinks: Boolean,
+    ): FileMetadata =
+        memScoped {
+            val syscallPath = if (followSymlinks) path else normalizeNofollowRawPath(path)
+            val displayPath = Path(syscallPath.toString())
+            val info = alloc<PosixStat>()
+            val rawPath = syscallPath.toCString(this)
+            val rc =
+                if (followSymlinks) {
+                    retryPosixIntCall { stat(rawPath, info.ptr) }
+                } else {
+                    retryPosixIntCall { lstat(rawPath, info.ptr) }
+                }
+
+            if (rc != 0) {
+                val err = errno
+                if (err == ENOENT || err == ENOTDIR) {
+                    return@memScoped FileMetadata.missing(displayPath)
+                }
+                throw errnoException("stat", displayPath, err)
+            }
+
+            metadataFromStat(displayPath, info, followSymlinks)
         }
 
     fun sameFile(
@@ -674,6 +1002,22 @@ internal class PosixFilesystemDelegate(
                 return Path(buffer.copyOf(count).decodeToString())
             }
             capacity *= 2
+        }
+    }
+
+    fun readRawLink(path: PosixRawPath): PosixRawPath {
+        val syscallPath = normalizeNofollowRawPath(path)
+        val displayPath = Path(syscallPath.toString())
+        return readPosixLinkBytes(
+            childPath = displayPath,
+            initialCapacity = 256,
+        ) { buffer, capacity ->
+            memScoped {
+                val rawPath = syscallPath.toCString(this)
+                retryPosixSsizeCall {
+                    readlink(rawPath, buffer, capacity)
+                }
+            }
         }
     }
 
@@ -2049,6 +2393,71 @@ private fun posixHandleIdentity(
     }
 
 private fun posixRawNameOf(name: Path): PosixRawName = PosixRawName.utf8(requireDirectoryEntryName(name))
+
+private fun normalizeNofollowRawPath(path: PosixRawPath): PosixRawPath {
+    val normalized = normalizeNofollowRawPathBytes(path.rawBytes())
+    return if (normalized.contentEquals(path.rawBytes())) {
+        path
+    } else {
+        PosixRawPath.of(normalized)
+    }
+}
+
+private fun normalizeNofollowRawPathBytes(path: ByteArray): ByteArray {
+    var normalized = trimTrailingRawSeparators(path)
+    while (!normalized.contentEquals(POSIX_DOT_BYTES) && !normalized.contentEquals(POSIX_DOT_DOT_BYTES)) {
+        if (normalized.isEmpty()) {
+            return normalized
+        }
+        val rootLength = if (normalized.firstOrNull() == POSIX_PATH_SEPARATOR_BYTE) 1 else 0
+        val separatorIndex = lastRawSeparatorIndex(normalized)
+        val segmentStart = if (separatorIndex < rootLength) rootLength else separatorIndex + 1
+        if (segmentStart >= normalized.size || !rawSegmentEquals(normalized, segmentStart, POSIX_DOT_BYTES)) {
+            return normalized
+        }
+        normalized =
+            if (segmentStart == rootLength && rootLength > 0) {
+                normalized.copyOfRange(0, rootLength)
+            } else {
+                normalized.copyOfRange(0, segmentStart - 1)
+            }
+        normalized = if (normalized.isEmpty()) POSIX_DOT_BYTES else trimTrailingRawSeparators(normalized)
+    }
+    return normalized
+}
+
+private fun trimTrailingRawSeparators(path: ByteArray): ByteArray {
+    var end = path.size
+    while (end > 1 && path[end - 1] == POSIX_PATH_SEPARATOR_BYTE) {
+        end -= 1
+    }
+    return if (end == path.size) path else path.copyOfRange(0, end)
+}
+
+private fun lastRawSeparatorIndex(path: ByteArray): Int {
+    for (index in path.lastIndex downTo 0) {
+        if (path[index] == POSIX_PATH_SEPARATOR_BYTE) {
+            return index
+        }
+    }
+    return -1
+}
+
+private fun rawSegmentEquals(
+    path: ByteArray,
+    startIndex: Int,
+    segment: ByteArray,
+): Boolean {
+    if (path.size - startIndex != segment.size) {
+        return false
+    }
+    for (index in segment.indices) {
+        if (path[startIndex + index] != segment[index]) {
+            return false
+        }
+    }
+    return true
+}
 
 private fun rawChildDisplayPath(
     directory: Path,

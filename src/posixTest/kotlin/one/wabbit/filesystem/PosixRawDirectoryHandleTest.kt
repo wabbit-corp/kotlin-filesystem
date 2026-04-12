@@ -21,6 +21,64 @@ import kotlin.test.assertTrue
 
 class PosixRawDirectoryHandleTest {
     @Test
+    fun topLevelRawPathApisListStatAndOpenInvalidUtf8Names() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-top-level-", suffix = "")
+        try {
+            val rawDirectory = PosixRawPath.utf8(tempDir.toString())
+            val rawName = testRawName()
+            val rawPath = rawDirectory.resolve(rawName)
+            val payload = "top-level-raw-posix-entry".encodeToByteArray()
+
+            Filesystem.openPosixRawReadWrite(rawPath, create = true).use { handle ->
+                handle.writeFullyAt(0L, payload)
+                handle.truncate(payload.size.toLong())
+                assertEquals(rawPath, handle.rawPath)
+            }
+
+            val listed = Filesystem.listPosixRaw(rawDirectory)
+            assertTrue(listed.contains(rawName))
+
+            val metadata = Filesystem.statPosixRaw(rawPath)
+            assertTrue(metadata.isRegularFile)
+
+            Filesystem.openPosixRawReadOnly(rawPath).use { handle ->
+                val readBack = ByteArray(payload.size)
+                assertEquals(payload.size, handle.readUpToAt(0L, readBack))
+                assertContentEquals(payload, readBack)
+                assertEquals(rawPath, handle.rawPath)
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun topLevelRawPathApisReadRawSymlinkTargets() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-top-level-link-", suffix = "")
+        try {
+            val rawDirectory = PosixRawPath.utf8(tempDir.toString())
+            val linkName = testRawLinkName()
+            val rawLinkPath = rawDirectory.resolve(linkName)
+            val rawTarget = testRawLinkTarget()
+
+            createRawSymlink(
+                link = rawLinkPath,
+                target = rawTarget,
+            )
+
+            val readBack = Filesystem.readPosixRawLink(rawLinkPath)
+            assertEquals(rawTarget, readBack)
+            if (usesIllFormedUtf8TestBytes()) {
+                assertNull(readBack.utf8OrNull())
+            } else {
+                assertNotNull(readBack.utf8OrNull())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun rawDirectoryHandleListsAndOpensInvalidUtf8Names() {
         val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-", suffix = "")
         try {
