@@ -90,7 +90,21 @@ internal class JvmFilesystemDelegate(
                 throw jvmFilesystemException("open-directory", path, e)
             }
 
-        return JvmDirectoryHandle(path, this, secureStream)
+        val listingStreamOpener =
+            if (secureStream != null) {
+                { secureStream.newDirectoryStream(Paths.get(".")) }
+            } else {
+                { openDirectoryListingStream(path) }
+            }
+
+        return JvmDirectoryHandle(
+            path = path,
+            delegate = this,
+            secureStream = secureStream,
+            anchorFollowSymlinks = followSymlinks,
+            openedMetadata = metadata,
+            listingStreamOpener = listingStreamOpener,
+        )
     }
 
     fun open(
@@ -564,12 +578,29 @@ internal class JvmDirectoryHandle(
     override val path: Path,
     private val delegate: JvmFilesystemDelegate,
     private val secureStream: SecureDirectoryStream<java.nio.file.Path>?,
-    private val listingStreamOpener: () -> DirectoryStream<java.nio.file.Path> = { delegate.openDirectoryListingStream(path) },
+    private val anchorFollowSymlinks: Boolean = true,
+    private val openedMetadata: FileMetadata? = null,
+    private val listingStreamOpener: () -> DirectoryStream<java.nio.file.Path> =
+        if (secureStream != null) {
+            { secureStream.newDirectoryStream(Paths.get(".")) }
+        } else {
+            { delegate.openDirectoryListingStream(path) }
+        },
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : DirectoryHandle {
+    override val semantics: DirectoryHandleSemantics =
+        if (secureStream != null) {
+            DirectoryHandleSemantics.ANCHORED
+        } else {
+            DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+        }
+
+    private val anchorIdentity: FileIdentity? = openedMetadata?.fileIdentity
+
     override fun listEach(visitor: (Path) -> Unit) {
         checkOpen()
-        jvmFilesystem(path, "list") {
+        ensurePathFallbackStillMatches("list")
+        try {
             val stream = listingStreamOpener()
             try {
                 stream.iterator().forEach { entry ->
@@ -581,6 +612,11 @@ internal class JvmDirectoryHandle(
             } finally {
                 stream.close()
             }
+        } catch (e: Exception) {
+            if (secureStream != null) {
+                throw unsupportedJvmAnchoredDirectoryOperation(path, "list", e)
+            }
+            throw jvmFilesystemException("list", path, e)
         }
     }
 
@@ -590,6 +626,7 @@ internal class JvmDirectoryHandle(
     ): FileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
+        ensurePathFallbackStillMatches("stat")
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
@@ -604,11 +641,15 @@ internal class JvmDirectoryHandle(
                 if (attributes != null) {
                     return attributes.toFileMetadata(childPath, followSymlinks = symlinkPolicy.followsFinalComponent)
                 }
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "stat")
             } catch (e: Exception) {
                 if (isMissingStatException(e)) {
                     return FileMetadata.missing(childPath)
                 }
-                throw jvmFilesystemException("stat", childPath, e)
+                if (e is FilesystemException) {
+                    throw e
+                }
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "stat", e)
             }
         }
         return delegate.stat(childPath, symlinkPolicy.followsFinalComponent)
@@ -659,12 +700,18 @@ internal class JvmDirectoryHandle(
     ): DirectoryHandle {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
+        ensurePathFallbackStillMatches("open-directory")
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
             try {
                 val child = secure.newDirectoryStream(nioRelativeDirectoryEntry(name), *linkOptions(symlinkPolicy.followsFinalComponent))
-                return JvmDirectoryHandle(childPath, delegate, child)
+                return JvmDirectoryHandle(
+                    path = childPath,
+                    delegate = delegate,
+                    secureStream = child,
+                    anchorFollowSymlinks = symlinkPolicy.followsFinalComponent,
+                )
             } catch (e: Exception) {
                 throw classifyJvmDirectoryOpenFailure(childPath, symlinkPolicy.followsFinalComponent, e)
             }
@@ -674,7 +721,11 @@ internal class JvmDirectoryHandle(
 
     override fun createDirectory(name: Path) {
         checkOpen()
+        ensurePathFallbackStillMatches("mkdir")
         val childPath = directoryEntryPath(path, name)
+        if (secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(childPath, "mkdir")
+        }
         jvmFilesystem(childPath, "mkdir") {
             Files.createDirectory(nioPathOf(childPath))
         }
@@ -682,6 +733,10 @@ internal class JvmDirectoryHandle(
 
     override fun sync() {
         checkOpen()
+        ensurePathFallbackStillMatches("fsync-directory")
+        if (secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(path, "fsync-directory")
+        }
         delegate.syncDirectory(path)
     }
 
@@ -697,6 +752,7 @@ internal class JvmDirectoryHandle(
     ): FileHandle {
         requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
         checkOpen()
+        ensurePathFallbackStillMatches("open")
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
@@ -710,7 +766,11 @@ internal class JvmDirectoryHandle(
                     return JvmFileHandle(childPath, channel)
                 }
                 channel.close()
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "open")
             } catch (e: Exception) {
+                if (e is FilesystemException) {
+                    throw e
+                }
                 throw classifyJvmOpenException(childPath, options, e, "open")
             }
         }
@@ -719,6 +779,21 @@ internal class JvmDirectoryHandle(
 
     private fun checkOpen() {
         lifecycle.checkOpen(path, "Directory handle")
+    }
+
+    private fun ensurePathFallbackStillMatches(operation: String) {
+        if (secureStream != null) {
+            return
+        }
+        val current = delegate.stat(path, anchorFollowSymlinks)
+        if (!current.exists || !current.isDirectory || (anchorIdentity != null && current.fileIdentity != anchorIdentity)) {
+            throw FilesystemException(
+                "Directory handle for $path is stale; verified path fallback refused to operate on a different directory",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = operation,
+            )
+        }
     }
 }
 
@@ -1836,6 +1911,19 @@ private fun classifyJvmDirectoryOpenFailure(
     }
     return jvmFilesystemException("open-directory", path, cause)
 }
+
+private fun unsupportedJvmAnchoredDirectoryOperation(
+    path: Path,
+    operation: String,
+    cause: Exception? = null,
+): FilesystemException =
+    FilesystemException(
+        "Anchored directory handle operation is unsupported on this JVM provider: $operation for $path",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = operation,
+        cause = cause,
+    )
 
 private fun tryReadJvmOpenMetadata(path: Path): FileMetadata? =
     try {

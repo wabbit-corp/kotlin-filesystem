@@ -41,6 +41,25 @@ enum class MemoryMapMode {
 }
 
 /**
+ * How a [DirectoryHandle] resolves child names relative to the directory it opened.
+ *
+ * [ANCHORED] means child operations are resolved against the opened directory object itself.
+ * Renaming or replacing the original path does not retarget the handle.
+ *
+ * [VERIFIED_PATH_FALLBACK] means the backend re-resolves the original path for child operations,
+ * but verifies that it still names the same directory before using it. This prevents accidental
+ * retargeting after replacement, but the handle can become stale after rename or removal.
+ */
+enum class DirectoryHandleSemantics {
+    ANCHORED,
+    VERIFIED_PATH_FALLBACK,
+    ;
+
+    val isAnchored: Boolean
+        get() = this == ANCHORED
+}
+
+/**
  * Backend-wide guarantee level for a capability.
  *
  * These values describe what this backend can generally provide, not what every path,
@@ -1082,6 +1101,9 @@ interface OpenFileHandle {
 interface DirectoryHandle {
     val path: Path
 
+    val semantics: DirectoryHandleSemantics
+        get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+
     fun listEach(visitor: (Path) -> Unit)
 
     fun list(): List<Path> =
@@ -1260,10 +1282,20 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle
 
+    fun openAnchoredDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
+
     fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle
+
+    fun openAnchoredDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = openAnchoredDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
     fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle
 
@@ -1700,10 +1732,20 @@ object Filesystem {
         )
     }
 
+    fun openAnchoredDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
+
     fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle = openDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun openAnchoredDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = openAnchoredDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
     fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
         openDirectory(
@@ -2595,6 +2637,16 @@ object LocalFileSystem : FilesystemProvider {
         followSymlinks: Boolean,
     ): DirectoryHandle = Filesystem.openDirectory(path, followSymlinks)
 
+    override fun openAnchoredDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): DirectoryHandle = Filesystem.openAnchoredDirectory(path, symlinkPolicy)
+
+    override fun openAnchoredDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = Filesystem.openAnchoredDirectory(path, followSymlinks)
+
     override fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
         Filesystem.openDirectoryBestEffortNoSymlinks(path)
 
@@ -3046,6 +3098,18 @@ inline fun <T : DirectoryHandle, R> T.use(block: (T) -> R): R {
     }
 }
 
+fun DirectoryHandle.requireAnchored(operation: String = "require-anchored-directory"): DirectoryHandle {
+    if (semantics.isAnchored) {
+        return this
+    }
+    throw FilesystemException(
+        "Directory handle for $path is not anchored; semantics=$semantics",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = operation,
+    )
+}
+
 inline fun <T : FileRangeLock, R> T.use(block: (T) -> R): R {
     return useAndClose(close = ::close) {
         block(this)
@@ -3092,6 +3156,33 @@ internal class DefaultAppendingFileHandle(
 
 internal interface AtomicReplaceTempFile : FileHandle {
     fun verifyPathStillMatches()
+}
+
+internal fun <T : DirectoryHandle> requireAnchoredDirectoryHandle(
+    handle: T,
+    path: Path,
+    operation: String,
+): T {
+    if (handle.semantics.isAnchored) {
+        return handle
+    }
+
+    var closeFailure: Throwable? = null
+    try {
+        handle.close()
+    } catch (t: Throwable) {
+        closeFailure = t
+    }
+
+    val error =
+        FilesystemException(
+            "Anchored directory handles are unavailable for $path; semantics=${handle.semantics}",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    closeFailure?.let(error::addSuppressed)
+    throw error
 }
 
 internal fun atomicReplaceImpl(

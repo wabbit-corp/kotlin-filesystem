@@ -198,7 +198,12 @@ internal actual object PlatformFilesystem {
                     operation = "open-directory",
                 )
             }
-            return WindowsDirectoryHandle(path, typedHandle)
+            return WindowsDirectoryHandle(
+                path = path,
+                handle = typedHandle,
+                anchorFollowSymlinks = followSymlinks,
+                anchorIdentity = info.identity,
+            )
         } catch (t: Throwable) {
             CloseHandle(typedHandle)
             throw t
@@ -903,10 +908,16 @@ internal fun windowsStat(
 private class WindowsDirectoryHandle(
     override val path: Path,
     private val handle: platform.windows.HANDLE,
+    private val anchorFollowSymlinks: Boolean,
+    private val anchorIdentity: FileIdentity?,
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : DirectoryHandle {
+    override val semantics: DirectoryHandleSemantics
+        get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+
     override fun listEach(visitor: (Path) -> Unit) {
         checkOpen()
+        ensurePathFallbackStillMatches("list")
         val pattern = directoryPattern(path)
         memScoped {
             val data = alloc<WIN32_FIND_DATAW>()
@@ -944,13 +955,18 @@ private class WindowsDirectoryHandle(
     ): FileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
+        ensurePathFallbackStillMatches("stat")
         return windowsStat(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
     }
 
     override fun openReadOnly(
         name: Path,
         symlinkPolicy: SymlinkPolicy,
-    ): ReadableFileHandle = PlatformFilesystem.open(directoryEntryPath(path, name), OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+    ): ReadableFileHandle {
+        checkOpen()
+        ensurePathFallbackStillMatches("open")
+        return PlatformFilesystem.open(directoryEntryPath(path, name), OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+    }
 
     override fun openReadWrite(
         name: Path,
@@ -958,8 +974,10 @@ private class WindowsDirectoryHandle(
         createNew: Boolean,
         truncateExisting: Boolean,
         symlinkPolicy: SymlinkPolicy,
-    ): FileHandle =
-        PlatformFilesystem.open(
+    ): FileHandle {
+        checkOpen()
+        ensurePathFallbackStillMatches("open")
+        return PlatformFilesystem.open(
             directoryEntryPath(path, name),
             OpenOptions.readWrite(
                 create = create,
@@ -968,6 +986,7 @@ private class WindowsDirectoryHandle(
                 symlinkPolicy = symlinkPolicy,
             ),
         )
+    }
 
     override fun openWriteOnly(
         name: Path,
@@ -975,8 +994,10 @@ private class WindowsDirectoryHandle(
         createNew: Boolean,
         truncateExisting: Boolean,
         symlinkPolicy: SymlinkPolicy,
-    ): WritableFileHandle =
-        PlatformFilesystem.open(
+    ): WritableFileHandle {
+        checkOpen()
+        ensurePathFallbackStillMatches("open")
+        return PlatformFilesystem.open(
             directoryEntryPath(path, name),
             OpenOptions.writeOnly(
                 create = create,
@@ -985,6 +1006,7 @@ private class WindowsDirectoryHandle(
                 symlinkPolicy = symlinkPolicy,
             ),
         )
+    }
 
     override fun openDirectory(
         name: Path,
@@ -992,16 +1014,19 @@ private class WindowsDirectoryHandle(
     ): DirectoryHandle {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
+        ensurePathFallbackStillMatches("open-directory")
         return PlatformFilesystem.openDirectory(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
     }
 
     override fun createDirectory(name: Path) {
         checkOpen()
+        ensurePathFallbackStillMatches("mkdir")
         PlatformFilesystem.createDirectory(directoryEntryPath(path, name))
     }
 
     override fun sync() {
         checkOpen()
+        ensurePathFallbackStillMatches("fsync-directory")
         PlatformFilesystem.syncDirectory(path)
     }
 
@@ -1015,6 +1040,18 @@ private class WindowsDirectoryHandle(
 
     private fun checkOpen() {
         lifecycle.checkOpen(path, "Directory handle")
+    }
+
+    private fun ensurePathFallbackStillMatches(operation: String) {
+        val current = windowsStat(path, anchorFollowSymlinks)
+        if (!current.exists || !current.isDirectory || (anchorIdentity != null && current.fileIdentity != anchorIdentity)) {
+            throw FilesystemException(
+                "Directory handle for $path is stale; verified path fallback refused to operate on a different directory",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = operation,
+            )
+        }
     }
 }
 

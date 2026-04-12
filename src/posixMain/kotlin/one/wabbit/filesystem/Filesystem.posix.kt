@@ -1254,6 +1254,9 @@ private class PosixDirectoryHandle(
     override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : PosixRawDirectoryHandle {
+    override val semantics: DirectoryHandleSemantics
+        get() = DirectoryHandleSemantics.ANCHORED
+
     override fun listEach(visitor: (Path) -> Unit) {
         listRawEach { name ->
             visitor(Path(name.toString()))

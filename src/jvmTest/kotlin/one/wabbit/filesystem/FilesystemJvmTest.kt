@@ -1,5 +1,6 @@
 package one.wabbit.filesystem
 
+import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.DirectoryStream
@@ -952,22 +953,19 @@ class FilesystemJvmTest {
 
     @Test
     fun secureDirectoryHandleReopensListingStreamForRepeatedListCalls() {
-        val secureStream = ThrowingIteratorSecureDirectoryStream()
-        var listingOpenCount = 0
+        val secureStream =
+            TrackingSecureDirectoryStream(
+                listEntries =
+                    listOf(
+                        Paths.get("nested"),
+                        Paths.get("r.0.0.mca"),
+                    ),
+            )
         val handle =
             JvmDirectoryHandle(
                 path = Path("/virtual/region"),
                 delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
                 secureStream = secureStream,
-                listingStreamOpener = {
-                    listingOpenCount += 1
-                    OneShotDirectoryStream(
-                        listOf(
-                            Paths.get("nested"),
-                            Paths.get("r.0.0.mca"),
-                        ),
-                    )
-                },
             )
 
         handle.use {
@@ -976,9 +974,67 @@ class FilesystemJvmTest {
             assertEquals(expected, it.listSorted())
         }
 
-        assertEquals(2, listingOpenCount)
+        assertEquals(2, secureStream.listingOpenCount)
         assertEquals(0, secureStream.iteratorCalls)
         assertTrue(secureStream.closed)
+    }
+
+    @Test
+    fun secureDirectoryHandleRejectsNonFileChannelChildOpens() {
+        val childChannel = TrackingSeekableByteChannel()
+        val secureStream = TrackingSecureDirectoryStream(byteChannelFactory = { childChannel })
+        val handle =
+            JvmDirectoryHandle(
+                path = Path("/virtual/region"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = secureStream,
+            )
+
+        handle.use {
+            val exception =
+                assertFailsWith<FilesystemException> {
+                    it.openReadOnly(Path("r.0.0.mca"))
+                }
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, exception.code)
+            assertEquals("open", exception.operation)
+            assertTrue(childChannel.closed)
+        }
+    }
+
+    @Test
+    fun verifiedPathFallbackDirectoryHandleRejectsRetargetedPaths() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-stale-")
+        try {
+            val regionDir = tempDir.resolve("region")
+            Files.createDirectories(regionDir)
+            Files.writeString(regionDir.resolve("r.0.0.mca"), "region-0")
+
+            val delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux"))
+            val path = Path(regionDir.toString())
+            val handle =
+                JvmDirectoryHandle(
+                    path = path,
+                    delegate = delegate,
+                    secureStream = null,
+                    anchorFollowSymlinks = true,
+                    openedMetadata = delegate.stat(path, followSymlinks = true),
+                )
+
+            handle.use {
+                Files.move(regionDir, tempDir.resolve("region-old"))
+                Files.createDirectories(regionDir)
+                Files.writeString(regionDir.resolve("r.0.1.mca"), "replacement")
+
+                val exception =
+                    assertFailsWith<FilesystemException> {
+                        it.listSorted()
+                    }
+                assertEquals(FilesystemErrorCode.IO, exception.code)
+                assertTrue(exception.message?.contains("stale") == true)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
     }
 
     @Test
@@ -3772,8 +3828,14 @@ private class OneShotDirectoryStream(
     override fun close() {}
 }
 
-private class ThrowingIteratorSecureDirectoryStream : SecureDirectoryStream<java.nio.file.Path> {
+private class TrackingSecureDirectoryStream(
+    private val listEntries: List<java.nio.file.Path> = emptyList(),
+    private val byteChannelFactory: (() -> SeekableByteChannel)? = null,
+) : SecureDirectoryStream<java.nio.file.Path> {
     var iteratorCalls: Int = 0
+        private set
+
+    var listingOpenCount: Int = 0
         private set
 
     var closed: Boolean = false
@@ -3787,6 +3849,55 @@ private class ThrowingIteratorSecureDirectoryStream : SecureDirectoryStream<java
     override fun close() {
         closed = true
     }
+
+    override fun newDirectoryStream(
+        path: java.nio.file.Path,
+        vararg options: LinkOption,
+    ): SecureDirectoryStream<java.nio.file.Path> {
+        if (path == Paths.get(".")) {
+            listingOpenCount += 1
+            return ListingSecureDirectoryStream(listEntries)
+        }
+        throw UnsupportedOperationException()
+    }
+
+    override fun newByteChannel(
+        path: java.nio.file.Path,
+        options: MutableSet<out OpenOption>,
+        vararg attrs: FileAttribute<*>,
+    ): SeekableByteChannel = byteChannelFactory?.invoke() ?: throw UnsupportedOperationException()
+
+    override fun deleteFile(path: java.nio.file.Path) = throw UnsupportedOperationException()
+
+    override fun deleteDirectory(path: java.nio.file.Path) = throw UnsupportedOperationException()
+
+    override fun move(
+        srcpath: java.nio.file.Path,
+        targetdir: SecureDirectoryStream<java.nio.file.Path>,
+        targetpath: java.nio.file.Path,
+    ) = throw UnsupportedOperationException()
+
+    override fun <V : FileAttributeView?> getFileAttributeView(type: Class<V>): V? = null
+
+    override fun <V : FileAttributeView?> getFileAttributeView(
+        path: java.nio.file.Path,
+        type: Class<V>,
+        vararg options: LinkOption,
+    ): V? = null
+}
+
+private class ListingSecureDirectoryStream(
+    private val entries: List<java.nio.file.Path>,
+) : SecureDirectoryStream<java.nio.file.Path> {
+    private var iterated = false
+
+    override fun iterator(): MutableIterator<java.nio.file.Path> {
+        check(!iterated) { "DirectoryStream iterator() reused" }
+        iterated = true
+        return entries.toMutableList().iterator()
+    }
+
+    override fun close() {}
 
     override fun newDirectoryStream(
         path: java.nio.file.Path,
@@ -3816,6 +3927,29 @@ private class ThrowingIteratorSecureDirectoryStream : SecureDirectoryStream<java
         type: Class<V>,
         vararg options: LinkOption,
     ): V? = null
+}
+
+private class TrackingSeekableByteChannel : SeekableByteChannel {
+    var closed: Boolean = false
+        private set
+
+    override fun isOpen(): Boolean = !closed
+
+    override fun close() {
+        closed = true
+    }
+
+    override fun read(dst: ByteBuffer): Int = throw UnsupportedOperationException()
+
+    override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException()
+
+    override fun position(): Long = 0L
+
+    override fun position(newPosition: Long): SeekableByteChannel = this
+
+    override fun size(): Long = 0L
+
+    override fun truncate(size: Long): SeekableByteChannel = this
 }
 
 private data class AncestorSymlinkFixture(
