@@ -155,7 +155,14 @@ fun FilesystemProvider.importAtomicAppendWindowsHandle(
     path: Path,
     handle: platform.windows.HANDLE,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership, unsafe)
+
+fun FilesystemProvider.importAssumedAtomicAppendWindowsHandleUnsafe(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership, unsafe = true)
 
 fun Filesystem.importReadableWindowsHandle(
     path: Path,
@@ -179,7 +186,14 @@ fun Filesystem.importAtomicAppendWindowsHandle(
     path: Path,
     handle: platform.windows.HANDLE,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership, unsafe)
+
+fun Filesystem.importAssumedAtomicAppendWindowsHandleUnsafe(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importWindowsAtomicAppendHandle(path, handle, ownership, unsafe = true)
 
 fun OpenFileHandle.borrowWindowsHandle(): platform.windows.HANDLE =
     windowsBorrowedHandleOf(this)
@@ -1131,12 +1145,31 @@ private fun importWindowsAtomicAppendHandle(
     path: Path,
     handle: platform.windows.HANDLE,
     ownership: HandleImportOwnership,
+    unsafe: Boolean,
 ): AtomicAppendingFileHandle =
+    validatedWindowsAtomicAppendHandle(path, handle, unsafe).let { validatedHandle ->
     WindowsAtomicAppendingFileHandle(
         path = path,
-        handle = handle,
+        handle = validatedHandle,
         closeAction = windowsImportedCloseAction(path, ownership),
     )
+    }
+
+private fun validatedWindowsAtomicAppendHandle(
+    path: Path,
+    handle: platform.windows.HANDLE,
+    unsafe: Boolean,
+): platform.windows.HANDLE {
+    if (unsafe) {
+        return handle
+    }
+    throw FilesystemException(
+        "Windows cannot verify whether imported HANDLE append semantics for $path were opened with FILE_APPEND_DATA behavior; pass unsafe = true only for a trusted append-configured handle.",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = "windows-handle",
+    )
+}
 
 private fun windowsImportedCloseAction(
     path: Path,

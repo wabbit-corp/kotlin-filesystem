@@ -48,6 +48,7 @@ import platform.posix.EPERM
 import platform.posix.EXDEV
 import platform.posix.FD_CLOEXEC
 import platform.posix.F_GETFD
+import platform.posix.F_GETFL
 import platform.posix.F_RDLCK
 import platform.posix.F_SETLK
 import platform.posix.F_SETLKW
@@ -300,7 +301,14 @@ fun FilesystemProvider.importPosixAtomicAppendFileDescriptor(
     path: Path,
     fd: Int,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership, unsafe)
+
+fun FilesystemProvider.importAssumedAtomicAppendFileDescriptorUnsafe(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership, unsafe = true)
 
 fun Filesystem.importPosixReadableFileDescriptor(
     path: Path,
@@ -324,7 +332,14 @@ fun Filesystem.importPosixAtomicAppendFileDescriptor(
     path: Path,
     fd: Int,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership, unsafe)
+
+fun Filesystem.importAssumedAtomicAppendFileDescriptorUnsafe(
+    path: Path,
+    fd: Int,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importPosixAtomicAppendDescriptor(path, fd, ownership, unsafe = true)
 
 fun OpenFileHandle.borrowPosixFileDescriptor(): Int = requirePosixFileDescriptor()
 
@@ -1721,14 +1736,40 @@ private fun importPosixAtomicAppendDescriptor(
     path: Path,
     fd: Int,
     ownership: HandleImportOwnership,
+    unsafe: Boolean,
 ): AtomicAppendingFileHandle =
+    validatedPosixAtomicAppendDescriptor(path, fd, unsafe).let { validatedFd ->
     PosixAtomicAppendingFileHandle(
         path = path,
-        fd = fd,
+        fd = validatedFd,
         dataSync = ::posixImportedDataSync,
         fullSync = ::posixImportedFullSync,
         closeAction = posixImportedCloseAction(path, ownership),
     )
+    }
+
+private fun validatedPosixAtomicAppendDescriptor(
+    path: Path,
+    fd: Int,
+    unsafe: Boolean,
+): Int {
+    if (unsafe) {
+        return fd
+    }
+    val statusFlags = retryPosixIntCall { fcntl(fd, F_GETFL) }
+    if (statusFlags < 0) {
+        throw errnoException("posix-file-descriptor", path)
+    }
+    if (statusFlags and O_APPEND == 0) {
+        throw FilesystemException(
+            "Imported descriptor for $path is not opened with O_APPEND; pass unsafe = true only for a trusted append-configured descriptor.",
+            path = path,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = "posix-file-descriptor",
+        )
+    }
+    return fd
+}
 
 private fun posixImportedCloseAction(
     path: Path,

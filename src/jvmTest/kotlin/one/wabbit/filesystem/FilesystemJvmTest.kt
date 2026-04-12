@@ -779,6 +779,42 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun importedAtomicAppendChannelsRequireExplicitUnsafeOptIn() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-import-append-channel-")
+        try {
+            val file = tempDir.resolve("r.4.8.append.mca")
+            val path = Path(file.toString())
+            Files.write(file, "seed".encodeToByteArray())
+
+            FileChannel.open(file, StandardOpenOption.WRITE, StandardOpenOption.APPEND).use { channel ->
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.importAtomicAppendFileChannel(path, channel, HandleImportOwnership.BORROW)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+                assertEquals(FilesystemOperation.FILE_CHANNEL, error.operationKind)
+                assertEquals(path, error.path)
+                assertTrue(error.message.orEmpty().contains("unsafe = true"))
+                assertTrue(channel.isOpen)
+
+                Filesystem.importAtomicAppendFileChannel(
+                    path,
+                    channel,
+                    HandleImportOwnership.BORROW,
+                    unsafe = true,
+                ).use { handle ->
+                    assertEquals(3, handle.append("::+".encodeToByteArray()))
+                }
+                assertTrue(channel.isOpen)
+            }
+
+            assertEquals("seed::+", Files.readString(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun fileChannelExportMakesBorrowExplicitAndDuplicateUnsupported() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-export-file-channel-")
         try {

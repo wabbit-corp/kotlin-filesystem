@@ -61,7 +61,14 @@ fun FilesystemProvider.importAtomicAppendFileChannel(
     path: Path,
     channel: FileChannel,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership, unsafe)
+
+fun FilesystemProvider.importAssumedAtomicAppendFileChannelUnsafe(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership, unsafe = true)
 
 fun Filesystem.importReadableFileChannel(
     path: Path,
@@ -85,7 +92,14 @@ fun Filesystem.importAtomicAppendFileChannel(
     path: Path,
     channel: FileChannel,
     ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
-): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership)
+    unsafe: Boolean = false,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership, unsafe)
+
+fun Filesystem.importAssumedAtomicAppendFileChannelUnsafe(
+    path: Path,
+    channel: FileChannel,
+    ownership: HandleImportOwnership = HandleImportOwnership.TAKE_OWNERSHIP,
+): AtomicAppendingFileHandle = importJvmAtomicAppendFileChannel(path, channel, ownership, unsafe = true)
 
 fun OpenFileHandle.borrowFileChannel(): FileChannel =
     jvmFileChannelOf(this)
@@ -2062,12 +2076,31 @@ private fun importJvmAtomicAppendFileChannel(
     path: Path,
     channel: FileChannel,
     ownership: HandleImportOwnership,
+    unsafe: Boolean,
 ): AtomicAppendingFileHandle =
+    validatedJvmAtomicAppendChannel(path, channel, unsafe).let { validatedChannel ->
     JvmAtomicAppendingFileHandle(
         path = path,
-        channel = channel,
+        channel = validatedChannel,
         closeAction = jvmImportedChannelCloseAction(ownership),
     )
+    }
+
+private fun validatedJvmAtomicAppendChannel(
+    path: Path,
+    channel: FileChannel,
+    unsafe: Boolean,
+): FileChannel {
+    if (unsafe) {
+        return channel
+    }
+    throw FilesystemException(
+        "JVM cannot verify whether imported FileChannel append semantics for $path are truly provider-enforced; pass unsafe = true only for a trusted append-configured channel.",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operation = "file-channel",
+    )
+}
 
 private fun jvmImportedChannelCloseAction(ownership: HandleImportOwnership): (FileChannel) -> Unit =
     when (ownership) {

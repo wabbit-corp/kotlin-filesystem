@@ -192,6 +192,50 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun importedAtomicAppendHandlesRequireExplicitUnsafeOptIn() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-import-append-handle-")
+        var rejectedHandle: platform.windows.HANDLE? = null
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.writeAllBytes(file, "seed".encodeToByteArray())
+
+            Filesystem.openAtomicAppend(file).use { original ->
+                rejectedHandle = original.duplicateWindowsHandle()
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.importAtomicAppendWindowsHandle(
+                            file,
+                            rejectedHandle!!,
+                            HandleImportOwnership.TAKE_OWNERSHIP,
+                        )
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+                assertEquals(FilesystemOperation.WINDOWS_HANDLE, error.operationKind)
+                assertEquals(file, error.path)
+                assertTrue(error.message.orEmpty().contains("unsafe = true"))
+                check(CloseHandle(rejectedHandle) != 0) { "CloseHandle failed for rejected imported handle" }
+                rejectedHandle = null
+
+                Filesystem.importAtomicAppendWindowsHandle(
+                    file,
+                    original.duplicateWindowsHandle(),
+                    HandleImportOwnership.TAKE_OWNERSHIP,
+                    unsafe = true,
+                ).use { imported ->
+                    assertEquals(3, imported.append("::+".encodeToByteArray()))
+                }
+            }
+
+            assertEquals("seed::+", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            rejectedHandle?.let { leaked ->
+                CloseHandle(leaked)
+            }
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun releasingWindowsLockAfterHandleCloseIsIgnored() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-lock-close-order-")
         try {

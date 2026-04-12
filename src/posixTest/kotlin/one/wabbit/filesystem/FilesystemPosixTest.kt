@@ -35,6 +35,7 @@ import platform.posix.F_SETLK
 import platform.posix.F_SETFL
 import platform.posix.F_UNLCK
 import platform.posix.F_WRLCK
+import platform.posix.O_APPEND
 import platform.posix.O_NONBLOCK
 import platform.posix.O_RDWR
 import platform.posix.O_WRONLY
@@ -810,6 +811,57 @@ class FilesystemPosixTest {
             }
             if (adoptedFd >= 0) {
                 posixClose(adoptedFd)
+            }
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun importedAtomicAppendDescriptorsRequireOAppend() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-import-append-fd-")
+        var plainFd = -1
+        var appendFd = -1
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.writeAllBytes(file, "seed".encodeToByteArray())
+
+            plainFd = open(file.toString(), O_WRONLY)
+            check(plainFd >= 0) { "open failed for $file" }
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.importPosixAtomicAppendFileDescriptor(
+                        file,
+                        plainFd,
+                        HandleImportOwnership.BORROW,
+                    )
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals(FilesystemOperation.POSIX_FILE_DESCRIPTOR, error.operationKind)
+            assertEquals(file, error.path)
+            assertTrue(error.message.orEmpty().contains("O_APPEND"))
+            assertFdIsOpen(plainFd)
+            posixClose(plainFd)
+            plainFd = -1
+
+            appendFd = open(file.toString(), O_WRONLY or O_APPEND)
+            check(appendFd >= 0) { "open failed for $file" }
+            Filesystem.importPosixAtomicAppendFileDescriptor(
+                file,
+                appendFd,
+                HandleImportOwnership.BORROW,
+            ).use { handle ->
+                assertEquals(3, handle.append("::+".encodeToByteArray()))
+            }
+            assertFdIsOpen(appendFd)
+            posixClose(appendFd)
+            appendFd = -1
+            assertEquals("seed::+", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            if (plainFd >= 0) {
+                posixClose(plainFd)
+            }
+            if (appendFd >= 0) {
+                posixClose(appendFd)
             }
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
