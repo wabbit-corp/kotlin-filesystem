@@ -566,11 +566,25 @@ internal actual object PlatformFilesystem {
         targetIsDirectory: Boolean?,
     ) {
         val directoryTarget = inferWindowsSymbolicLinkDirectoryTarget(link, target, targetIsDirectory)
-        val flags =
+        val preferredFlags =
             WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE or
                 (if (directoryTarget) WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY else 0u)
-        if (CreateSymbolicLinkW(windowsPath(link), windowsPath(target), flags) == 0.toUByte()) {
-            throw windowsException("symlink", target, GetLastError(), link)
+        val fallbackFlags = if (directoryTarget) WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY else 0u
+        val error =
+            retryWindowsSymbolicLinkCreateWithoutUnprivilegedFlag(
+                preferredFlags = preferredFlags,
+                fallbackFlags = fallbackFlags,
+                create = { flags ->
+                    if (CreateSymbolicLinkW(windowsPath(link), windowsPath(target), flags) != 0.toUByte()) {
+                        null
+                    } else {
+                        GetLastError()
+                    }
+                },
+                shouldRetryWithoutUnprivilegedFlag = ::windowsSymlinkAllowUnprivilegedUnsupported,
+            )
+        if (error != null) {
+            throw windowsException("symlink", target, error, link)
         }
     }
 
@@ -2802,6 +2816,11 @@ private fun windowsHolePunchUnsupported(error: UInt): Boolean =
     error == ERROR_INVALID_FUNCTION.toUInt() ||
         error == ERROR_NOT_SUPPORTED.toUInt() ||
         error == ERROR_INVALID_PARAMETER.toUInt()
+
+private fun windowsSymlinkAllowUnprivilegedUnsupported(error: UInt): Boolean =
+    error == ERROR_INVALID_PARAMETER.toUInt() ||
+        error == ERROR_INVALID_FUNCTION.toUInt() ||
+        error == ERROR_NOT_SUPPORTED.toUInt()
 
 private fun windowsLockLength(
     offset: Long,

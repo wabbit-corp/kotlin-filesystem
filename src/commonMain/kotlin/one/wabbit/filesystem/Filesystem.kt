@@ -3670,6 +3670,19 @@ internal fun validateNoSymlinksInPath(
     }
 }
 
+internal fun retryWindowsSymbolicLinkCreateWithoutUnprivilegedFlag(
+    preferredFlags: UInt,
+    fallbackFlags: UInt,
+    create: (UInt) -> UInt?,
+    shouldRetryWithoutUnprivilegedFlag: (UInt) -> Boolean,
+): UInt? {
+    val initialError = create(preferredFlags) ?: return null
+    if (!shouldRetryWithoutUnprivilegedFlag(initialError)) {
+        return initialError
+    }
+    return create(fallbackFlags)
+}
+
 internal fun requireOffset(offset: Long) {
     require(offset >= 0L) {
         "offset must be >= 0, got $offset"

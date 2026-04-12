@@ -1515,6 +1515,44 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun windowsSymlinkCreateFallbackRetriesWithoutUnprivilegedFlagOnSupportFailure() {
+        val attemptedFlags = mutableListOf<UInt>()
+
+        val error =
+            retryWindowsSymbolicLinkCreateWithoutUnprivilegedFlag(
+                preferredFlags = 0x3u,
+                fallbackFlags = 0x1u,
+                create = { flags: UInt ->
+                    attemptedFlags += flags
+                    if (attemptedFlags.size == 1) 87u else null
+                },
+                shouldRetryWithoutUnprivilegedFlag = { errorCode: UInt -> errorCode == 87u },
+            )
+
+        assertNull(error)
+        assertEquals(listOf(0x3u, 0x1u), attemptedFlags)
+    }
+
+    @Test
+    fun windowsSymlinkCreateFallbackDoesNotRetryNonSupportFailures() {
+        val attemptedFlags = mutableListOf<UInt>()
+
+        val error =
+            retryWindowsSymbolicLinkCreateWithoutUnprivilegedFlag(
+                preferredFlags = 0x3u,
+                fallbackFlags = 0x1u,
+                create = { flags: UInt ->
+                    attemptedFlags += flags
+                    5u
+                },
+                shouldRetryWithoutUnprivilegedFlag = { errorCode: UInt -> errorCode == 87u },
+            )
+
+        assertEquals(5u, error)
+        assertEquals(listOf(0x3u), attemptedFlags)
+    }
+
+    @Test
     fun openOptionsRejectReadOnlyCreateCombinations() {
         val createError =
             assertFailsWith<IllegalArgumentException> {
