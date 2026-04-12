@@ -2054,6 +2054,30 @@ class FilesystemJvmTest {
                     Filesystem.sameFile(fixture.linkedFile, fixture.realFile, SymlinkPolicy.RejectAnyInPath)
                 }),
                 Operation(
+                    name = "createDirectory",
+                    run = { fixture ->
+                        Filesystem.createDirectory(
+                            childOf(fixture.linkedDir, "created-dir"),
+                            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("created-dir")))
+                    },
+                ),
+                Operation(
+                    name = "createDirectories",
+                    run = { fixture ->
+                        Filesystem.createDirectories(
+                            childOf(childOf(fixture.linkedDir, "created-tree"), "inner"),
+                            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("created-tree")))
+                    },
+                ),
+                Operation(
                     name = "writeAllBytes",
                     run = { fixture ->
                         Filesystem.writeAllBytes(
@@ -2107,6 +2131,77 @@ class FilesystemJvmTest {
                         assertFalse(Files.exists(fixture.realFileNio.parent.resolve("copy-to-link.bin")))
                     },
                 ),
+                Operation(
+                    name = "createSymbolicLink",
+                    run = { fixture ->
+                        Filesystem.createSymbolicLink(
+                            link = childOf(fixture.linkedDir, "created-link"),
+                            target = Path("target.bin"),
+                            linkSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("created-link")))
+                    },
+                ),
+                Operation(name = "readLink", run = { fixture ->
+                    Files.createSymbolicLink(
+                        fixture.realFileNio.parent.resolve("read-link"),
+                        fixture.realFileNio.fileName,
+                    )
+                    Filesystem.readLink(
+                        childOf(fixture.linkedDir, "read-link"),
+                        SymlinkPolicy.RejectAnyInPath,
+                    )
+                }),
+                Operation(
+                    name = "createHardLink",
+                    run = { fixture ->
+                        Filesystem.createHardLink(
+                            link = childOf(fixture.linkedDir, "hard-link.bin"),
+                            existing = fixture.realFile,
+                            linkSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("hard-link.bin")))
+                    },
+                ),
+                Operation(
+                    name = "moveRejectSource",
+                    run = { fixture ->
+                        Filesystem.move(
+                            source = fixture.linkedFile,
+                            target = Path(fixture.realFileNio.parent.resolve("moved-source.bin").toString()),
+                            replaceExisting = false,
+                            atomic = false,
+                            sourceSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertTrue(Files.exists(fixture.realFileNio))
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("moved-source.bin")))
+                    },
+                ),
+                Operation(
+                    name = "moveRejectTarget",
+                    run = { fixture ->
+                        Filesystem.move(
+                            source = fixture.realFile,
+                            target = childOf(fixture.linkedDir, "moved-target.bin"),
+                            replaceExisting = false,
+                            atomic = false,
+                            targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                        )
+                    },
+                    verify = { fixture ->
+                        assertTrue(Files.exists(fixture.realFileNio))
+                        assertFalse(Files.exists(fixture.realFileNio.parent.resolve("moved-target.bin")))
+                    },
+                ),
+                Operation(name = "syncDirectory", run = { fixture ->
+                    Filesystem.syncDirectory(fixture.linkedDir, SymlinkPolicy.RejectAnyInPath)
+                }),
                 Operation(
                     name = "atomicReplace",
                     run = { fixture ->
@@ -2230,6 +2325,79 @@ class FilesystemJvmTest {
             if (!supported) {
                 return
             }
+        }
+    }
+
+    @Test
+    fun pathEntryApisRejectUnsupportedLeafPolicies() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-entry-policy-")
+        try {
+            val source = Path(tempDir.resolve("source.bin").toString())
+            Filesystem.writeAllBytes(source, "payload".encodeToByteArray())
+
+            val operations =
+                listOf<(SymlinkPolicy) -> Unit>(
+                    { policy ->
+                        Filesystem.createDirectory(
+                            Path(tempDir.resolve("created-dir").toString()),
+                            symlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.createDirectories(
+                            Path(tempDir.resolve("created-tree").resolve("inner").toString()),
+                            symlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.createSymbolicLink(
+                            Path(tempDir.resolve("created-link").toString()),
+                            Path("target.bin"),
+                            linkSymlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.readLink(source, policy)
+                    },
+                    { policy ->
+                        Filesystem.createHardLink(
+                            link = Path(tempDir.resolve("hard-link.bin").toString()),
+                            existing = source,
+                            linkSymlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.createHardLink(
+                            link = Path(tempDir.resolve("hard-link-existing.bin").toString()),
+                            existing = source,
+                            existingSymlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.move(
+                            source = source,
+                            target = Path(tempDir.resolve("moved.bin").toString()),
+                            sourceSymlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.move(
+                            source = source,
+                            target = Path(tempDir.resolve("moved-target.bin").toString()),
+                            targetSymlinkPolicy = policy,
+                        )
+                    },
+                    { policy ->
+                        Filesystem.syncDirectory(Path(tempDir.toString()), policy)
+                    },
+                )
+
+            operations.forEach { operation ->
+                assertFailsWith<IllegalArgumentException> { operation(SymlinkPolicy.Follow) }
+                assertFailsWith<IllegalArgumentException> { operation(SymlinkPolicy.CopyLinkItself) }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
     }
 

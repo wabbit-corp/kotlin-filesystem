@@ -895,6 +895,15 @@ internal fun requireNoCopyLinkItself(
     }
 }
 
+internal fun requireEntryPathSymlinkPolicy(
+    policy: SymlinkPolicy,
+    label: String,
+) {
+    require(policy == SymlinkPolicy.NoFollowFinal || policy == SymlinkPolicy.RejectAnyInPath) {
+        "$label must be SymlinkPolicy.NoFollowFinal or SymlinkPolicy.RejectAnyInPath"
+    }
+}
+
 internal fun defaultReplaceTargetPathPolicy(policy: SymlinkPolicy): ReplaceTargetPathPolicy =
     when (policy) {
         SymlinkPolicy.RejectAnyInPath -> ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
@@ -2308,9 +2317,17 @@ interface FilesystemProvider {
         followSymlinks: Boolean,
     )
 
-    fun createDirectory(path: Path)
+    fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    )
 
-    fun createDirectories(path: Path)
+    fun createDirectories(
+        path: Path,
+        creationAttributes: CreationAttributes = CreationAttributes.NONE,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    )
 
     fun listEach(
         path: Path,
@@ -2390,15 +2407,24 @@ interface FilesystemProvider {
         link: Path,
         target: Path,
         targetIsDirectory: Boolean? = null,
+        linkSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
-    fun readLinkInfo(path: Path): LinkInfo
+    fun readLinkInfo(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): LinkInfo
 
-    fun readLink(path: Path): Path
+    fun readLink(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Path
 
     fun createHardLink(
         link: Path,
         existing: Path,
+        linkSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        existingSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
     fun requireNoSymlinksInPath(
@@ -2411,9 +2437,14 @@ interface FilesystemProvider {
         target: Path,
         replaceExisting: Boolean = false,
         atomic: Boolean = false,
+        sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
-    fun syncDirectory(path: Path)
+    fun syncDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    )
 
     fun atomicReplace(
         target: Path,
@@ -3189,15 +3220,20 @@ object Filesystem {
     fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ) {
-        PlatformFilesystem.createDirectory(path, creationAttributes)
+        PlatformFilesystem.createDirectory(
+            preparedPathForEntryApi(path, symlinkPolicy, "mkdir", MissingPathPolicy.LEAF_ONLY),
+            creationAttributes,
+        )
     }
 
     fun createDirectories(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ) {
-        createDirectoriesImpl(path, creationAttributes)
+        createDirectoriesImpl(path, creationAttributes, symlinkPolicy)
     }
 
     fun listEach(
@@ -3311,23 +3347,38 @@ object Filesystem {
         link: Path,
         target: Path,
         targetIsDirectory: Boolean? = null,
+        linkSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ) {
-        PlatformFilesystem.createSymbolicLink(link, target, targetIsDirectory)
+        PlatformFilesystem.createSymbolicLink(
+            preparedPathForEntryApi(link, linkSymlinkPolicy, "create-symbolic-link", MissingPathPolicy.LEAF_ONLY),
+            target,
+            targetIsDirectory,
+        )
     }
 
-    fun readLinkInfo(path: Path): LinkInfo =
+    fun readLinkInfo(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): LinkInfo =
         PlatformFilesystem.readLinkInfo(
-            effectivePathForSymlinkPolicy(path, SymlinkPolicy.NoFollowFinal),
+            preparedPathForEntryApi(path, symlinkPolicy, "read-link"),
         )
 
-    fun readLink(path: Path): Path =
-        readLinkInfo(path).target
+    fun readLink(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Path = readLinkInfo(path, symlinkPolicy).target
 
     fun createHardLink(
         link: Path,
         existing: Path,
+        linkSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        existingSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ) {
-        PlatformFilesystem.createHardLink(link, existing)
+        PlatformFilesystem.createHardLink(
+            preparedPathForEntryApi(link, linkSymlinkPolicy, "create-hard-link", MissingPathPolicy.LEAF_ONLY),
+            preparedPathForEntryApi(existing, existingSymlinkPolicy, "create-hard-link"),
+        )
     }
 
     /**
@@ -3358,17 +3409,22 @@ object Filesystem {
         target: Path,
         replaceExisting: Boolean = false,
         atomic: Boolean = false,
+        sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ) {
         PlatformFilesystem.move(
-            source = source,
-            target = target,
+            source = preparedPathForEntryApi(source, sourceSymlinkPolicy, "move"),
+            target = preparedPathForEntryApi(target, targetSymlinkPolicy, "move", MissingPathPolicy.LEAF_ONLY),
             replaceExisting = replaceExisting,
             atomic = atomic,
         )
     }
 
-    fun syncDirectory(path: Path) {
-        PlatformFilesystem.syncDirectory(path)
+    fun syncDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ) {
+        PlatformFilesystem.syncDirectory(preparedPathForEntryApi(path, symlinkPolicy, "sync-directory"))
     }
 
     /**
@@ -3835,12 +3891,20 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.setDosAttributes(path, attributes, followSymlinks)
     }
 
-    override fun createDirectory(path: Path) {
-        Filesystem.createDirectory(path)
+    override fun createDirectory(
+        path: Path,
+        creationAttributes: CreationAttributes,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.createDirectory(path, creationAttributes, symlinkPolicy)
     }
 
-    override fun createDirectories(path: Path) {
-        Filesystem.createDirectories(path)
+    override fun createDirectories(
+        path: Path,
+        creationAttributes: CreationAttributes,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.createDirectories(path, creationAttributes, symlinkPolicy)
     }
 
     override fun listEach(
@@ -3926,19 +3990,28 @@ object LocalFileSystem : FilesystemProvider {
         link: Path,
         target: Path,
         targetIsDirectory: Boolean?,
+        linkSymlinkPolicy: SymlinkPolicy,
     ) {
-        Filesystem.createSymbolicLink(link, target, targetIsDirectory)
+        Filesystem.createSymbolicLink(link, target, targetIsDirectory, linkSymlinkPolicy)
     }
 
-    override fun readLinkInfo(path: Path): LinkInfo = Filesystem.readLinkInfo(path)
+    override fun readLinkInfo(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): LinkInfo = Filesystem.readLinkInfo(path, symlinkPolicy)
 
-    override fun readLink(path: Path): Path = Filesystem.readLink(path)
+    override fun readLink(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): Path = Filesystem.readLink(path, symlinkPolicy)
 
     override fun createHardLink(
         link: Path,
         existing: Path,
+        linkSymlinkPolicy: SymlinkPolicy,
+        existingSymlinkPolicy: SymlinkPolicy,
     ) {
-        Filesystem.createHardLink(link, existing)
+        Filesystem.createHardLink(link, existing, linkSymlinkPolicy, existingSymlinkPolicy)
     }
 
     override fun requireNoSymlinksInPath(
@@ -3953,12 +4026,17 @@ object LocalFileSystem : FilesystemProvider {
         target: Path,
         replaceExisting: Boolean,
         atomic: Boolean,
+        sourceSymlinkPolicy: SymlinkPolicy,
+        targetSymlinkPolicy: SymlinkPolicy,
     ) {
-        Filesystem.move(source, target, replaceExisting, atomic)
+        Filesystem.move(source, target, replaceExisting, atomic, sourceSymlinkPolicy, targetSymlinkPolicy)
     }
 
-    override fun syncDirectory(path: Path) {
-        Filesystem.syncDirectory(path)
+    override fun syncDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.syncDirectory(path, symlinkPolicy)
     }
 
     override fun atomicReplace(
@@ -6129,6 +6207,20 @@ internal fun preparedPathForPathApi(
     return effectivePathForSymlinkPolicy(path, symlinkPolicy)
 }
 
+internal fun preparedPathForEntryApi(
+    path: Path,
+    symlinkPolicy: SymlinkPolicy,
+    operation: String,
+    missingPathPolicy: MissingPathPolicy = MissingPathPolicy.NONE,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
+): Path {
+    requireEntryPathSymlinkPolicy(symlinkPolicy, "$operation.symlinkPolicy")
+    if (symlinkPolicy.rejectsAnyInPath) {
+        validateNoSymlinksInPath(path, missingPathPolicy, operation, stat)
+    }
+    return normalizeNofollowPath(path)
+}
+
 internal fun validateNoSymlinksInResolvedPrefix(
     path: Path,
     operation: String,
@@ -6955,10 +7047,18 @@ private fun preferredSeparator(style: LexicalPathStyle): Char =
 private fun createDirectoriesImpl(
     path: Path,
     creationAttributes: CreationAttributes,
+    symlinkPolicy: SymlinkPolicy,
 ) {
-    pathWithParents(path)
+    val preparedPath = preparedPathForEntryApi(path, symlinkPolicy, "mkdirs", MissingPathPolicy.TAIL_ALLOWED)
+    pathWithParents(preparedPath)
         .forEach { current ->
-            val metadata = Filesystem.stat(current, followSymlinks = true)
+            val currentPolicy =
+                if (current == preparedPath) {
+                    SymlinkPolicy.NoFollowFinal
+                } else {
+                    SymlinkPolicy.Follow
+                }
+            val metadata = Filesystem.stat(current, symlinkPolicy = currentPolicy)
             when {
                 metadata.isDirectory -> Unit
                 metadata.exists ->
@@ -6967,7 +7067,7 @@ private fun createDirectoriesImpl(
                         path = current,
                         code = FilesystemErrorCode.ALREADY_EXISTS,
                     )
-                else -> Filesystem.createDirectory(current, creationAttributes)
+                else -> Filesystem.createDirectory(current, creationAttributes, SymlinkPolicy.NoFollowFinal)
             }
         }
 }
