@@ -51,7 +51,9 @@ import platform.posix.MAP_PRIVATE
 import platform.posix.MAP_SHARED
 import platform.posix.MS_SYNC
 import platform.posix.O_APPEND
+import platform.posix.O_CLOEXEC
 import platform.posix.O_CREAT
+import platform.posix.O_DIRECTORY
 import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
 import platform.posix.O_RDONLY
@@ -68,7 +70,6 @@ import platform.posix.S_IFREG
 import platform.posix.close as posixClose
 import platform.posix.chmod
 import platform.posix.closedir
-import platform.posix.dup
 import platform.posix.errno
 import platform.posix.fdopendir
 import platform.posix.fcntl
@@ -834,14 +835,20 @@ private class PosixDirectoryHandle(
 
     override fun listRawEach(visitor: (PosixRawName) -> Unit) {
         checkOpen()
-        val duplicated = retryPosixIntCall { dup(fd) }
-        if (duplicated < 0) {
-            throw errnoException("dup-directory", path)
+        val listingFd =
+            memScoped {
+                val dot = POSIX_DOT_BYTES.toCString(this)
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_openat(fd, dot.reinterpret(), O_RDONLY or O_DIRECTORY or O_CLOEXEC, 0)
+                }
+            }
+        if (listingFd < 0) {
+            throw errnoException("open-directory-list", path)
         }
-        val directory = fdopendir(duplicated)
+        val directory = fdopendir(listingFd)
         if (directory == null) {
             val err = errno
-            posixClose(duplicated)
+            posixClose(listingFd)
             throw errnoException("fdopendir", path, err)
         }
 

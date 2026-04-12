@@ -319,6 +319,27 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun directoryHandleListMethodsCanBeRepeated() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-repeat-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                val expected = listOf(Path("nested"), Path("r.0.0.mca"))
+                assertEquals(expected, directory.listSorted())
+                assertEquals(expected, directory.listSorted())
+                assertEquals(expected.toSet(), directory.list().toSet())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun openDirectoryWithoutFollowingSymlinksRejectsFinalSymlink() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-open-dir-nofollow-")
         try {
