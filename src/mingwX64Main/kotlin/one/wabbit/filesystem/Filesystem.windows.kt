@@ -8,8 +8,10 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.MemScope
+import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.plus
@@ -33,6 +35,8 @@ import platform.windows.CloseHandle
 import platform.windows.CreateDirectoryW
 import platform.windows.CreateFileMappingW
 import platform.windows.CreateFileW
+import platform.windows.CreateHardLinkW
+import platform.windows.CreateSymbolicLinkW
 import platform.windows.DeleteFileW
 import platform.windows.DeviceIoControl
 import platform.windows.DUPLICATE_SAME_ACCESS
@@ -59,7 +63,9 @@ import platform.windows.ERROR_PRIVILEGE_NOT_HELD
 import platform.windows.ERROR_SHARING_VIOLATION
 import platform.windows.FILE_ATTRIBUTE_DIRECTORY
 import platform.windows.FILE_ATTRIBUTE_NORMAL
+import platform.windows.FILE_ATTRIBUTE_READONLY
 import platform.windows.FILE_ATTRIBUTE_REPARSE_POINT
+import platform.windows.FILE_APPEND_DATA
 import platform.windows.FILE_BEGIN
 import platform.windows.FILE_END_OF_FILE_INFO
 import platform.windows.FILE_FLAG_BACKUP_SEMANTICS
@@ -67,7 +73,9 @@ import platform.windows.FILE_FLAG_OPEN_REPARSE_POINT
 import platform.windows.FILE_MAP_COPY
 import platform.windows.FILE_MAP_READ
 import platform.windows.FILE_MAP_WRITE
+import platform.windows.FILETIME
 import platform.windows.FILE_READ_ATTRIBUTES
+import platform.windows.FILE_WRITE_ATTRIBUTES
 import platform.windows.FILE_SHARE_DELETE
 import platform.windows.FILE_SHARE_READ
 import platform.windows.FILE_SHARE_WRITE
@@ -76,6 +84,8 @@ import platform.windows.FILE_ZERO_DATA_INFORMATION
 import platform.windows.FindClose
 import platform.windows.FindFirstFileW
 import platform.windows.FindNextFileW
+import platform.windows.FORMAT_MESSAGE_FROM_SYSTEM
+import platform.windows.FORMAT_MESSAGE_IGNORE_INSERTS
 import platform.windows.FlushFileBuffers
 import platform.windows.FlushViewOfFile
 import platform.windows.FSCTL_SET_SPARSE
@@ -108,8 +118,10 @@ import platform.windows.ReadFile
 import platform.windows.ReplaceFileW
 import platform.windows.RemoveDirectoryW
 import platform.windows.SetEndOfFile
+import platform.windows.SetFileAttributesW
 import platform.windows.SetFileInformationByHandle
 import platform.windows.SetFilePointerEx
+import platform.windows.SetFileTime
 import platform.windows.SYSTEM_INFO
 import platform.windows.TRUNCATE_EXISTING
 import platform.windows.UnlockFileEx
@@ -120,9 +132,68 @@ import platform.windows.CREATE_ALWAYS
 import platform.windows.CREATE_NEW
 
 private const val WINDOWS_EPOCH_OFFSET_100NS = 116444736000000000L
+private const val WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY: UInt = 0x1u
+private const val WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: UInt = 0x2u
+private const val WINDOWS_FSCTL_GET_REPARSE_POINT: UInt = 0x000900A8u
+private const val WINDOWS_IO_REPARSE_TAG_MOUNT_POINT: UInt = 0xA0000003u
+private const val WINDOWS_IO_REPARSE_TAG_SYMLINK: UInt = 0xA000000Cu
+private const val WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE: Int = 16 * 1024
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
+
+    actual fun tempDirectory(): Path =
+        Path(
+            getenv("TEMP")?.toKString() ?:
+                getenv("TMP")?.toKString() ?:
+                "C:\\Windows\\Temp",
+        )
+
+    actual fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle {
+        val handle =
+            openWindowsPathHandle(
+                path = windowsPath(path),
+                desiredAccess = FILE_READ_ATTRIBUTES.toUInt(),
+                openFlags =
+                    (
+                        FILE_FLAG_BACKUP_SEMANTICS.toLong() or
+                            (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+                    ).toUInt(),
+            )
+        if (isInvalidHandle(handle)) {
+            val error = GetLastError()
+            classifyWindowsDirectoryOpenFailure(path, followSymlinks, error)?.let { throw it }
+            throw windowsException("open-directory", path, error)
+        }
+
+        val typedHandle = handle!!
+        try {
+            val info = readWindowsHandleInfo(typedHandle, path)
+            if (!followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-directory",
+                )
+            }
+            if (!hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+            }
+            return WindowsDirectoryHandle(path, typedHandle)
+        } catch (t: Throwable) {
+            CloseHandle(typedHandle)
+            throw t
+        }
+    }
 
     actual fun open(
         path: Path,
@@ -146,13 +217,141 @@ internal actual object PlatformFilesystem {
                 WINDOWS_FILE_SHARE_MODE,
                 null,
                 creationDisposition.toUInt(),
-                FILE_ATTRIBUTE_NORMAL.toUInt(),
+                (
+                    FILE_ATTRIBUTE_NORMAL.toLong() or
+                        (if (!options.followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+                ).toUInt(),
                 null,
             )
         if (isInvalidHandle(handle)) {
-            throw windowsException("open", path)
+            val error = GetLastError()
+            classifyWindowsOpenFailure(path, options, error, operation = "open")?.let { throw it }
+            throw windowsException("open", path, error)
         }
-        return WindowsFileHandle(path, handle!!)
+        val typedHandle = handle!!
+        try {
+            val info = readWindowsHandleInfo(typedHandle, path)
+            if (!options.followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open",
+                )
+            }
+            if (hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open",
+                )
+            }
+            return WindowsFileHandle(path, typedHandle)
+        } catch (e: Throwable) {
+            CloseHandle(typedHandle)
+            throw e
+        }
+    }
+
+    actual fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile {
+        repeat(128) {
+            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
+            val handle =
+                CreateFileW(
+                    windowsPath(candidate),
+                    (GENERIC_READ.toLong() or GENERIC_WRITE.toLong()).toUInt(),
+                    WINDOWS_FILE_SHARE_MODE,
+                    null,
+                    CREATE_NEW.toUInt(),
+                    FILE_ATTRIBUTE_NORMAL.toUInt(),
+                    null,
+                )
+            if (!isInvalidHandle(handle)) {
+                val typedHandle = handle!!
+                try {
+                    val identity = readWindowsHandleInfo(typedHandle, candidate).identity
+                    return WindowsAtomicReplaceTempFile(
+                        delegate = WindowsFileHandle(candidate, typedHandle),
+                        initialIdentity = identity,
+                    )
+                } catch (t: Throwable) {
+                    CloseHandle(typedHandle)
+                    throw t
+                }
+            }
+
+            if (GetLastError() != ERROR_FILE_EXISTS.toUInt()) {
+                throw windowsException("create-temp", candidate)
+            }
+        }
+
+        throw FilesystemException(
+            "Failed to create a unique temp file in $directory after repeated attempts",
+            path = directory,
+            code = FilesystemErrorCode.IO,
+            operation = "create-temp",
+        )
+    }
+
+    actual fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle {
+        val creationDisposition = if (create) OPEN_ALWAYS else OPEN_EXISTING
+        val handle =
+            CreateFileW(
+                windowsPath(path),
+                FILE_APPEND_DATA.toUInt(),
+                WINDOWS_FILE_SHARE_MODE,
+                null,
+                creationDisposition.toUInt(),
+                (
+                    FILE_ATTRIBUTE_NORMAL.toLong() or
+                        (if (!followSymlinks) FILE_FLAG_OPEN_REPARSE_POINT.toLong() else 0L)
+                ).toUInt(),
+                null,
+            )
+        if (isInvalidHandle(handle)) {
+            val error = GetLastError()
+            classifyWindowsOpenFailure(
+                path,
+                OpenOptions.writeOnly(create = create, followSymlinks = followSymlinks),
+                error,
+                operation = "open-atomic-append",
+            )
+                ?.let { throw it }
+            throw windowsException("open-atomic-append", path, error)
+        }
+        val typedHandle = handle!!
+        try {
+            val info = readWindowsHandleInfo(typedHandle, path)
+            if (!followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-atomic-append",
+                )
+            }
+            if (hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open-atomic-append",
+                )
+            }
+            return WindowsAtomicAppendingFileHandle(path, typedHandle)
+        } catch (e: Throwable) {
+            CloseHandle(typedHandle)
+            throw e
+        }
     }
 
     actual fun stat(
@@ -160,65 +359,140 @@ internal actual object PlatformFilesystem {
         followSymlinks: Boolean,
     ): FileMetadata = windowsStat(path, followSymlinks)
 
+    actual fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean {
+        val firstMetadata = stat(first, followSymlinks)
+        val secondMetadata = stat(second, followSymlinks)
+        if (!firstMetadata.exists || !secondMetadata.exists) {
+            return false
+        }
+        val firstIdentity = firstMetadata.fileIdentity ?: return false
+        val secondIdentity = secondMetadata.fileIdentity ?: return false
+        return firstIdentity == secondIdentity
+    }
+
+    actual fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        if (update.isEmpty) {
+            return
+        }
+        val openFlags = if (followSymlinks) 0u else FILE_FLAG_OPEN_REPARSE_POINT.toUInt()
+        val handle = openWindowsAttributeWriteHandle(windowsPath(path), openFlags)
+        if (isInvalidHandle(handle)) {
+            throw windowsException("set-timestamps", path, GetLastError())
+        }
+        val typedHandle = handle!!
+        var failure: Throwable? = null
+        try {
+            memScoped {
+                val creationTime = allocWindowsFileTime(update.createdAt)
+                val accessTime = allocWindowsFileTime(update.accessedAt)
+                val writeTime = allocWindowsFileTime(update.modifiedAt)
+                if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
+                    throw windowsException("set-timestamps", path, GetLastError())
+                }
+            }
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            if (CloseHandle(typedHandle) == 0) {
+                val closeFailure = windowsException("CloseHandle", path)
+                val primary = failure
+                if (primary == null) {
+                    throw closeFailure
+                }
+                primary.addSuppressed(closeFailure)
+            }
+        }
+    }
+
+    actual fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "POSIX permissions are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-posix-permissions",
+        )
+    }
+
+    actual fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        if (!followSymlinks && windowsStat(path, followSymlinks = false).isSymbolicLink) {
+            throw FilesystemException(
+                "Setting DOS attributes on a symbolic link without following it is not supported for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "set-dos-attributes",
+            )
+        }
+
+        val rawPath = windowsPath(path)
+        val current = GetFileAttributesW(rawPath)
+        if (current == INVALID_FILE_ATTRIBUTES) {
+            throw windowsException("set-dos-attributes", path, GetLastError())
+        }
+
+        var updated = current
+        updated = withWindowsAttribute(updated, FILE_ATTRIBUTE_READONLY, attributes.readOnly)
+        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_HIDDEN, attributes.hidden)
+        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_SYSTEM, attributes.system)
+        updated = withWindowsAttribute(updated, platform.windows.FILE_ATTRIBUTE_ARCHIVE, attributes.archive)
+        if (SetFileAttributesW(rawPath, updated) == 0) {
+            throw windowsException("set-dos-attributes", path, GetLastError())
+        }
+    }
+
     actual fun createDirectory(path: Path) {
         if (CreateDirectoryW(windowsPath(path), null) != 0) {
             return
         }
-
-        val error = GetLastError()
-        if (error == ERROR_ALREADY_EXISTS.toUInt() && stat(path, followSymlinks = true).isDirectory) {
-            return
-        }
-        throw windowsException("mkdir", path, error)
+        throw windowsException("mkdir", path, GetLastError())
     }
 
-    actual fun list(path: Path): List<Path> {
-        val metadata = stat(path, followSymlinks = true)
-        when {
-            !metadata.exists ->
-                throw FilesystemException(
-                    "Path does not exist: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = "list",
-                )
-            !metadata.isDirectory ->
-                throw FilesystemException(
-                    "Path is not a directory: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_DIRECTORY,
-                    operation = "list",
-                )
-        }
-
+    actual fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) {
         val pattern = directoryPattern(path)
-        return memScoped {
+        memScoped {
             val data = alloc<WIN32_FIND_DATAW>()
             val handle = FindFirstFileW(pattern, data.ptr)
             if (isInvalidHandle(handle)) {
                 val error = GetLastError()
                 if (error == ERROR_FILE_NOT_FOUND.toUInt()) {
-                    return@memScoped emptyList()
+                    return@memScoped
                 }
                 throw windowsException("list", path, error)
             }
 
             try {
-                buildList {
-                    while (true) {
-                        val name = data.cFileName.toKStringFromUtf16()
-                        if (name != "." && name != "..") {
-                            add(childOf(path, name))
-                        }
-                        if (FindNextFileW(handle, data.ptr) == 0) {
-                            val error = GetLastError()
-                            if (error == ERROR_NO_MORE_FILES.toUInt()) {
-                                break
-                            }
-                            throw windowsException("list", path, error)
-                        }
+                while (true) {
+                    val name = data.cFileName.toKStringFromUtf16()
+                    if (name != "." && name != "..") {
+                        emit(childOf(path, name))
                     }
-                }.sortedBy { it.toString() }
+                    if (FindNextFileW(handle, data.ptr) == 0) {
+                        val error = GetLastError()
+                        if (error == ERROR_NO_MORE_FILES.toUInt()) {
+                            break
+                        }
+                        throw windowsException("list", path, error)
+                    }
+                }
             } finally {
                 FindClose(handle)
             }
@@ -260,6 +534,196 @@ internal actual object PlatformFilesystem {
         )
     }
 
+    actual fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path {
+        repeat(128) {
+            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
+            if (CreateDirectoryW(windowsPath(candidate), null) != 0) {
+                return candidate
+            }
+            val error = GetLastError()
+            if (error != ERROR_ALREADY_EXISTS.toUInt() && error != ERROR_FILE_EXISTS.toUInt()) {
+                throw windowsException("create-temp-directory", candidate, error)
+            }
+        }
+
+        throw FilesystemException(
+            "Failed to create a unique temp directory in $directory after repeated attempts",
+            path = directory,
+            code = FilesystemErrorCode.IO,
+            operation = "create-temp-directory",
+        )
+    }
+
+    actual fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        val directoryTarget = inferWindowsSymbolicLinkDirectoryTarget(link, target, targetIsDirectory)
+        val flags =
+            WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE or
+                (if (directoryTarget) WINDOWS_SYMBOLIC_LINK_FLAG_DIRECTORY else 0u)
+        if (CreateSymbolicLinkW(windowsPath(link), windowsPath(target), flags) == 0.toUByte()) {
+            throw windowsException("symlink", target, GetLastError(), link)
+        }
+    }
+
+    actual fun readLink(path: Path): Path {
+        val metadata = stat(path, followSymlinks = false)
+        when {
+            !metadata.exists ->
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = "readlink",
+                )
+            !metadata.isSymbolicLink ->
+                throw FilesystemException(
+                    "Path is not a symbolic link: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "readlink",
+                )
+        }
+
+        val handle =
+            CreateFileW(
+                windowsPath(path),
+                FILE_READ_ATTRIBUTES.toUInt(),
+                WINDOWS_FILE_SHARE_MODE,
+                null,
+                OPEN_EXISTING.toUInt(),
+                (FILE_FLAG_OPEN_REPARSE_POINT.toLong() or FILE_FLAG_BACKUP_SEMANTICS.toLong()).toUInt(),
+                null,
+            )
+        if (isInvalidHandle(handle)) {
+            throw windowsException("readlink", path, GetLastError())
+        }
+
+        val typedHandle = handle!!
+        var failure: Throwable? = null
+        try {
+            return readWindowsReparseTarget(path, typedHandle)
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            if (CloseHandle(typedHandle) == 0) {
+                val closeFailure = windowsException("CloseHandle", path)
+                val primary = failure
+                if (primary == null) {
+                    throw closeFailure
+                }
+                primary.addSuppressed(closeFailure)
+            }
+        }
+    }
+
+    actual fun createHardLink(
+        link: Path,
+        existing: Path,
+    ) {
+        if (CreateHardLinkW(windowsPath(link), windowsPath(existing), null) == 0) {
+            throw windowsException("hardlink", existing, GetLastError(), link)
+        }
+    }
+
+    actual fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) {
+        if (!preservePermissions && !preserveTimestamps) {
+            return
+        }
+
+        val sourceMetadata = windowsStat(source, followSourceSymlinks)
+        if (!sourceMetadata.exists || !sourceMetadata.isRegularFile) {
+            return
+        }
+
+        val sourcePath = windowsPath(source)
+        val sourceAttributes =
+            if (followSourceSymlinks) {
+                GetFileAttributesW(sourcePath)
+            } else {
+                findPathAttributes(sourcePath)
+            }
+        if (sourceAttributes == INVALID_FILE_ATTRIBUTES) {
+            val error = GetLastError()
+            if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
+                return
+            }
+            throw windowsException("copy-metadata", source, error, target)
+        }
+
+        val targetPath = windowsPath(target)
+        val targetAttributes =
+            if (followTargetSymlinks) {
+                GetFileAttributesW(targetPath)
+            } else {
+                findPathAttributes(targetPath)
+            }
+        if (targetAttributes == INVALID_FILE_ATTRIBUTES) {
+            throw windowsException("copy-metadata", source, GetLastError(), target)
+        }
+
+        if (preservePermissions) {
+            val updatedAttributes =
+                if (hasAttribute(sourceAttributes, FILE_ATTRIBUTE_READONLY)) {
+                    targetAttributes or FILE_ATTRIBUTE_READONLY.toUInt()
+                } else {
+                    targetAttributes and FILE_ATTRIBUTE_READONLY.toUInt().inv()
+                }
+            if (SetFileAttributesW(targetPath, updatedAttributes) == 0) {
+                throw windowsException("copy-metadata", source, GetLastError(), target)
+            }
+        }
+
+        if (!preserveTimestamps) {
+            return
+        }
+
+        val openFlags = if (followTargetSymlinks) 0u else FILE_FLAG_OPEN_REPARSE_POINT.toUInt()
+        val handle = openWindowsAttributeWriteHandle(targetPath, openFlags)
+        if (isInvalidHandle(handle)) {
+            throw windowsException("copy-metadata", source, GetLastError(), target)
+        }
+
+        val typedHandle = handle!!
+        var failure: Throwable? = null
+        try {
+            memScoped {
+                val creationTime = allocWindowsFileTime(sourceMetadata.createdAt)
+                val accessTime = allocWindowsFileTime(sourceMetadata.accessedAt)
+                val writeTime = allocWindowsFileTime(sourceMetadata.modifiedAt)
+                if (SetFileTime(typedHandle, creationTime, accessTime, writeTime) == 0) {
+                    throw windowsException("copy-metadata", source, GetLastError(), target)
+                }
+            }
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            if (CloseHandle(typedHandle) == 0) {
+                val closeFailure = windowsException("CloseHandle", target)
+                val primary = failure
+                if (primary == null) {
+                    throw closeFailure
+                }
+                primary.addSuppressed(closeFailure)
+            }
+        }
+    }
+
     actual fun move(
         source: Path,
         target: Path,
@@ -273,7 +737,7 @@ internal actual object PlatformFilesystem {
             (if (replaceExisting) MOVEFILE_REPLACE_EXISTING.toLong() else 0L) or
                 (if (atomic) MOVEFILE_WRITE_THROUGH.toLong() else 0L)
         if (MoveFileExW(windowsPath(source), windowsPath(target), flags.toUInt()) == 0) {
-            throw windowsException(if (atomic) "rename-atomic" else "rename", source)
+            throw windowsException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
         }
     }
 
@@ -314,9 +778,11 @@ internal actual object PlatformFilesystem {
 internal data class WindowsHandleInfo(
     val attributes: UInt,
     val size: Long?,
+    val identity: FileIdentity?,
     val createdAt: Instant?,
     val modifiedAt: Instant?,
     val accessedAt: Instant?,
+    val linkCount: Long?,
 )
 
 internal fun windowsStat(
@@ -386,13 +852,134 @@ internal fun windowsStat(
         return FileMetadata(
             path = path,
             type = type,
-            size = if (type == EntryType.DIRECTORY) null else info.size,
+            size = logicalMetadataSize(type, info.size),
+            fileIdentity = info.identity,
             createdAt = info.createdAt,
             modifiedAt = info.modifiedAt,
             accessedAt = info.accessedAt,
+            dosAttributes = windowsDosAttributes(info.attributes),
+            linkCount = info.linkCount,
         )
     } finally {
         CloseHandle(handle)
+    }
+}
+
+private class WindowsDirectoryHandle(
+    override val path: Path,
+    private val handle: platform.windows.HANDLE,
+    private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+) : DirectoryHandle {
+    override fun listEach(visitor: (Path) -> Unit) {
+        checkOpen()
+        val pattern = directoryPattern(path)
+        memScoped {
+            val data = alloc<WIN32_FIND_DATAW>()
+            val findHandle = FindFirstFileW(pattern, data.ptr)
+            if (isInvalidHandle(findHandle)) {
+                val error = GetLastError()
+                if (error == ERROR_FILE_NOT_FOUND.toUInt()) {
+                    return@memScoped
+                }
+                throw windowsException("list", path, error)
+            }
+            try {
+                while (true) {
+                    val name = data.cFileName.toKStringFromUtf16()
+                    if (name != "." && name != "..") {
+                        visitor(Path(name))
+                    }
+                    if (FindNextFileW(findHandle, data.ptr) == 0) {
+                        val error = GetLastError()
+                        if (error == ERROR_NO_MORE_FILES.toUInt()) {
+                            break
+                        }
+                        throw windowsException("list", path, error)
+                    }
+                }
+            } finally {
+                FindClose(findHandle)
+            }
+        }
+    }
+
+    override fun stat(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileMetadata {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
+        checkOpen()
+        return windowsStat(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
+    }
+
+    override fun openReadOnly(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): ReadableFileHandle = PlatformFilesystem.open(directoryEntryPath(path, name), OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+
+    override fun openReadWrite(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileHandle =
+        PlatformFilesystem.open(
+            directoryEntryPath(path, name),
+            OpenOptions.readWrite(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openWriteOnly(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): WritableFileHandle =
+        PlatformFilesystem.open(
+            directoryEntryPath(path, name),
+            OpenOptions.writeOnly(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openDirectory(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): DirectoryHandle {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
+        checkOpen()
+        return PlatformFilesystem.openDirectory(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
+    }
+
+    override fun createDirectory(name: Path) {
+        checkOpen()
+        PlatformFilesystem.createDirectory(directoryEntryPath(path, name))
+    }
+
+    override fun sync() {
+        checkOpen()
+        PlatformFilesystem.syncDirectory(path)
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            if (CloseHandle(handle) == 0) {
+                throw windowsException("close", path)
+            }
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path, "Directory handle")
     }
 }
 
@@ -626,13 +1213,11 @@ private class WindowsFileHandle(
     ): MemoryMappedRegion = mapWindows(offset, length, MemoryMapMode.PRIVATE)
 
     override fun close() {
-        if (lifecycle.isClosed) {
-            return
+        closeHandleFailClosed(lifecycle) {
+            if (CloseHandle(handle) == 0) {
+                throw windowsException("close", path)
+            }
         }
-        if (CloseHandle(handle) == 0) {
-            throw windowsException("close", path)
-        }
-        lifecycle.close()
     }
 
     private fun checkOpen() {
@@ -645,6 +1230,7 @@ private class WindowsFileHandle(
         mode: MemoryMapMode,
     ): MemoryMappedRegion {
         checkOpen()
+        emptyFileMappingOrNull(this, offset, length, mode)?.let { return it }
         prepareFileMapping(this, offset, length, mode)
         return buildWindowsMemoryMappedRegion(path, handle, offset, length, mode)
     }
@@ -671,6 +1257,107 @@ private class WindowsFileHandle(
             }
             throw windowsException(if (failImmediately) "tryLock" else "lock", path, error)
         }
+}
+
+private class WindowsAtomicAppendingFileHandle(
+    override val path: Path,
+    internal val handle: platform.windows.HANDLE,
+) : AtomicAppendingFileHandle {
+    private val lifecycle = HandleLifecycleState()
+
+    override fun size(): Long {
+        checkOpen()
+        return memScoped {
+            val size = alloc<LARGE_INTEGER>()
+            if (GetFileSizeEx(handle, size.ptr) == 0) {
+                throw windowsException("size", path)
+            }
+            size.QuadPart
+        }
+    }
+
+    override fun append(
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        checkOpen()
+        requireSlice(source.size, sourceOffset, byteCount)
+        if (byteCount == 0) return 0
+
+        return memScoped {
+            val bytesWritten = UIntArray(1)
+            bytesWritten.usePinned { count ->
+                source.usePinned { pinned ->
+                    if (
+                        WriteFile(
+                            handle,
+                            pinned.addressOf(sourceOffset),
+                            byteCount.toUInt(),
+                            count.addressOf(0).reinterpret(),
+                            null,
+                        ) == 0
+                    ) {
+                        throw windowsException("append", path)
+                    }
+                }
+            }
+            bytesWritten[0].toInt()
+        }
+    }
+
+    override fun sync(mode: SyncMode) {
+        checkOpen()
+        if (mode == SyncMode.DATA && WINDOWS_NT_DATA_SYNC_ENABLED && WINDOWS_NT_DATA_SYNC_AVAILABLE) {
+            val error = kotlin_filesystem_windows_nt_flush_data(handle)
+            if (error == 0u) {
+                return
+            }
+            if (!windowsNtDataSyncFallbackError(error)) {
+                throw windowsException("fdatasync", path, error)
+            }
+        }
+        if (FlushFileBuffers(handle) == 0) {
+            throw windowsException(if (mode == SyncMode.DATA) "fdatasync" else "fsync", path)
+        }
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            if (CloseHandle(handle) == 0) {
+                throw windowsException("close", path)
+            }
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+}
+
+private class WindowsAtomicReplaceTempFile(
+    private val delegate: FileHandle,
+    private val initialIdentity: FileIdentity?,
+) : AtomicReplaceTempFile, FileHandle by delegate {
+    override fun verifyPathStillMatches() {
+        val current = PlatformFilesystem.stat(path, followSymlinks = false)
+        if (!current.exists) {
+            throw FilesystemException(
+                "Atomic replace temp file no longer exists at $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+        if (initialIdentity != null && current.fileIdentity != initialIdentity) {
+            throw FilesystemException(
+                "Atomic replace temp path no longer refers to the opened file: $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+    }
 }
 
 private const val MAX_WINDOWS_MAPPED_SEGMENT_LENGTH: Long = Int.MAX_VALUE.toLong()
@@ -811,7 +1498,7 @@ private class WindowsMemoryMappedRegion(
     }
 
     override fun close() {
-        if (!lifecycle.close() || unmapped) {
+        if (unmapped) {
             return
         }
         unmapped = true
@@ -1284,11 +1971,10 @@ private fun buildWindowsMemoryMappedRegion(
             override fun pointer(offset: Long): CPointer<ByteVar> = region.pointer(offset)
 
             override fun close() {
-                if (closed) {
+                if (closed || !lifecycle.close()) {
                     return
                 }
                 closed = true
-                lifecycle.close()
                 var failure: Throwable? = null
                 try {
                     region.close()
@@ -1368,21 +2054,24 @@ private val WINDOWS_NT_DATA_SYNC_AVAILABLE: Boolean by lazy {
     kotlin_filesystem_windows_nt_flush_data_available() != 0
 }
 
-private val WINDOWS_DATA_ONLY_SYNC_SUPPORT: CapabilitySupport = CapabilitySupport.EMULATED
+private val WINDOWS_DATA_ONLY_SYNC_GUARANTEE: CapabilityGuarantee = CapabilityGuarantee.BEST_EFFORT
 
 private val WINDOWS_FILESYSTEM_CAPABILITIES =
     FilesystemCapabilities(
-        dataOnlySync = WINDOWS_DATA_ONLY_SYNC_SUPPORT,
-        fullSync = CapabilitySupport.SUPPORTED,
-        directorySync = CapabilitySupport.UNSUPPORTED,
-        atomicReplace = CapabilitySupport.SUPPORTED,
+        dataOnlySync = WINDOWS_DATA_ONLY_SYNC_GUARANTEE,
+        fullSync = CapabilityGuarantee.GUARANTEED,
+        directorySync = CapabilityGuarantee.UNAVAILABLE,
+        atomicReplace = CapabilityGuarantee.GUARANTEED,
+        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+        atomicAppend = CapabilityGuarantee.GUARANTEED,
+        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-        preallocation = CapabilitySupport.EMULATED,
-        holePunching = CapabilitySupport.SUPPORTED,
-        rangeLocks = CapabilitySupport.SUPPORTED,
-        memoryMap = CapabilitySupport.SUPPORTED,
-        directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.SUPPORTED,
+        preallocation = CapabilityGuarantee.BEST_EFFORT,
+        holePunching = CapabilityGuarantee.BEST_EFFORT,
+        rangeLocks = CapabilityGuarantee.GUARANTEED,
+        memoryMap = CapabilityGuarantee.GUARANTEED,
+        directMappedViews = CapabilityGuarantee.GUARANTEED,
+        creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
 private val WINDOWS_FILE_SHARE_MODE: UInt =
@@ -1446,10 +2135,21 @@ private fun duplicateWindowsHandle(
 private fun openWindowsStatHandle(
     path: String,
     openFlags: UInt,
+): platform.windows.HANDLE? = openWindowsPathHandle(path, FILE_READ_ATTRIBUTES.toUInt(), openFlags)
+
+private fun openWindowsAttributeWriteHandle(
+    path: String,
+    openFlags: UInt,
+): platform.windows.HANDLE? = openWindowsPathHandle(path, FILE_WRITE_ATTRIBUTES.toUInt(), openFlags)
+
+private fun openWindowsPathHandle(
+    path: String,
+    desiredAccess: UInt,
+    openFlags: UInt,
 ): platform.windows.HANDLE? =
     CreateFileW(
         path,
-        FILE_READ_ATTRIBUTES.toUInt(),
+        desiredAccess,
         WINDOWS_FILE_SHARE_MODE,
         null,
         OPEN_EXISTING.toUInt(),
@@ -1475,9 +2175,14 @@ private fun readWindowsHandleInfo(
         WindowsHandleInfo(
             attributes = info.dwFileAttributes,
             size = size.QuadPart,
+            identity =
+                FileIdentity(
+                    "windows:${info.dwVolumeSerialNumber}:${combineDwords(info.nFileIndexHigh, info.nFileIndexLow)}",
+                ),
             createdAt = fileTimeToInstant(info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime),
             modifiedAt = fileTimeToInstant(info.ftLastWriteTime.dwLowDateTime, info.ftLastWriteTime.dwHighDateTime),
             accessedAt = fileTimeToInstant(info.ftLastAccessTime.dwLowDateTime, info.ftLastAccessTime.dwHighDateTime),
+            linkCount = info.nNumberOfLinks.toLong(),
         )
     }
 
@@ -1530,6 +2235,188 @@ private fun windowsPath(path: Path): String {
     }
 }
 
+private fun readWindowsReparseTarget(
+    path: Path,
+    handle: platform.windows.HANDLE,
+): Path {
+    val buffer = ByteArray(WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+    val bytesReturned = UIntArray(1)
+    bytesReturned.usePinned { count ->
+        buffer.usePinned { pinned ->
+            if (
+                DeviceIoControl(
+                    handle,
+                    WINDOWS_FSCTL_GET_REPARSE_POINT,
+                    null,
+                    0u,
+                    pinned.addressOf(0),
+                    buffer.size.toUInt(),
+                    count.addressOf(0).reinterpret(),
+                    null,
+                ) == 0
+            ) {
+                throw windowsException("readlink", path, GetLastError())
+            }
+        }
+    }
+    return parseWindowsReparseTarget(buffer, bytesReturned[0].toInt(), path)
+}
+
+internal fun parseWindowsReparseTargetForTesting(
+    buffer: ByteArray,
+    byteCount: Int,
+): Path = parseWindowsReparseTarget(buffer, byteCount, Path("C:\\test-link"))
+
+private fun parseWindowsReparseTarget(
+    buffer: ByteArray,
+    byteCount: Int,
+    path: Path,
+): Path {
+    require(byteCount >= 8) {
+        "Invalid reparse buffer length $byteCount"
+    }
+
+    val tag = readWindowsUIntLe(buffer, 0)
+    val target =
+        when (tag) {
+            WINDOWS_IO_REPARSE_TAG_SYMLINK -> {
+                require(byteCount >= 20) {
+                    "Invalid symbolic-link reparse buffer length $byteCount"
+                }
+                val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
+                val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
+                val printOffset = readWindowsUShortLe(buffer, 12).toInt()
+                val printLength = readWindowsUShortLe(buffer, 14).toInt()
+                val pathBufferOffset = 20
+                decodeWindowsReparseTargetPath(buffer, pathBufferOffset, printOffset, printLength)
+                    .takeIf { it.isNotEmpty() }
+                    ?: normalizeWindowsSubstituteTarget(
+                        decodeWindowsReparseTargetPath(buffer, pathBufferOffset, substituteOffset, substituteLength),
+                    )
+            }
+            WINDOWS_IO_REPARSE_TAG_MOUNT_POINT -> {
+                require(byteCount >= 16) {
+                    "Invalid mount-point reparse buffer length $byteCount"
+                }
+                val substituteOffset = readWindowsUShortLe(buffer, 8).toInt()
+                val substituteLength = readWindowsUShortLe(buffer, 10).toInt()
+                val printOffset = readWindowsUShortLe(buffer, 12).toInt()
+                val printLength = readWindowsUShortLe(buffer, 14).toInt()
+                val pathBufferOffset = 16
+                decodeWindowsReparseTargetPath(buffer, pathBufferOffset, printOffset, printLength)
+                    .takeIf { it.isNotEmpty() }
+                    ?: normalizeWindowsSubstituteTarget(
+                        decodeWindowsReparseTargetPath(buffer, pathBufferOffset, substituteOffset, substituteLength),
+                    )
+            }
+            else ->
+                throw FilesystemException(
+                    "readLink does not support reparse tag 0x${tag.toString(16)} for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "readlink",
+                )
+        }
+
+    return Path(target)
+}
+
+private fun decodeWindowsReparseTargetPath(
+    buffer: ByteArray,
+    pathBufferOffset: Int,
+    stringOffset: Int,
+    stringLength: Int,
+): String {
+    if (stringLength == 0) {
+        return ""
+    }
+    require(stringOffset >= 0) {
+        "stringOffset must be >= 0, got $stringOffset"
+    }
+    require(stringLength >= 0 && stringLength % 2 == 0) {
+        "stringLength must be a non-negative UTF-16 byte count, got $stringLength"
+    }
+    val start = pathBufferOffset + stringOffset
+    val end = start + stringLength
+    require(end <= buffer.size) {
+        "Reparse target slice start=$start end=$end exceeds buffer size ${buffer.size}"
+    }
+    return buildString(stringLength / 2) {
+        var index = start
+        while (index < end) {
+            append(readWindowsUShortLe(buffer, index).toInt().toChar())
+            index += 2
+        }
+    }
+}
+
+private fun normalizeWindowsSubstituteTarget(target: String): String =
+    when {
+        target.startsWith("\\??\\UNC\\", ignoreCase = true) -> "\\\\${target.removePrefix("\\??\\UNC\\")}"
+        target.startsWith("\\??\\", ignoreCase = true) -> target.removePrefix("\\??\\")
+        else -> target
+    }
+
+private fun readWindowsUShortLe(
+    buffer: ByteArray,
+    offset: Int,
+): UShort {
+    require(offset >= 0 && offset + 1 < buffer.size) {
+        "offset $offset is outside buffer size ${buffer.size}"
+    }
+    val low = buffer[offset].toInt() and 0xff
+    val high = buffer[offset + 1].toInt() and 0xff
+    return ((high shl 8) or low).toUShort()
+}
+
+private fun readWindowsUIntLe(
+    buffer: ByteArray,
+    offset: Int,
+): UInt {
+    require(offset >= 0 && offset + 3 < buffer.size) {
+        "offset $offset is outside buffer size ${buffer.size}"
+    }
+    val b0 = buffer[offset].toLong() and 0xff
+    val b1 = buffer[offset + 1].toLong() and 0xff
+    val b2 = buffer[offset + 2].toLong() and 0xff
+    val b3 = buffer[offset + 3].toLong() and 0xff
+    return (b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)).toUInt()
+}
+
+internal fun inferWindowsSymbolicLinkDirectoryTarget(
+    link: Path,
+    target: Path,
+    targetIsDirectory: Boolean?,
+    statProvider: (Path, Boolean) -> FileMetadata = ::windowsStat,
+): Boolean {
+    targetIsDirectory?.let { return it }
+
+    val inferredTargetPath = resolveWindowsSymlinkInferenceTarget(link, target)
+    val metadata = statProvider(inferredTargetPath, true)
+    if (!metadata.exists) {
+        throw FilesystemException(
+            "Cannot infer symbolic-link target type for missing target $target resolved from $link; specify targetIsDirectory explicitly",
+            path = inferredTargetPath,
+            targetPath = link,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = "symlink",
+        )
+    }
+    return metadata.isDirectory
+}
+
+private fun resolveWindowsSymlinkInferenceTarget(
+    link: Path,
+    target: Path,
+): Path {
+    val rawTarget = target.toString()
+    return if (isRelativeWindowsSymlinkTarget(rawTarget)) {
+        childOf(parentOf(link) ?: Path("."), rawTarget)
+    } else {
+        target
+    }
+}
+
 private fun directoryPattern(path: Path): String {
     val directory = windowsPath(path)
     return if (directory.endsWith('\\')) {
@@ -1541,6 +2428,13 @@ private fun directoryPattern(path: Path): String {
 
 private fun isAbsoluteWindowsPath(path: String): Boolean =
     path.startsWith("\\\\") || (path.length >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+
+private fun isRelativeWindowsSymlinkTarget(path: String): Boolean =
+    path.isNotEmpty() &&
+        !hasWindowsDevicePrefix(path) &&
+        !path.startsWith("\\") &&
+        !path.startsWith("/") &&
+        !(path.length >= 2 && path[1] == ':')
 
 private fun hasWindowsDevicePrefix(path: String): Boolean =
     path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\")
@@ -1675,7 +2569,7 @@ private fun tryReplaceFile(
         ERROR_NOT_SUPPORTED.toUInt(),
         ERROR_PROC_NOT_FOUND.toUInt(),
         -> false
-        else -> throw windowsException("replace-file", target, error)
+        else -> throw windowsException("replace-file", source, error, target)
     }
 }
 
@@ -1701,17 +2595,157 @@ private fun fileTimeToInstant(
     return runCatching { Instant.fromEpochMilliseconds(millis) }.getOrNull()
 }
 
+private fun instantToWindowsFileTime(instant: Instant): Long =
+    (instant.toEpochMilliseconds() * 10_000L) + WINDOWS_EPOCH_OFFSET_100NS
+
+private fun windowsDosAttributes(attributes: UInt): DosFileAttributes =
+    DosFileAttributes(
+        readOnly = hasAttribute(attributes, FILE_ATTRIBUTE_READONLY),
+        hidden = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_HIDDEN),
+        system = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_SYSTEM),
+        archive = hasAttribute(attributes, platform.windows.FILE_ATTRIBUTE_ARCHIVE),
+    )
+
+private fun withWindowsAttribute(
+    attributes: UInt,
+    flag: Int,
+    enabled: Boolean,
+): UInt {
+    val mask = flag.toUInt()
+    return if (enabled) {
+        attributes or mask
+    } else {
+        attributes and mask.inv()
+    }
+}
+
+private fun MemScope.allocWindowsFileTime(instant: Instant?): CPointer<FILETIME>? {
+    instant ?: return null
+    val raw = instantToWindowsFileTime(instant)
+    val fileTime = alloc<FILETIME>()
+    fileTime.dwLowDateTime = (raw and 0xffff_ffffL).toUInt()
+    fileTime.dwHighDateTime = ((raw ushr 32) and 0xffff_ffffL).toUInt()
+    return fileTime.ptr
+}
+
 private fun windowsException(
     operation: String,
     path: Path,
     explicitError: UInt = GetLastError(),
+    targetPath: Path? = null,
 ): FilesystemException =
     FilesystemException(
-        "$operation failed for $path: win32=$explicitError",
+        "$operation failed for " +
+            if (targetPath != null) {
+                "$path -> $targetPath"
+            } else {
+                path.toString()
+            } +
+            ": ${windowsErrorMessage(explicitError)}",
         path = path,
+        targetPath = targetPath,
         code = windowsErrorCode(explicitError),
         operation = operation,
     )
+
+internal fun windowsErrorMessageForTesting(error: UInt): String = windowsErrorMessage(error)
+
+private fun classifyWindowsDirectoryOpenFailure(
+    path: Path,
+    followSymlinks: Boolean,
+    error: UInt,
+): FilesystemException? {
+    val metadata =
+        runCatching { windowsStat(path, followSymlinks) }
+            .getOrNull()
+            ?: return null
+    return when {
+        !metadata.exists -> null
+        !followSymlinks && metadata.isSymbolicLink ->
+            FilesystemException(
+                "Path is a symbolic link and followSymlinks=false: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = "open-directory",
+            )
+        !metadata.isDirectory ->
+            FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = "open-directory",
+            )
+        else -> null
+    }
+}
+
+private fun classifyWindowsOpenFailure(
+    path: Path,
+    options: OpenOptions,
+    error: UInt,
+    operation: String,
+): FilesystemException? {
+    val attributes = findPathAttributes(windowsPath(path))
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        if (!options.followSymlinks && hasAttribute(attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return FilesystemException(
+                "Path is a symbolic link and followSymlinks=false: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+            )
+        }
+        if (hasAttribute(attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+            return FilesystemException(
+                "Path is a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.IS_DIRECTORY,
+                operation = operation,
+            )
+        }
+    }
+    return if (windowsErrorCode(error) == FilesystemErrorCode.INVALID_ARGUMENT &&
+        !options.followSymlinks
+    ) {
+        FilesystemException(
+            "Path is a symbolic link and followSymlinks=false: $path",
+            path = path,
+            code = FilesystemErrorCode.INVALID_ARGUMENT,
+            operation = operation,
+        )
+    } else {
+        null
+    }
+}
+
+private fun windowsErrorMessage(error: UInt): String {
+    val formatted = windowsFormatMessage(error)
+    return if (formatted == null) {
+        "win32=$error"
+    } else {
+        "$formatted (win32=$error)"
+    }
+}
+
+private fun windowsFormatMessage(error: UInt): String? =
+    memScoped {
+        val buffer = allocArray<UShortVar>(512)
+        val flags = (FORMAT_MESSAGE_FROM_SYSTEM.toLong() or FORMAT_MESSAGE_IGNORE_INSERTS.toLong()).toUInt()
+        val length =
+            platform.windows.FormatMessageW(
+                flags,
+                null,
+                error,
+                0u,
+                buffer,
+                512u,
+                null,
+            )
+        if (length == 0u) {
+            return@memScoped null
+        }
+        buffer.toKStringFromUtf16().trim().trimEnd('.').takeIf { it.isNotBlank() }
+    }
 
 private fun windowsErrorCode(error: UInt): FilesystemErrorCode =
     when (error) {

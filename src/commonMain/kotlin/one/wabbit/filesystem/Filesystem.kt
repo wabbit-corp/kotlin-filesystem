@@ -40,11 +40,49 @@ enum class MemoryMapMode {
     PRIVATE,
 }
 
-enum class CapabilitySupport {
-    SUPPORTED,
-    EMULATED,
-    UNSUPPORTED,
+/**
+ * Backend-wide guarantee level for a capability.
+ *
+ * These values describe what this backend can generally provide, not what every path,
+ * filesystem instance, or provider can guarantee for a specific file. Features that depend
+ * on per-filesystem support, provider behavior, or best-effort emulation should report
+ * [BEST_EFFORT] rather than [GUARANTEED].
+ */
+enum class CapabilityGuarantee {
+    GUARANTEED,
+    BEST_EFFORT,
+    UNAVAILABLE,
+    ;
+
+    val isGuaranteed: Boolean
+        get() = this == GUARANTEED
+
+    val isBestEffort: Boolean
+        get() = this == BEST_EFFORT
+
+    val isAvailable: Boolean
+        get() = this != UNAVAILABLE
+
+    val isUnavailable: Boolean
+        get() = this == UNAVAILABLE
+
+    companion object {
+        @Deprecated("Use GUARANTEED instead.", ReplaceWith("GUARANTEED"))
+        val SUPPORTED: CapabilityGuarantee
+            get() = GUARANTEED
+
+        @Deprecated("Use BEST_EFFORT instead.", ReplaceWith("BEST_EFFORT"))
+        val EMULATED: CapabilityGuarantee
+            get() = BEST_EFFORT
+
+        @Deprecated("Use UNAVAILABLE instead.", ReplaceWith("UNAVAILABLE"))
+        val UNSUPPORTED: CapabilityGuarantee
+            get() = UNAVAILABLE
+    }
 }
+
+@Deprecated("Use CapabilityGuarantee instead.")
+typealias CapabilitySupport = CapabilityGuarantee
 
 enum class ReplaceDurability {
     FULLY_DURABLE,
@@ -68,27 +106,44 @@ enum class FilesystemErrorCode {
     UNKNOWN,
 }
 
+/**
+ * Global backend capability guarantees.
+ *
+ * This is not a per-path probe. [CapabilityGuarantee.BEST_EFFORT] means the backend has an
+ * implementation or common platform support, but a specific filesystem, provider, handle, or
+ * path can still report runtime `UNSUPPORTED` or omit metadata for that object.
+ */
 data class FilesystemCapabilities(
-    val dataOnlySync: CapabilitySupport,
-    val fullSync: CapabilitySupport,
-    val directorySync: CapabilitySupport,
-    val atomicReplace: CapabilitySupport,
+    val dataOnlySync: CapabilityGuarantee,
+    val fullSync: CapabilityGuarantee,
+    val directorySync: CapabilityGuarantee,
+    val atomicReplace: CapabilityGuarantee,
+    val noReplaceMove: CapabilityGuarantee,
+    val atomicAppend: CapabilityGuarantee,
+    val noSymlinkPathResolution: CapabilityGuarantee,
     val replaceDurability: ReplaceDurability,
-    val preallocation: CapabilitySupport,
-    val holePunching: CapabilitySupport,
-    val rangeLocks: CapabilitySupport,
-    val memoryMap: CapabilitySupport,
-    val directMappedViews: CapabilitySupport,
-    val creationTimestamp: CapabilitySupport,
+    val preallocation: CapabilityGuarantee,
+    val holePunching: CapabilityGuarantee,
+    val rangeLocks: CapabilityGuarantee,
+    val memoryMap: CapabilityGuarantee,
+    val directMappedViews: CapabilityGuarantee,
+    val creationTimestamp: CapabilityGuarantee,
 )
 
 data class FileMetadata(
     val path: Path,
     val type: EntryType,
     val size: Long? = null,
+    val fileIdentity: FileIdentity? = null,
     val createdAt: Instant? = null,
     val modifiedAt: Instant? = null,
     val accessedAt: Instant? = null,
+    val changedAt: Instant? = null,
+    val permissions: PosixPermissions? = null,
+    val dosAttributes: DosFileAttributes? = null,
+    val owner: FileOwner? = null,
+    val group: FileGroup? = null,
+    val linkCount: Long? = null,
 ) {
     val exists: Boolean
         get() = type != EntryType.MISSING
@@ -102,8 +157,176 @@ data class FileMetadata(
     val isSymbolicLink: Boolean
         get() = type == EntryType.SYMLINK
 
+    val timestamps: FileTimestamps
+        get() =
+            FileTimestamps(
+                createdAt = createdAt,
+                modifiedAt = modifiedAt,
+                accessedAt = accessedAt,
+                changedAt = changedAt,
+            )
+
     companion object {
         fun missing(path: Path): FileMetadata = FileMetadata(path = path, type = EntryType.MISSING)
+    }
+}
+
+data class PosixPermissions(
+    val modeBits: Int,
+) {
+    init {
+        require(modeBits in 0..0x0FFF) {
+            "modeBits must be between 0 and 0x0FFF, got $modeBits"
+        }
+    }
+
+    val ownerRead: Boolean
+        get() = (modeBits and 0x100) != 0
+
+    val ownerWrite: Boolean
+        get() = (modeBits and 0x080) != 0
+
+    val ownerExecute: Boolean
+        get() = (modeBits and 0x040) != 0
+
+    val groupRead: Boolean
+        get() = (modeBits and 0x020) != 0
+
+    val groupWrite: Boolean
+        get() = (modeBits and 0x010) != 0
+
+    val groupExecute: Boolean
+        get() = (modeBits and 0x008) != 0
+
+    val othersRead: Boolean
+        get() = (modeBits and 0x004) != 0
+
+    val othersWrite: Boolean
+        get() = (modeBits and 0x002) != 0
+
+    val othersExecute: Boolean
+        get() = (modeBits and 0x001) != 0
+}
+
+data class DosFileAttributes(
+    val readOnly: Boolean = false,
+    val hidden: Boolean = false,
+    val system: Boolean = false,
+    val archive: Boolean = false,
+)
+
+data class FileOwner(
+    val name: String? = null,
+    val id: Long? = null,
+) {
+    init {
+        require(name != null || id != null) {
+            "FileOwner requires at least a name or an id"
+        }
+    }
+}
+
+data class FileGroup(
+    val name: String? = null,
+    val id: Long? = null,
+) {
+    init {
+        require(name != null || id != null) {
+            "FileGroup requires at least a name or an id"
+        }
+    }
+}
+
+data class FileTimestamps(
+    val createdAt: Instant? = null,
+    val modifiedAt: Instant? = null,
+    val accessedAt: Instant? = null,
+    val changedAt: Instant? = null,
+)
+
+data class FileTimestampUpdate(
+    val createdAt: Instant? = null,
+    val modifiedAt: Instant? = null,
+    val accessedAt: Instant? = null,
+) {
+    val isEmpty: Boolean
+        get() = createdAt == null && modifiedAt == null && accessedAt == null
+}
+
+/**
+ * Opaque best-effort identifier for the underlying file object.
+ *
+ * Intended for same-file detection, cycle detection, and weak cache invalidation hints.
+ * It is not a content fingerprint, may be absent, and may change after delete/recreate,
+ * atomic replace, copy, restore, or on providers/filesystems with weaker identity support.
+ *
+ * Do not parse [key].
+ */
+data class FileIdentity(
+    val key: String,
+)
+
+/**
+ * Weak change hint derived from cheap metadata.
+ *
+ * If any field differs, the file is definitely different.
+ * If all fields match, the file may still have changed.
+ */
+data class FileStamp(
+    val type: EntryType,
+    val size: Long?,
+    val modifiedAt: Instant?,
+    val identity: FileIdentity?,
+)
+
+/**
+ * Symlink handling policy for path-based APIs.
+ *
+ * [Follow] follows the final path component normally.
+ * [NoFollowFinal] normalizes no-follow path spellings such as `link/` or `link/.` and rejects a
+ * final symbolic link at the operation boundary.
+ * [RejectAnyInPath] adds a best-effort user-space preflight that rejects symbolic links anywhere
+ * in the path, then still uses no-follow-final semantics for the leaf.
+ * [CopyLinkItself] is only valid for copy sources and copies the link entry rather than the
+ * followed file contents.
+ */
+sealed interface SymlinkPolicy {
+    data object Follow : SymlinkPolicy
+
+    data object NoFollowFinal : SymlinkPolicy
+
+    data object RejectAnyInPath : SymlinkPolicy
+
+    data object CopyLinkItself : SymlinkPolicy
+}
+
+internal val SymlinkPolicy.followsFinalComponent: Boolean
+    get() = this == SymlinkPolicy.Follow
+
+internal val SymlinkPolicy.rejectsAnyInPath: Boolean
+    get() = this == SymlinkPolicy.RejectAnyInPath
+
+internal val SymlinkPolicy.copiesLinkItself: Boolean
+    get() = this == SymlinkPolicy.CopyLinkItself
+
+internal fun symlinkPolicy(
+    followSymlinks: Boolean,
+    rejectAnyInPath: Boolean = false,
+): SymlinkPolicy =
+    if (rejectAnyInPath) {
+        SymlinkPolicy.RejectAnyInPath
+    } else if (followSymlinks) {
+        SymlinkPolicy.Follow
+    } else {
+        SymlinkPolicy.NoFollowFinal
+    }
+
+internal fun requireNoCopyLinkItself(
+    policy: SymlinkPolicy,
+    label: String,
+) {
+    require(policy != SymlinkPolicy.CopyLinkItself) {
+        "$label does not support SymlinkPolicy.CopyLinkItself"
     }
 }
 
@@ -111,13 +334,21 @@ internal fun logicalMetadataSize(
     type: EntryType,
     rawSize: Long?,
 ): Long? =
-    // Directory st_size reflects filesystem-specific directory table bookkeeping,
-    // not a portable logical content size.
-    if (type == EntryType.DIRECTORY) {
+    // Directory and symlink sizes are backend/provider-specific and do not represent
+    // a portable logical content length.
+    if (type == EntryType.DIRECTORY || type == EntryType.SYMLINK) {
         null
     } else {
         rawSize
     }
+
+fun FileMetadata.toStamp(): FileStamp =
+    FileStamp(
+        type = type,
+        size = size,
+        modifiedAt = modifiedAt,
+        identity = fileIdentity,
+    )
 
 data class OpenOptions(
     val read: Boolean = true,
@@ -125,6 +356,7 @@ data class OpenOptions(
     val create: Boolean = false,
     val createNew: Boolean = false,
     val truncateExisting: Boolean = false,
+    val symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
 ) {
     init {
         require(read || write) {
@@ -139,15 +371,29 @@ data class OpenOptions(
         require(!truncateExisting || write) {
             "truncateExisting requires write access."
         }
+        requireNoCopyLinkItself(symlinkPolicy, "OpenOptions.symlinkPolicy")
     }
 
+    val followSymlinks: Boolean
+        get() = symlinkPolicy.followsFinalComponent
+
+    val rejectSymlinksInPath: Boolean
+        get() = symlinkPolicy.rejectsAnyInPath
+
     companion object {
-        fun readOnly(): OpenOptions = OpenOptions(read = true, write = false)
+        fun readOnly(
+            symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        ): OpenOptions = OpenOptions(read = true, write = false, symlinkPolicy = symlinkPolicy)
+
+        fun readOnly(
+            followSymlinks: Boolean,
+        ): OpenOptions = OpenOptions(read = true, write = false, symlinkPolicy = symlinkPolicy(followSymlinks))
 
         fun readWrite(
             create: Boolean = false,
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
+            symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
         ): OpenOptions =
             OpenOptions(
                 read = true,
@@ -155,12 +401,29 @@ data class OpenOptions(
                 create = create,
                 createNew = createNew,
                 truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            )
+
+        fun readWrite(
+            create: Boolean = false,
+            createNew: Boolean = false,
+            truncateExisting: Boolean = false,
+            followSymlinks: Boolean,
+        ): OpenOptions =
+            OpenOptions(
+                read = true,
+                write = true,
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy(followSymlinks),
             )
 
         fun writeOnly(
             create: Boolean = false,
             createNew: Boolean = false,
             truncateExisting: Boolean = false,
+            symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
         ): OpenOptions =
             OpenOptions(
                 read = false,
@@ -168,6 +431,22 @@ data class OpenOptions(
                 create = create,
                 createNew = createNew,
                 truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            )
+
+        fun writeOnly(
+            create: Boolean = false,
+            createNew: Boolean = false,
+            truncateExisting: Boolean = false,
+            followSymlinks: Boolean,
+        ): OpenOptions =
+            OpenOptions(
+                read = false,
+                write = true,
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy(followSymlinks),
             )
     }
 }
@@ -177,9 +456,87 @@ data class ReplaceOptions(
     val syncFile: Boolean = true,
     val syncDirectory: Boolean = true,
     val createParentDirectories: Boolean = true,
+    val preservePermissions: Boolean = true,
+    val preserveTimestamps: Boolean = false,
+    val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     val tempPrefix: String? = null,
     val tempSuffix: String = ".tmp",
+) {
+    init {
+        requireNoCopyLinkItself(targetSymlinkPolicy, "ReplaceOptions.targetSymlinkPolicy")
+    }
+
+    val rejectSymlinksInTargetPath: Boolean
+        get() = targetSymlinkPolicy.rejectsAnyInPath
+}
+
+data class ListOptions(
+    val symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+) {
+    init {
+        requireNoCopyLinkItself(symlinkPolicy, "ListOptions.symlinkPolicy")
+    }
+
+    val followSymlinks: Boolean
+        get() = symlinkPolicy.followsFinalComponent
+
+    constructor(followSymlinks: Boolean) : this(symlinkPolicy = symlinkPolicy(followSymlinks))
+}
+
+data class TraversalOptions(
+    val symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    val maxDepth: Int = Int.MAX_VALUE,
+) {
+    init {
+        require(maxDepth >= 0) {
+            "maxDepth must be >= 0, got $maxDepth"
+        }
+        requireNoCopyLinkItself(symlinkPolicy, "TraversalOptions.symlinkPolicy")
+    }
+
+    val followSymlinks: Boolean
+        get() = symlinkPolicy.followsFinalComponent
+
+    constructor(
+        followSymlinks: Boolean,
+        maxDepth: Int = Int.MAX_VALUE,
+    ) : this(symlinkPolicy = symlinkPolicy(followSymlinks), maxDepth = maxDepth)
+}
+
+data class DeleteOptions(
+    val recursive: Boolean = false,
+    val ignoreMissing: Boolean = true,
+    val traversal: TraversalOptions = TraversalOptions(),
 )
+
+data class CopyOptions(
+    val replaceExisting: Boolean = false,
+    val sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    val targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    val createParentDirectories: Boolean = false,
+    val preservePermissions: Boolean = false,
+    val preserveTimestamps: Boolean = false,
+    val bufferSize: Int = 64 * 1024,
+) {
+    init {
+        requireNoCopyLinkItself(targetSymlinkPolicy, "CopyOptions.targetSymlinkPolicy")
+    }
+
+    val followSourceSymlinks: Boolean
+        get() = sourceSymlinkPolicy.followsFinalComponent
+
+    val followTargetSymlinks: Boolean
+        get() = targetSymlinkPolicy.followsFinalComponent
+
+    val rejectSourceSymlinksInPath: Boolean
+        get() = sourceSymlinkPolicy.rejectsAnyInPath
+
+    val rejectTargetSymlinksInPath: Boolean
+        get() = targetSymlinkPolicy.rejectsAnyInPath
+
+    val copySourceLinkItself: Boolean
+        get() = sourceSymlinkPolicy.copiesLinkItself
+}
 
 /**
  * Structured filesystem failure.
@@ -191,6 +548,7 @@ data class ReplaceOptions(
 open class FilesystemException(
     message: String,
     val path: Path? = null,
+    val targetPath: Path? = null,
     val code: FilesystemErrorCode = FilesystemErrorCode.IO,
     /** Diagnostic-only operation label; not stable for branching logic. */
     val operation: String? = null,
@@ -199,7 +557,14 @@ open class FilesystemException(
 
 /**
  * Advisory range-lock semantics are platform dependent.
- * The lock is bound to the handle that created it and must not outlive that handle.
+ *
+ * On JVM and Windows, locks are tied closely to the opened handle.
+ * On POSIX, record locks are process-scoped rather than strictly handle-scoped:
+ * another fd for the same file in the same process can interact with them, and
+ * closing a related fd may release locks unexpectedly.
+ *
+ * Callers should treat this object as a best-effort release handle, not as a
+ * portable ownership boundary with identical semantics on every backend.
  */
 interface FileRangeLock {
     val path: Path
@@ -490,8 +855,78 @@ interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
     fun sync()
 }
 
-interface ReadableFileHandle {
+interface OpenFileHandle {
     val path: Path
+
+    fun size(): Long
+
+    fun close()
+}
+
+/**
+ * Open directory handle for relative entry operations.
+ *
+ * Relative paths accepted by this API are intentionally limited to a single entry name:
+ * no separators, no absolute roots, and no `.` / `..` segments. Deeper traversal composes by
+ * opening child directories one level at a time.
+ */
+interface DirectoryHandle {
+    val path: Path
+
+    fun listEach(visitor: (Path) -> Unit)
+
+    fun list(): List<Path> =
+        buildList {
+            listEach(::add)
+        }
+
+    fun listSorted(): List<Path> = list().sortedBy { it.toString() }
+
+    fun stat(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileMetadata
+
+    fun exists(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Boolean = stat(name, symlinkPolicy).exists
+
+    fun openReadOnly(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): ReadableFileHandle
+
+    fun openReadWrite(
+        name: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): FileHandle
+
+    fun openWriteOnly(
+        name: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): WritableFileHandle
+
+    fun openDirectory(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): DirectoryHandle
+
+    fun createDirectory(name: Path)
+
+    fun sync()
+
+    fun close()
+}
+
+interface ReadableFileHandle : OpenFileHandle {
+    override val path: Path
 
     /**
      * Reads up to [byteCount] bytes from [offset] into [destination]. Returns `0` on EOF.
@@ -503,17 +938,15 @@ interface ReadableFileHandle {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
-    fun size(): Long
-
     fun mapReadOnly(
         offset: Long,
         length: Long,
     ): ReadableMemoryMappedRegion
-
-    fun close()
 }
 
-interface FileHandle : ReadableFileHandle {
+interface WritableFileHandle : OpenFileHandle {
+    override val path: Path
+
     /**
      * Writes up to [byteCount] bytes to [offset].
      */
@@ -546,6 +979,50 @@ interface FileHandle : ReadableFileHandle {
         offset: Long = 0L,
         length: Long = 0L,
     ): FileRangeLock
+}
+
+/**
+ * Convenience append-only wrapper over a writable file handle.
+ *
+ * Each append computes the current EOF and writes from there. That is suitable for basic
+ * single-writer convenience, but it is not a substitute for kernel-level `O_APPEND` style
+ * atomic append semantics across concurrent writers.
+ */
+interface AppendingFileHandle : OpenFileHandle {
+    override val path: Path
+
+    fun append(
+        source: ByteArray,
+        sourceOffset: Int = 0,
+        byteCount: Int = source.size - sourceOffset,
+    ): Long
+
+    fun sync(mode: SyncMode = SyncMode.FULL)
+}
+
+/**
+ * Append-only handle backed by kernel/provider append mode.
+ *
+ * Unlike [AppendingFileHandle], each append is issued through append semantics such as
+ * `O_APPEND`, `FILE_APPEND_DATA`, or the closest provider-backed equivalent.
+ * The operation returns the number of bytes appended, not a synthetic starting offset.
+ */
+interface AtomicAppendingFileHandle : OpenFileHandle {
+    override val path: Path
+
+    override fun size(): Long
+
+    fun append(
+        source: ByteArray,
+        sourceOffset: Int = 0,
+        byteCount: Int = source.size - sourceOffset,
+    ): Int
+
+    fun sync(mode: SyncMode = SyncMode.FULL)
+}
+
+interface FileHandle : ReadableFileHandle, WritableFileHandle {
+    override val path: Path
 
     fun mapReadWrite(
         offset: Long,
@@ -558,25 +1035,579 @@ interface FileHandle : ReadableFileHandle {
     ): MemoryMappedRegion
 }
 
-object Filesystem {
-    fun capabilities(): FilesystemCapabilities = PlatformFilesystem.capabilities()
+/**
+ * Public filesystem abstraction for local or provider-backed implementations.
+ *
+ * [LocalFileSystem] is the default platform implementation. [Filesystem] remains as the
+ * compatibility singleton facade for existing call sites.
+ */
+interface FilesystemProvider {
+    fun capabilities(): FilesystemCapabilities
+
+    fun tempDirectory(): Path
+
+    fun openDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): DirectoryHandle
+
+    fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle
+
+    fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle
 
     fun openReadOnly(
         path: Path,
-    ): ReadableFileHandle = PlatformFilesystem.open(path, OpenOptions.readOnly())
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): ReadableFileHandle
+
+    fun openReadOnly(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ReadableFileHandle
+
+    fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
+        replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
+    )
+    fun openReadOnlySecure(path: Path): ReadableFileHandle
 
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): FileHandle
+
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        followSymlinks: Boolean,
+    ): FileHandle
+
+    fun openReadWriteBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
+        replaceWith =
+            ReplaceWith(
+                "openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
+            ),
+    )
+    fun openReadWriteSecure(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle
+
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): WritableFileHandle
+
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        followSymlinks: Boolean,
+    ): WritableFileHandle
+
+    fun openWriteOnlyBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): WritableFileHandle
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
+        replaceWith =
+            ReplaceWith(
+                "openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
+            ),
+    )
+    fun openWriteOnlySecure(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): WritableFileHandle
+
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): AppendingFileHandle
+
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
+        followSymlinks: Boolean,
+    ): AppendingFileHandle
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): AtomicAppendingFileHandle
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): AtomicAppendingFileHandle
+
+    fun openAtomicAppendBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = true,
+    ): AtomicAppendingFileHandle
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
+        replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
+    )
+    fun openAtomicAppendSecure(
+        path: Path,
+        create: Boolean = true,
+    ): AtomicAppendingFileHandle
+
+    fun readAllBytes(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): ByteArray
+
+    fun readAllBytes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ByteArray
+
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    )
+
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        followSymlinks: Boolean,
+    )
+
+    fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Long
+
+    fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        followSymlinks: Boolean,
+    ): Long
+
+    fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Int
+
+    fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): Int
+
+    fun copy(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): Long
+
+    fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean = false,
+        sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        createParentDirectories: Boolean = false,
+        bufferSize: Int = 64 * 1024,
+    ): Long
+
+    fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        createParentDirectories: Boolean,
+        bufferSize: Int,
+    ): Long
+
+    fun stat(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileMetadata
+
+    fun stat(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileMetadata
+
+    fun sameFile(
+        first: Path,
+        second: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Boolean
+
+    fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean
+
+    fun exists(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Boolean
+
+    fun exists(
+        path: Path,
+        followSymlinks: Boolean,
+    ): Boolean
+
+    fun stamp(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileStamp
+
+    fun stamp(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileStamp
+
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    )
+
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    )
+
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    )
+
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    )
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    )
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    )
+
+    fun createDirectory(path: Path)
+
+    fun createDirectories(path: Path)
+
+    fun listEach(
+        path: Path,
+        options: ListOptions = ListOptions(),
+        visitor: (Path) -> Unit,
+    )
+
+    fun list(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<Path>
+
+    fun listSorted(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<Path>
+
+    fun walkSequence(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): Sequence<Path>
+
+    fun walk(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): List<Path>
+
+    fun delete(
+        path: Path,
+        recursive: Boolean = false,
+        ignoreMissing: Boolean = true,
+    )
+
+    fun delete(
+        path: Path,
+        options: DeleteOptions = DeleteOptions(),
+    )
+
+    fun createTempFile(
+        directory: Path,
+        prefix: String = ".tmp-",
+        suffix: String = ".tmp",
+    ): Path
+
+    fun createTempDirectory(
+        prefix: String = ".tmp-",
+        suffix: String = "",
+    ): Path
+
+    fun createTempDirectory(
+        directory: Path,
+        prefix: String = ".tmp-",
+        suffix: String = "",
+    ): Path
+
+    fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean? = null,
+    )
+
+    fun readLink(path: Path): Path
+
+    fun createHardLink(
+        link: Path,
+        existing: Path,
+    )
+
+    fun requireNoSymlinksInPath(
+        path: Path,
+        allowMissingLeaf: Boolean = false,
+    )
+
+    fun move(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean = false,
+        atomic: Boolean = false,
+    )
+
+    fun syncDirectory(path: Path)
+
+    fun atomicReplace(
+        target: Path,
+        options: ReplaceOptions = ReplaceOptions(),
+        writer: (FileHandle, Path) -> Unit,
+    )
+
+    fun atomicReplaceBytes(
+        target: Path,
+        bytes: ByteArray,
+        options: ReplaceOptions = ReplaceOptions(),
+    )
+}
+
+typealias FileSystem = FilesystemProvider
+
+object Filesystem {
+    private const val DEFAULT_COPY_BUFFER_SIZE: Int = 64 * 1024
+
+    /**
+     * Returns backend-wide capability guarantees for this platform implementation.
+     *
+     * This is intentionally not a per-path or per-handle probe. Use it to decide whether a
+     * feature is generally guaranteed, merely best-effort, or unavailable on the active backend.
+     * Path-specific behavior can still vary at runtime based on the filesystem, provider, mount,
+     * or concrete object being accessed.
+     */
+    fun capabilities(): FilesystemCapabilities = PlatformFilesystem.capabilities()
+
+    fun tempDirectory(): Path = PlatformFilesystem.tempDirectory()
+
+    fun openDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): DirectoryHandle {
+        requireNoCopyLinkItself(symlinkPolicy, "openDirectory.symlinkPolicy")
+        if (symlinkPolicy.rejectsAnyInPath) {
+            validateNoSymlinksInPath(
+                path = path,
+                missingPathPolicy = MissingPathPolicy.NONE,
+                operation = "open-directory",
+            )
+        }
+        return PlatformFilesystem.openDirectory(
+            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = openDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
+        openDirectory(
+            path = path,
+            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+        )
+
+    fun openReadOnly(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): ReadableFileHandle = open(path, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+
+    fun openReadOnly(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ReadableFileHandle = openReadOnly(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    /**
+     * Best-effort whole-path no-symlink preflight before a read-only open.
+     *
+     * This validates the current path components in user space and then performs a separate open.
+     * It is not race-free and must not be treated as a security boundary against concurrent path
+     * replacement. For stronger guarantees, use handle-based traversal primitives instead.
+     */
+    fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle =
+        open(
+            path,
+            OpenOptions.readOnly(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+        )
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
+        replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
+    )
+    fun openReadOnlySecure(path: Path): ReadableFileHandle = openReadOnlyBestEffortNoSymlinks(path)
+
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): FileHandle =
-        PlatformFilesystem.open(
+        open(
             path,
             OpenOptions.readWrite(
                 create = create,
                 createNew = createNew,
                 truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        followSymlinks: Boolean,
+    ): FileHandle =
+        openReadWrite(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+        )
+
+    /**
+     * Best-effort whole-path no-symlink preflight before a read-write open.
+     *
+     * This validates the current path components in user space and then performs a separate open.
+     * It is not race-free and must not be treated as a security boundary against concurrent path
+     * replacement. For stronger guarantees, use handle-based traversal primitives instead.
+     */
+    fun openReadWriteBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle =
+        open(
+            path,
+            OpenOptions.readWrite(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+            ),
+        )
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
+        replaceWith =
+            ReplaceWith(
+                "openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
+            ),
+    )
+    fun openReadWriteSecure(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): FileHandle =
+        openReadWriteBestEffortNoSymlinks(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+        )
+
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): WritableFileHandle =
+        open(
+            path,
+            OpenOptions.writeOnly(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
             ),
         )
 
@@ -585,27 +1616,504 @@ object Filesystem {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
-    ): FileHandle =
-        PlatformFilesystem.open(
+        followSymlinks: Boolean,
+    ): WritableFileHandle =
+        openWriteOnly(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+        )
+
+    /**
+     * Best-effort whole-path no-symlink preflight before a write-only open.
+     *
+     * This validates the current path components in user space and then performs a separate open.
+     * It is not race-free and must not be treated as a security boundary against concurrent path
+     * replacement. For stronger guarantees, use handle-based traversal primitives instead.
+     */
+    fun openWriteOnlyBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): WritableFileHandle =
+        open(
             path,
             OpenOptions.writeOnly(
                 create = create,
                 createNew = createNew,
                 truncateExisting = truncateExisting,
+                symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
             ),
         )
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
+        replaceWith =
+            ReplaceWith(
+                "openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
+            ),
+    )
+    fun openWriteOnlySecure(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+    ): WritableFileHandle =
+        openWriteOnlyBestEffortNoSymlinks(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+        )
+
+    /**
+     * Opens a convenience append handle that writes each buffer at the current EOF.
+     *
+     * This does not provide kernel-enforced atomic append semantics across concurrent writers.
+     */
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): AppendingFileHandle =
+        DefaultAppendingFileHandle(
+            openWriteOnly(
+                path = path,
+                create = create,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
+        followSymlinks: Boolean,
+    ): AppendingFileHandle = openAppend(path, create = create, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): AtomicAppendingFileHandle {
+        requireNoCopyLinkItself(symlinkPolicy, "openAtomicAppend.symlinkPolicy")
+        if (symlinkPolicy.rejectsAnyInPath) {
+            validateNoSymlinksInPath(
+                path = path,
+                missingPathPolicy = if (create) MissingPathPolicy.LEAF_ONLY else MissingPathPolicy.NONE,
+                operation = "open-atomic-append",
+            )
+        }
+        return PlatformFilesystem.openAtomicAppend(
+            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            create = create,
+            followSymlinks = symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): AtomicAppendingFileHandle =
+        openAtomicAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = symlinkPolicy(followSymlinks, rejectAnyInPath = rejectSymlinksInPath),
+        )
+
+    /**
+     * Best-effort whole-path no-symlink preflight before an atomic-append open.
+     *
+     * This validates the current path components in user space and then performs a separate open.
+     * It is not race-free and must not be treated as a security boundary against concurrent path
+     * replacement. For stronger guarantees, use handle-based traversal primitives instead.
+     */
+    fun openAtomicAppendBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = true,
+    ): AtomicAppendingFileHandle =
+        openAtomicAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+        )
+
+    @Deprecated(
+        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
+        replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
+    )
+    fun openAtomicAppendSecure(
+        path: Path,
+        create: Boolean = true,
+    ): AtomicAppendingFileHandle = openAtomicAppendBestEffortNoSymlinks(path, create)
 
     internal fun open(
         path: Path,
         options: OpenOptions = OpenOptions(),
-    ): FileHandle = PlatformFilesystem.open(path, options)
+    ): FileHandle {
+        if (options.rejectSymlinksInPath) {
+            validateNoSymlinksInPath(
+                path = path,
+                missingPathPolicy =
+                    if (options.create || options.createNew) {
+                        MissingPathPolicy.LEAF_ONLY
+                    } else {
+                        MissingPathPolicy.NONE
+                    },
+                operation = "open",
+            )
+        }
+        return PlatformFilesystem.open(effectivePathForFollowPolicy(path, options.followSymlinks), options)
+    }
+
+    fun readAllBytes(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): ByteArray =
+        openReadOnly(path, symlinkPolicy = symlinkPolicy).use { handle ->
+            handle.readAllBytes()
+        }
+
+    fun readAllBytes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ByteArray = readAllBytes(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    /**
+     * Truncates or creates [path] and writes [bytes] from offset 0.
+     *
+     * This is a simple convenience write, not a crash-safe replace. Use [atomicReplaceBytes]
+     * when replace durability matters.
+     */
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ) {
+        if (createParentDirectories) {
+            parentOf(path)?.let(::createDirectories)
+        }
+        openWriteOnly(
+            path = path,
+            create = true,
+            truncateExisting = true,
+            symlinkPolicy = symlinkPolicy,
+        ).use { handle ->
+            handle.writeAllBytes(bytes)
+        }
+    }
+
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        writeAllBytes(
+            path = path,
+            bytes = bytes,
+            createParentDirectories = createParentDirectories,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+        )
+    }
+
+    /**
+     * Convenience append that writes [bytes] at the current EOF and returns the starting offset.
+     *
+     * This is not a substitute for kernel-level atomic append across concurrent writers.
+     */
+    fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Long =
+        openAppend(path, create = create, symlinkPolicy = symlinkPolicy).use { handle ->
+            handle.append(bytes)
+        }
+
+    fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        followSymlinks: Boolean,
+    ): Long = appendBytes(path, bytes, create = create, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Int =
+        openAtomicAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = symlinkPolicy,
+        ).use { handle ->
+            handle.append(bytes)
+        }
+
+    fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): Int =
+        appendBytesAtomically(
+            path = path,
+            bytes = bytes,
+            create = create,
+            symlinkPolicy = symlinkPolicy(followSymlinks, rejectAnyInPath = rejectSymlinksInPath),
+        )
+
+    /**
+     * Copies file bytes from [source] to [target].
+     *
+     * This is a straightforward read/write copy. It is not a crash-safe replace and does not
+     * preserve metadata beyond the copied contents.
+     */
+    fun copy(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): Long {
+        require(options.bufferSize > 0) {
+            "bufferSize must be > 0, got ${options.bufferSize}"
+        }
+        if (options.rejectSourceSymlinksInPath) {
+            validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = "copy")
+        }
+        if (options.rejectTargetSymlinksInPath) {
+            validateNoSymlinksInPath(
+                path = target,
+                missingPathPolicy =
+                    if (options.createParentDirectories) {
+                        MissingPathPolicy.TAIL_ALLOWED
+                    } else {
+                        MissingPathPolicy.LEAF_ONLY
+                    },
+                operation = "copy",
+            )
+        }
+        if (
+            copyWouldTargetSameFile(
+                source = source,
+                target = target,
+                followSourceSymlinks = options.followSourceSymlinks,
+                followTargetSymlinks = options.followTargetSymlinks,
+                stat = ::stat,
+                sameFile = ::sameFile,
+            )
+        ) {
+            throw FilesystemException(
+                "copy source and target must differ: $source",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = "copy",
+            )
+        }
+        if (options.createParentDirectories) {
+            parentOf(target)?.let(::createDirectories)
+        }
+
+        if (options.copySourceLinkItself && stat(source, followSymlinks = false).isSymbolicLink) {
+            return copySymbolicLink(source, target, options)
+        }
+
+        return openReadOnly(source, followSymlinks = options.followSourceSymlinks).use { input ->
+            openWriteOnly(
+                path = target,
+                create = options.replaceExisting,
+                createNew = !options.replaceExisting,
+                truncateExisting = options.replaceExisting,
+                followSymlinks = options.followTargetSymlinks,
+            ).use { output ->
+                val copied = input.copyTo(output, options.bufferSize)
+                if (options.preservePermissions || options.preserveTimestamps) {
+                    PlatformFilesystem.copyFileMetadata(
+                        source = source,
+                        target = target,
+                        followSourceSymlinks = options.followSourceSymlinks,
+                        followTargetSymlinks = options.followTargetSymlinks,
+                        preservePermissions = options.preservePermissions,
+                        preserveTimestamps = options.preserveTimestamps,
+                    )
+                }
+                copied
+            }
+        }
+    }
+
+    fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean = false,
+        sourceSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        createParentDirectories: Boolean = false,
+        bufferSize: Int = DEFAULT_COPY_BUFFER_SIZE,
+    ): Long =
+        copy(
+            source = source,
+            target = target,
+            options =
+                CopyOptions(
+                    replaceExisting = replaceExisting,
+                    sourceSymlinkPolicy = sourceSymlinkPolicy,
+                    targetSymlinkPolicy = targetSymlinkPolicy,
+                    createParentDirectories = createParentDirectories,
+                    bufferSize = bufferSize,
+                ),
+        )
+
+    fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        createParentDirectories: Boolean,
+        bufferSize: Int,
+    ): Long =
+        copy(
+            source = source,
+            target = target,
+            replaceExisting = replaceExisting,
+            sourceSymlinkPolicy = symlinkPolicy(followSourceSymlinks),
+            targetSymlinkPolicy = symlinkPolicy(followTargetSymlinks),
+            createParentDirectories = createParentDirectories,
+            bufferSize = bufferSize,
+        )
 
     fun stat(
         path: Path,
-        followSymlinks: Boolean = true,
-    ): FileMetadata = PlatformFilesystem.stat(path, followSymlinks)
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileMetadata {
+        requireNoCopyLinkItself(symlinkPolicy, "stat.symlinkPolicy")
+        val effectivePath = effectivePathForSymlinkPolicy(path, symlinkPolicy)
+        val metadata = PlatformFilesystem.stat(effectivePath, symlinkPolicy.followsFinalComponent)
+        return if (metadata.path == path) metadata else metadata.copy(path = path)
+    }
 
-    fun exists(path: Path): Boolean = stat(path, followSymlinks = false).exists
+    fun stat(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileMetadata = stat(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    /**
+     * Best-effort same-file comparison.
+     *
+     * Returns `false` if either path is missing. Throws on other filesystem errors.
+     */
+    fun sameFile(
+        first: Path,
+        second: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): Boolean =
+        PlatformFilesystem.sameFile(
+            effectivePathForSymlinkPolicy(first, symlinkPolicy),
+            effectivePathForSymlinkPolicy(second, symlinkPolicy),
+            symlinkPolicy.followsFinalComponent,
+        )
+
+    fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean = sameFile(first, second, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun exists(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Boolean = stat(path, symlinkPolicy = symlinkPolicy).exists
+
+    fun exists(
+        path: Path,
+        followSymlinks: Boolean,
+    ): Boolean = exists(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun stamp(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileStamp = stat(path, symlinkPolicy).toStamp()
+
+    fun stamp(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileStamp = stamp(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ) {
+        requireNoCopyLinkItself(symlinkPolicy, "setTimestamps.symlinkPolicy")
+        if (update.isEmpty) {
+            return
+        }
+        PlatformFilesystem.setTimestamps(
+            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            update,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        setTimestamps(path, update, symlinkPolicy = symlinkPolicy(followSymlinks))
+    }
+
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ) {
+        requireNoCopyLinkItself(symlinkPolicy, "setPosixPermissions.symlinkPolicy")
+        PlatformFilesystem.setPosixPermissions(
+            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            permissions,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        setPosixPermissions(path, permissions, symlinkPolicy = symlinkPolicy(followSymlinks))
+    }
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ) {
+        requireNoCopyLinkItself(symlinkPolicy, "setDosAttributes.symlinkPolicy")
+        PlatformFilesystem.setDosAttributes(
+            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            attributes,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        setDosAttributes(path, attributes, symlinkPolicy = symlinkPolicy(followSymlinks))
+    }
 
     fun createDirectory(path: Path) {
         PlatformFilesystem.createDirectory(path)
@@ -615,27 +2123,129 @@ object Filesystem {
         createDirectoriesImpl(path)
     }
 
-    fun list(path: Path): List<Path> = PlatformFilesystem.list(path)
-
-    fun walkSequence(path: Path): Sequence<Path> = walkSequenceImpl(path)
-
-    fun walk(path: Path): List<Path> {
-        return walkSequence(path).toList()
+    fun listEach(
+        path: Path,
+        options: ListOptions = ListOptions(),
+        visitor: (Path) -> Unit,
+    ) {
+        listEachImpl(path, options, visitor)
     }
+
+    fun list(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<Path> =
+        buildList {
+            listEach(path, options, ::add)
+        }
+
+    fun listSorted(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<Path> = list(path, options).sortedBy { it.toString() }
+
+    fun walkSequence(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): Sequence<Path> = walkSequenceImpl(path, options)
+
+    fun walk(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): List<Path> = walkSequence(path, options).toList()
 
     fun delete(
         path: Path,
         recursive: Boolean = false,
         ignoreMissing: Boolean = true,
     ) {
-        deleteImpl(path, recursive, ignoreMissing)
+        delete(
+            path,
+            DeleteOptions(
+                recursive = recursive,
+                ignoreMissing = ignoreMissing,
+            ),
+        )
+    }
+
+    fun delete(
+        path: Path,
+        options: DeleteOptions = DeleteOptions(),
+    ) {
+        deleteImpl(path, options)
     }
 
     fun createTempFile(
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = ".tmp",
-    ): Path = PlatformFilesystem.createTempFile(directory, prefix, suffix)
+    ): Path {
+        validateTempNameFragment(prefix, "prefix")
+        validateTempNameFragment(suffix, "suffix")
+        return PlatformFilesystem.createTempFile(directory, prefix, suffix)
+    }
+
+    fun createTempDirectory(
+        prefix: String = ".tmp-",
+        suffix: String = "",
+    ): Path {
+        validateTempNameFragment(prefix, "prefix")
+        validateTempNameFragment(suffix, "suffix")
+        return PlatformFilesystem.createTempDirectory(tempDirectory(), prefix, suffix)
+    }
+
+    fun createTempDirectory(
+        directory: Path,
+        prefix: String = ".tmp-",
+        suffix: String = "",
+    ): Path {
+        validateTempNameFragment(prefix, "prefix")
+        validateTempNameFragment(suffix, "suffix")
+        return PlatformFilesystem.createTempDirectory(directory, prefix, suffix)
+    }
+
+    fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean? = null,
+    ) {
+        PlatformFilesystem.createSymbolicLink(link, target, targetIsDirectory)
+    }
+
+    fun readLink(path: Path): Path =
+        PlatformFilesystem.readLink(
+            effectivePathForSymlinkPolicy(path, SymlinkPolicy.NoFollowFinal),
+        )
+
+    fun createHardLink(
+        link: Path,
+        existing: Path,
+    ) {
+        PlatformFilesystem.createHardLink(link, existing)
+    }
+
+    /**
+     * Best-effort whole-path no-symlink validation.
+     *
+     * This walks the current path components in user space. It is useful for policy checks and
+     * guardrails, but it is not race-free and must not be treated as a secure substitute for
+     * handle-based `openat`-style traversal.
+     */
+    fun requireNoSymlinksInPath(
+        path: Path,
+        allowMissingLeaf: Boolean = false,
+    ) {
+        validateNoSymlinksInPath(
+            path = path,
+            missingPathPolicy =
+                if (allowMissingLeaf) {
+                    MissingPathPolicy.LEAF_ONLY
+                } else {
+                    MissingPathPolicy.NONE
+                },
+            operation = "validate-no-symlinks",
+        )
+    }
 
     fun move(
         source: Path,
@@ -655,6 +2265,22 @@ object Filesystem {
         PlatformFilesystem.syncDirectory(path)
     }
 
+    /**
+     * Replaces [target] by writing a temp file in the target directory, then moving it into place.
+     *
+     * Failure is not all-or-nothing after the move step.
+     * If the temp file is written and moved successfully, and a later durability step such as
+     * file or directory sync fails, this function still throws even though [target] may already
+     * contain the new contents.
+     *
+     * When [ReplaceOptions.preservePermissions] is enabled and [target] already exists, the
+     * implementation best-effort copies basic permission metadata from the existing target onto
+     * the temp file before the replace move. This is intended to keep mode bits such as execute
+     * permissions stable across replace operations. It does not guarantee ownership, ACL, or
+     * timestamp preservation on every backend.
+     *
+     * In other words, an exception from this function does not imply that the old target survived.
+     */
     fun atomicReplace(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
@@ -665,8 +2291,8 @@ object Filesystem {
             options = options,
             capabilities = ::capabilities,
             createDirectories = ::createDirectories,
-            createTempFile = ::createTempFile,
-            open = ::open,
+            createTempFile = PlatformFilesystem::createAtomicReplaceTempFile,
+            copyFileMetadata = PlatformFilesystem::copyFileMetadata,
             move = ::move,
             syncDirectory = ::syncDirectory,
             delete = ::delete,
@@ -674,6 +2300,12 @@ object Filesystem {
         )
     }
 
+    /**
+     * Convenience wrapper around [atomicReplace] that writes [bytes] to the replacement temp file.
+     *
+     * Like [atomicReplace], this can throw after the move has already succeeded. If a later sync
+     * step fails, [target] may already have been replaced with the new bytes.
+     */
     fun atomicReplaceBytes(
         target: Path,
         bytes: ByteArray,
@@ -686,7 +2318,456 @@ object Filesystem {
     }
 }
 
-inline fun <T : ReadableFileHandle, R> T.use(block: (T) -> R): R {
+@Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+object LocalFileSystem : FilesystemProvider {
+    override fun capabilities(): FilesystemCapabilities = Filesystem.capabilities()
+
+    override fun tempDirectory(): Path = Filesystem.tempDirectory()
+
+    override fun openDirectory(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): DirectoryHandle = Filesystem.openDirectory(path, symlinkPolicy)
+
+    override fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = Filesystem.openDirectory(path, followSymlinks)
+
+    override fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
+        Filesystem.openDirectoryBestEffortNoSymlinks(path)
+
+    override fun openReadOnly(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): ReadableFileHandle = Filesystem.openReadOnly(path, symlinkPolicy)
+
+    override fun openReadOnly(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ReadableFileHandle = Filesystem.openReadOnly(path, followSymlinks)
+
+    override fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle =
+        Filesystem.openReadOnlyBestEffortNoSymlinks(path)
+
+    override fun openReadOnlySecure(path: Path): ReadableFileHandle = Filesystem.openReadOnlySecure(path)
+
+    override fun openReadWrite(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileHandle = Filesystem.openReadWrite(path, create, createNew, truncateExisting, symlinkPolicy)
+
+    override fun openReadWrite(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        followSymlinks: Boolean,
+    ): FileHandle = Filesystem.openReadWrite(path, create, createNew, truncateExisting, followSymlinks)
+
+    override fun openReadWriteBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+    ): FileHandle = Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)
+
+    override fun openReadWriteSecure(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+    ): FileHandle = Filesystem.openReadWriteSecure(path, create, createNew, truncateExisting)
+
+    override fun openWriteOnly(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): WritableFileHandle = Filesystem.openWriteOnly(path, create, createNew, truncateExisting, symlinkPolicy)
+
+    override fun openWriteOnly(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        followSymlinks: Boolean,
+    ): WritableFileHandle = Filesystem.openWriteOnly(path, create, createNew, truncateExisting, followSymlinks)
+
+    override fun openWriteOnlyBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+    ): WritableFileHandle = Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)
+
+    override fun openWriteOnlySecure(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+    ): WritableFileHandle = Filesystem.openWriteOnlySecure(path, create, createNew, truncateExisting)
+
+    override fun openAppend(
+        path: Path,
+        create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): AppendingFileHandle = Filesystem.openAppend(path, create, symlinkPolicy)
+
+    override fun openAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AppendingFileHandle = Filesystem.openAppend(path, create, followSymlinks)
+
+    override fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): AtomicAppendingFileHandle = Filesystem.openAtomicAppend(path, create, symlinkPolicy)
+
+    override fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): AtomicAppendingFileHandle =
+        Filesystem.openAtomicAppend(path, create, followSymlinks, rejectSymlinksInPath)
+
+    override fun openAtomicAppendBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+    ): AtomicAppendingFileHandle = Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create)
+
+    override fun openAtomicAppendSecure(
+        path: Path,
+        create: Boolean,
+    ): AtomicAppendingFileHandle = Filesystem.openAtomicAppendSecure(path, create)
+
+    override fun readAllBytes(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): ByteArray = Filesystem.readAllBytes(path, symlinkPolicy)
+
+    override fun readAllBytes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): ByteArray = Filesystem.readAllBytes(path, followSymlinks)
+
+    override fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.writeAllBytes(path, bytes, createParentDirectories, symlinkPolicy)
+    }
+
+    override fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.writeAllBytes(path, bytes, createParentDirectories, followSymlinks)
+    }
+
+    override fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): Long = Filesystem.appendBytes(path, bytes, create, symlinkPolicy)
+
+    override fun appendBytes(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): Long = Filesystem.appendBytes(path, bytes, create, followSymlinks)
+
+    override fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): Int = Filesystem.appendBytesAtomically(path, bytes, create, symlinkPolicy)
+
+    override fun appendBytesAtomically(
+        path: Path,
+        bytes: ByteArray,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+    ): Int = Filesystem.appendBytesAtomically(path, bytes, create, followSymlinks, rejectSymlinksInPath)
+
+    override fun copy(
+        source: Path,
+        target: Path,
+        options: CopyOptions,
+    ): Long = Filesystem.copy(source, target, options)
+
+    override fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean,
+        sourceSymlinkPolicy: SymlinkPolicy,
+        targetSymlinkPolicy: SymlinkPolicy,
+        createParentDirectories: Boolean,
+        bufferSize: Int,
+    ): Long =
+        Filesystem.copy(
+            source = source,
+            target = target,
+            replaceExisting = replaceExisting,
+            sourceSymlinkPolicy = sourceSymlinkPolicy,
+            targetSymlinkPolicy = targetSymlinkPolicy,
+            createParentDirectories = createParentDirectories,
+            bufferSize = bufferSize,
+        )
+
+    override fun copy(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        createParentDirectories: Boolean,
+        bufferSize: Int,
+    ): Long =
+        Filesystem.copy(
+            source,
+            target,
+            replaceExisting,
+            followSourceSymlinks,
+            followTargetSymlinks,
+            createParentDirectories,
+            bufferSize,
+        )
+
+    override fun stat(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileMetadata = Filesystem.stat(path, symlinkPolicy)
+
+    override fun stat(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileMetadata = Filesystem.stat(path, followSymlinks)
+
+    override fun sameFile(
+        first: Path,
+        second: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): Boolean = Filesystem.sameFile(first, second, symlinkPolicy)
+
+    override fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean = Filesystem.sameFile(first, second, followSymlinks)
+
+    override fun exists(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): Boolean = Filesystem.exists(path, symlinkPolicy)
+
+    override fun exists(
+        path: Path,
+        followSymlinks: Boolean,
+    ): Boolean = Filesystem.exists(path, followSymlinks)
+
+    override fun stamp(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileStamp = Filesystem.stamp(path, symlinkPolicy)
+
+    override fun stamp(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileStamp = Filesystem.stamp(path, followSymlinks)
+
+    override fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.setTimestamps(path, update, symlinkPolicy)
+    }
+
+    override fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setTimestamps(path, update, followSymlinks)
+    }
+
+    override fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.setPosixPermissions(path, permissions, symlinkPolicy)
+    }
+
+    override fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setPosixPermissions(path, permissions, followSymlinks)
+    }
+
+    override fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        symlinkPolicy: SymlinkPolicy,
+    ) {
+        Filesystem.setDosAttributes(path, attributes, symlinkPolicy)
+    }
+
+    override fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setDosAttributes(path, attributes, followSymlinks)
+    }
+
+    override fun createDirectory(path: Path) {
+        Filesystem.createDirectory(path)
+    }
+
+    override fun createDirectories(path: Path) {
+        Filesystem.createDirectories(path)
+    }
+
+    override fun listEach(
+        path: Path,
+        options: ListOptions,
+        visitor: (Path) -> Unit,
+    ) {
+        Filesystem.listEach(path, options, visitor)
+    }
+
+    override fun list(
+        path: Path,
+        options: ListOptions,
+    ): List<Path> = Filesystem.list(path, options)
+
+    override fun listSorted(
+        path: Path,
+        options: ListOptions,
+    ): List<Path> = Filesystem.listSorted(path, options)
+
+    override fun walkSequence(
+        path: Path,
+        options: TraversalOptions,
+    ): Sequence<Path> = Filesystem.walkSequence(path, options)
+
+    override fun walk(
+        path: Path,
+        options: TraversalOptions,
+    ): List<Path> = Filesystem.walk(path, options)
+
+    override fun delete(
+        path: Path,
+        recursive: Boolean,
+        ignoreMissing: Boolean,
+    ) {
+        Filesystem.delete(path, recursive, ignoreMissing)
+    }
+
+    override fun delete(
+        path: Path,
+        options: DeleteOptions,
+    ) {
+        Filesystem.delete(path, options)
+    }
+
+    override fun createTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path = Filesystem.createTempFile(directory, prefix, suffix)
+
+    override fun createTempDirectory(
+        prefix: String,
+        suffix: String,
+    ): Path = Filesystem.createTempDirectory(prefix, suffix)
+
+    override fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path = Filesystem.createTempDirectory(directory, prefix, suffix)
+
+    override fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        Filesystem.createSymbolicLink(link, target, targetIsDirectory)
+    }
+
+    override fun readLink(path: Path): Path = Filesystem.readLink(path)
+
+    override fun createHardLink(
+        link: Path,
+        existing: Path,
+    ) {
+        Filesystem.createHardLink(link, existing)
+    }
+
+    override fun requireNoSymlinksInPath(
+        path: Path,
+        allowMissingLeaf: Boolean,
+    ) {
+        Filesystem.requireNoSymlinksInPath(path, allowMissingLeaf)
+    }
+
+    override fun move(
+        source: Path,
+        target: Path,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        Filesystem.move(source, target, replaceExisting, atomic)
+    }
+
+    override fun syncDirectory(path: Path) {
+        Filesystem.syncDirectory(path)
+    }
+
+    override fun atomicReplace(
+        target: Path,
+        options: ReplaceOptions,
+        writer: (FileHandle, Path) -> Unit,
+    ) {
+        Filesystem.atomicReplace(target, options, writer)
+    }
+
+    override fun atomicReplaceBytes(
+        target: Path,
+        bytes: ByteArray,
+        options: ReplaceOptions,
+    ) {
+        Filesystem.atomicReplaceBytes(target, bytes, options)
+    }
+}
+
+inline fun <T : OpenFileHandle, R> T.use(block: (T) -> R): R {
+    return useAndClose(close = ::close) {
+        block(this)
+    }
+}
+
+inline fun <T : DirectoryHandle, R> T.use(block: (T) -> R): R {
     return useAndClose(close = ::close) {
         block(this)
     }
@@ -704,14 +2785,50 @@ inline fun <T : ReadableMemoryMappedRegion, R> T.use(block: (T) -> R): R {
     }
 }
 
+internal class DefaultAppendingFileHandle(
+    private val delegate: WritableFileHandle,
+) : AppendingFileHandle {
+    override val path: Path
+        get() = delegate.path
+
+    override fun size(): Long = delegate.size()
+
+    override fun append(
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Long {
+        requireSlice(
+            arraySize = source.size,
+            sliceOffset = sourceOffset,
+            byteCount = byteCount,
+        )
+        val offset = delegate.size()
+        delegate.writeFullyAt(offset, source, sourceOffset, byteCount)
+        return offset
+    }
+
+    override fun sync(mode: SyncMode) {
+        delegate.sync(mode)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}
+
+internal interface AtomicReplaceTempFile : FileHandle {
+    fun verifyPathStillMatches()
+}
+
 internal fun atomicReplaceImpl(
     target: Path,
     options: ReplaceOptions,
     capabilities: () -> FilesystemCapabilities,
     stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
     createDirectories: (Path) -> Unit,
-    createTempFile: (Path, String, String) -> Path,
-    open: (Path, OpenOptions) -> FileHandle,
+    createTempFile: (Path, String, String) -> AtomicReplaceTempFile,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, Boolean, Boolean) -> Unit = PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -719,6 +2836,22 @@ internal fun atomicReplaceImpl(
 ) {
     val filesystemCapabilities = capabilities()
     val parent = defaultReplaceParent(target)
+    val tempPrefix = defaultReplaceTempPrefix(target, options.tempPrefix)
+    validateTempNameFragment(tempPrefix, "tempPrefix")
+    validateTempNameFragment(options.tempSuffix, "tempSuffix")
+    if (options.rejectSymlinksInTargetPath) {
+        validateNoSymlinksInPath(
+            path = target,
+            missingPathPolicy =
+                if (options.createParentDirectories) {
+                    MissingPathPolicy.TAIL_ALLOWED
+                } else {
+                    MissingPathPolicy.LEAF_ONLY
+                },
+            operation = "atomic-replace",
+            stat = stat,
+        )
+    }
     val createdDirectories =
         if (options.createParentDirectories) {
             pathWithParents(parent).filter { candidate -> !isRootPath(candidate) && !stat(candidate, true).exists }
@@ -728,32 +2861,38 @@ internal fun atomicReplaceImpl(
     if (options.createParentDirectories) {
         createDirectories(parent)
     }
-
-    val tempPrefix = defaultReplaceTempPrefix(target, options.tempPrefix)
-    val tempPath = createTempFile(parent, tempPrefix, options.tempSuffix)
+    val existingTargetMetadata =
+        if (options.preservePermissions || options.preserveTimestamps) {
+            stat(target, false)
+        } else {
+            FileMetadata.missing(target)
+        }
+    val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix)
+    val tempPath = tempFile.path
     var failure: Throwable? = null
+    var movedSuccessfully = false
     try {
-        val handle = open(tempPath, OpenOptions.readWrite())
         try {
             try {
-                writer(handle, tempPath)
-                if (options.syncFile) {
-                    handle.sync(options.fileSyncMode)
+                writer(tempFile, tempPath)
+                tempFile.verifyPathStillMatches()
+                if ((options.preservePermissions || options.preserveTimestamps) && existingTargetMetadata.isRegularFile) {
+                    copyFileMetadata(
+                        target,
+                        tempPath,
+                        false,
+                        true,
+                        options.preservePermissions,
+                        options.preserveTimestamps,
+                    )
                 }
+                if (options.syncFile) {
+                    tempFile.sync(options.fileSyncMode)
+                }
+                tempFile.verifyPathStillMatches()
             } catch (t: Throwable) {
                 failure = t
                 throw t
-            } finally {
-                try {
-                    handle.close()
-                } catch (closeFailure: Throwable) {
-                    val primary = failure
-                    if (primary == null) {
-                        failure = closeFailure
-                        throw closeFailure
-                    }
-                    primary.addSuppressed(closeFailure)
-                }
             }
         } catch (t: Throwable) {
             if (failure == null) {
@@ -766,9 +2905,10 @@ internal fun atomicReplaceImpl(
             tempPath,
             target,
             true,
-            filesystemCapabilities.atomicReplace == CapabilitySupport.SUPPORTED,
+            filesystemCapabilities.atomicReplace.isGuaranteed,
         )
-        if (options.syncDirectory && filesystemCapabilities.directorySync != CapabilitySupport.UNSUPPORTED) {
+        movedSuccessfully = true
+        if (options.syncDirectory && filesystemCapabilities.directorySync.isAvailable) {
             directoriesToSyncForAtomicReplace(parent, createdDirectories)
                 .forEach(syncDirectory)
         }
@@ -779,13 +2919,38 @@ internal fun atomicReplaceImpl(
         throw t
     } finally {
         try {
-            delete(tempPath, false, true)
-        } catch (deleteFailure: Throwable) {
+            tempFile.close()
+        } catch (closeFailure: Throwable) {
             val primary = failure
             if (primary == null) {
-                throw deleteFailure
+                failure = closeFailure
+                throw closeFailure
             }
-            primary.addSuppressed(deleteFailure)
+            primary.addSuppressed(closeFailure)
+        }
+        if (!movedSuccessfully) {
+            var canDeleteTempPath = true
+            try {
+                tempFile.verifyPathStillMatches()
+            } catch (verifyFailure: Throwable) {
+                canDeleteTempPath = false
+                val primary = failure
+                if (primary == null) {
+                    throw verifyFailure
+                }
+                primary.addSuppressed(verifyFailure)
+            }
+            if (canDeleteTempPath) {
+                try {
+                    delete(tempPath, false, true)
+                } catch (deleteFailure: Throwable) {
+                    val primary = failure
+                    if (primary == null) {
+                        throw deleteFailure
+                    }
+                    primary.addSuppressed(deleteFailure)
+                }
+            }
         }
     }
 }
@@ -799,12 +2964,95 @@ private fun directoriesToSyncForAtomicReplace(
     }
 
     val syncChain = ArrayList<Path>(createdDirectories.size + 1)
-    parentOf(createdDirectories.first())?.let(syncChain::add)
+    val createdRootParent = parentOf(createdDirectories.first()) ?: Path(".")
+    if (!isRootPath(createdDirectories.first()) || parentOf(createdDirectories.first()) != null) {
+        syncChain += createdRootParent
+    }
     syncChain.addAll(createdDirectories)
     if (syncChain.lastOrNull() != parent) {
         syncChain += parent
     }
     return syncChain
+}
+
+private fun copyWouldTargetSameFile(
+    source: Path,
+    target: Path,
+    followSourceSymlinks: Boolean,
+    followTargetSymlinks: Boolean,
+    stat: (Path, Boolean) -> FileMetadata,
+    sameFile: (Path, Path, Boolean) -> Boolean,
+): Boolean {
+    if (source == target) {
+        return true
+    }
+
+    if (followSourceSymlinks == followTargetSymlinks) {
+        return sameFile(source, target, followSourceSymlinks)
+    }
+
+    val sourceMetadata = stat(source, followSourceSymlinks)
+    val targetMetadata = stat(target, followTargetSymlinks)
+    if (!sourceMetadata.exists || !targetMetadata.exists) {
+        return false
+    }
+
+    val sourceIdentity = sourceMetadata.fileIdentity ?: return false
+    val targetIdentity = targetMetadata.fileIdentity ?: return false
+    return sourceIdentity == targetIdentity
+}
+
+private fun copySymbolicLink(
+    source: Path,
+    target: Path,
+    options: CopyOptions,
+): Long {
+    val existingTarget = Filesystem.stat(target, followSymlinks = false)
+    if (existingTarget.exists) {
+        if (!options.replaceExisting) {
+            throw FilesystemException(
+                "Target already exists: $target",
+                path = target,
+                code = FilesystemErrorCode.ALREADY_EXISTS,
+                operation = "copy",
+            )
+        }
+        Filesystem.delete(target, recursive = false, ignoreMissing = false)
+    }
+
+    val linkTarget = Filesystem.readLink(source)
+    val targetMetadata = Filesystem.stat(source, followSymlinks = true)
+    Filesystem.createSymbolicLink(
+        link = target,
+        target = linkTarget,
+        targetIsDirectory = targetMetadata.takeIf { it.exists }?.isDirectory,
+    )
+    if (options.preservePermissions || options.preserveTimestamps) {
+        PlatformFilesystem.copyFileMetadata(
+            source = source,
+            target = target,
+            followSourceSymlinks = false,
+            followTargetSymlinks = false,
+            preservePermissions = options.preservePermissions,
+            preserveTimestamps = options.preserveTimestamps,
+        )
+    }
+    return 0L
+}
+
+private fun validateTempNameFragment(
+    fragment: String,
+    label: String,
+) {
+    require(fragment != "." && fragment != "..") {
+        "$label must be a plain filename fragment, got $fragment"
+    }
+    require(fragment.indexOf('/') < 0 && fragment.indexOf('\\') < 0) {
+        "$label must not contain path separators, got $fragment"
+    }
+    require(pathRootLength(fragment) == 0) {
+        "$label must not be an absolute path, drive-prefixed path, or UNC path, got $fragment"
+    }
 }
 
 @PublishedApi
@@ -833,7 +3081,7 @@ internal inline fun <R> useAndClose(
     }
 }
 
-fun ReadableFileHandle.readFullyAt(
+fun ReadableFileHandle.readUpToAt(
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int = 0,
@@ -846,7 +3094,7 @@ fun ReadableFileHandle.readFullyAt(
         byteCount = byteCount,
     )
 
-    return readFullyAtImpl(
+    return readUpToAtImpl(
         handle = this,
         offset = offset,
         destination = destination,
@@ -854,6 +3102,39 @@ fun ReadableFileHandle.readFullyAt(
         remaining = byteCount,
         total = 0,
     )
+}
+
+@Deprecated(
+    message = "Use readUpToAt(...) for short-read semantics.",
+    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
+)
+fun ReadableFileHandle.readAtMostAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
+
+@Deprecated(
+    message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
+    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
+)
+fun ReadableFileHandle.readFullyAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
+
+fun ReadableFileHandle.readExactlyAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int {
+    val read = readUpToAt(offset, destination, destinationOffset, byteCount)
+    requireExactRead(path, "read-exact", offset, byteCount, read)
+    return read
 }
 
 fun ReadableFileHandle.readBytesAt(
@@ -864,8 +3145,16 @@ fun ReadableFileHandle.readBytesAt(
         "byteCount must be >= 0, got $byteCount"
     }
     val bytes = ByteArray(byteCount)
-    val read = readFullyAt(offset, bytes, 0, byteCount)
+    val read = readUpToAt(offset, bytes, 0, byteCount)
     return if (read == byteCount) bytes else bytes.copyOf(read)
+}
+
+fun ReadableFileHandle.readAllBytes(): ByteArray {
+    val size = size()
+    require(size <= Int.MAX_VALUE.toLong()) {
+        "File $path is too large to read into a single ByteArray: $size bytes"
+    }
+    return readBytesAt(0L, size.toInt())
 }
 
 fun ReadableFileHandle.mapEntireReadOnly(
@@ -879,7 +3168,29 @@ fun ReadableFileHandle.mapEntireReadOnly(
     return mapReadOnly(offset = offset, length = length)
 }
 
-fun FileHandle.writeFullyAt(
+fun FileHandle.mapEntireReadWrite(
+    offset: Long = 0L,
+): MemoryMappedRegion {
+    requireOffset(offset)
+    val length = size() - offset
+    require(length >= 0L) {
+        "offset $offset is past the end of file $path"
+    }
+    return mapReadWrite(offset = offset, length = length)
+}
+
+fun FileHandle.mapEntirePrivate(
+    offset: Long = 0L,
+): MemoryMappedRegion {
+    requireOffset(offset)
+    val length = size() - offset
+    require(length >= 0L) {
+        "offset $offset is past the end of file $path"
+    }
+    return mapPrivate(offset = offset, length = length)
+}
+
+fun WritableFileHandle.writeFullyAt(
     offset: Long,
     source: ByteArray,
     sourceOffset: Int = 0,
@@ -902,7 +3213,43 @@ fun FileHandle.writeFullyAt(
     )
 }
 
-fun ReadableMemoryMappedRegion.readFullyAt(
+fun WritableFileHandle.writeAllBytes(
+    source: ByteArray,
+    sourceOffset: Int = 0,
+    byteCount: Int = source.size - sourceOffset,
+): Int {
+    val written = writeFullyAt(0L, source, sourceOffset, byteCount)
+    truncate(byteCount.toLong())
+    return written
+}
+
+fun ReadableFileHandle.copyTo(
+    destination: WritableFileHandle,
+    bufferSize: Int = 64 * 1024,
+): Long {
+    require(bufferSize > 0) {
+        "bufferSize must be > 0, got $bufferSize"
+    }
+
+    val buffer = ByteArray(bufferSize)
+    var readOffset = 0L
+    var writtenTotal = 0L
+
+    while (true) {
+        val read = readAt(readOffset, buffer, 0, buffer.size)
+        if (read == 0) {
+            break
+        }
+        destination.writeFullyAt(writtenTotal, buffer, 0, read)
+        readOffset += read.toLong()
+        writtenTotal += read.toLong()
+    }
+
+    destination.truncate(writtenTotal)
+    return writtenTotal
+}
+
+fun ReadableMemoryMappedRegion.readUpToAt(
     offset: Long,
     destination: ByteArray,
     destinationOffset: Int = 0,
@@ -915,7 +3262,7 @@ fun ReadableMemoryMappedRegion.readFullyAt(
         byteCount = byteCount,
     )
 
-    return readMappedFullyAtImpl(
+    return readMappedUpToAtImpl(
         region = this,
         offset = offset,
         destination = destination,
@@ -923,6 +3270,39 @@ fun ReadableMemoryMappedRegion.readFullyAt(
         remaining = byteCount,
         total = 0,
     )
+}
+
+@Deprecated(
+    message = "Use readUpToAt(...) for short-read semantics.",
+    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
+)
+fun ReadableMemoryMappedRegion.readAtMostAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
+
+@Deprecated(
+    message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
+    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
+)
+fun ReadableMemoryMappedRegion.readFullyAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
+
+fun ReadableMemoryMappedRegion.readExactlyAt(
+    offset: Long,
+    destination: ByteArray,
+    destinationOffset: Int = 0,
+    byteCount: Int = destination.size - destinationOffset,
+): Int {
+    val read = readUpToAt(offset, destination, destinationOffset, byteCount)
+    requireExactRead(path, "read-exact", offset, byteCount, read)
+    return read
 }
 
 fun ReadableMemoryMappedRegion.readBytesAt(
@@ -933,7 +3313,7 @@ fun ReadableMemoryMappedRegion.readBytesAt(
         "byteCount must be >= 0, got $byteCount"
     }
     val bytes = ByteArray(byteCount)
-    val read = readFullyAt(offset, bytes, 0, byteCount)
+    val read = readUpToAt(offset, bytes, 0, byteCount)
     return if (read == byteCount) bytes else bytes.copyOf(read)
 }
 
@@ -982,21 +3362,105 @@ fun MemoryMappedWindow.readBytes(
 internal expect object PlatformFilesystem {
     fun capabilities(): FilesystemCapabilities
 
+    fun tempDirectory(): Path
+
+    fun openDirectory(path: Path, followSymlinks: Boolean): DirectoryHandle
+
     fun open(path: Path, options: OpenOptions): FileHandle
+
+    fun createAtomicReplaceTempFile(directory: Path, prefix: String, suffix: String): AtomicReplaceTempFile
+
+    fun openAtomicAppend(path: Path, create: Boolean, followSymlinks: Boolean): AtomicAppendingFileHandle
 
     fun stat(path: Path, followSymlinks: Boolean): FileMetadata
 
+    fun sameFile(first: Path, second: Path, followSymlinks: Boolean): Boolean
+
+    fun setTimestamps(path: Path, update: FileTimestampUpdate, followSymlinks: Boolean)
+
+    fun setPosixPermissions(path: Path, permissions: PosixPermissions, followSymlinks: Boolean)
+
+    fun setDosAttributes(path: Path, attributes: DosFileAttributes, followSymlinks: Boolean)
+
     fun createDirectory(path: Path)
 
-    fun list(path: Path): List<Path>
+    fun listEach(path: Path, emit: (Path) -> Unit)
 
     fun createTempFile(directory: Path, prefix: String, suffix: String): Path
+
+    fun createTempDirectory(directory: Path, prefix: String, suffix: String): Path
+
+    fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?)
+
+    fun readLink(path: Path): Path
+
+    fun createHardLink(link: Path, existing: Path)
+
+    fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    )
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)
 
     fun syncDirectory(path: Path)
 
     fun deleteLeaf(path: Path, ignoreMissing: Boolean)
+}
+
+internal enum class MissingPathPolicy {
+    NONE,
+    LEAF_ONLY,
+    TAIL_ALLOWED,
+}
+
+internal fun validateNoSymlinksInPath(
+    path: Path,
+    missingPathPolicy: MissingPathPolicy,
+    operation: String,
+    stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
+) {
+    val normalized = normalizeNofollowPath(path)
+    val components = pathWithParents(normalized)
+    val lastIndex = components.lastIndex
+
+    components.forEachIndexed { index, current ->
+        val metadata = stat(current, false)
+        val isLeaf = index == lastIndex
+        if (!metadata.exists) {
+            when {
+                missingPathPolicy == MissingPathPolicy.TAIL_ALLOWED -> return
+                missingPathPolicy == MissingPathPolicy.LEAF_ONLY && isLeaf -> return
+                else ->
+                    throw FilesystemException(
+                        "Path does not exist: $current",
+                        path = current,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = operation,
+                    )
+            }
+        }
+        if (metadata.isSymbolicLink) {
+            throw FilesystemException(
+                "Path contains symbolic link component: $current",
+                path = current,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+            )
+        }
+        if (!isLeaf && !metadata.isDirectory) {
+            throw FilesystemException(
+                "Path component is not a directory: $current",
+                path = current,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = operation,
+            )
+        }
+    }
 }
 
 internal fun requireOffset(offset: Long) {
@@ -1027,6 +3491,31 @@ internal fun requireLength(length: Long) {
     }
 }
 
+internal fun requireDirectoryEntryName(
+    name: Path,
+    label: String = "name",
+): String {
+    val raw = name.toString()
+    require(raw.isNotEmpty()) {
+        "$label must not be empty"
+    }
+    require(raw != "." && raw != "..") {
+        "$label must not be . or .., got $raw"
+    }
+    require(raw.indexOf('/') < 0 && raw.indexOf('\\') < 0) {
+        "$label must be a single directory entry name, got $raw"
+    }
+    require(pathRootLength(raw) == 0) {
+        "$label must be relative and not drive-prefixed, UNC, or absolute, got $raw"
+    }
+    return raw
+}
+
+internal fun directoryEntryPath(
+    directory: Path,
+    name: Path,
+): Path = childOf(directory, requireDirectoryEntryName(name))
+
 internal fun requirePositiveLength(length: Long) {
     require(length > 0L) {
         "length must be > 0, got $length"
@@ -1054,6 +3543,118 @@ internal class MemoryMapLifecycleState {
     }
 }
 
+internal class EmptyMemoryMappedRegion(
+    override val path: Path,
+    override val mode: MemoryMapMode,
+    override val offset: Long,
+) : MemoryMappedRegion {
+    private val lifecycle = MemoryMapLifecycleState()
+
+    override val length: Long = 0L
+
+    override fun readAt(
+        offset: Long,
+        destination: ByteArray,
+        destinationOffset: Int,
+        byteCount: Int,
+    ): Int {
+        lifecycle.checkOpen(path)
+        requireOffset(offset)
+        requireSlice(destination.size, destinationOffset, byteCount)
+        return 0
+    }
+
+    override fun writeAt(
+        offset: Long,
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        lifecycle.checkOpen(path)
+        require(mode != MemoryMapMode.READ_ONLY) {
+            "Cannot write through a read-only mapping for $path"
+        }
+        requireOffset(offset)
+        requireSlice(source.size, sourceOffset, byteCount)
+        return 0
+    }
+
+    override fun window(
+        offset: Long,
+        length: Long,
+    ): MemoryMappedWindow {
+        lifecycle.checkOpen(path)
+        val windowLength = mappedWindowLength(this.length, offset, length)
+        return EmptyMemoryMappedWindow(
+            path = path,
+            mode = mode,
+            offset = this.offset + offset,
+            length = windowLength,
+            lifecycle = lifecycle,
+        )
+    }
+
+    override fun sync() {
+        lifecycle.checkOpen(path)
+    }
+
+    override fun close() {
+        lifecycle.close()
+    }
+}
+
+internal class EmptyMemoryMappedWindow(
+    override val path: Path,
+    override val mode: MemoryMapMode,
+    override val offset: Long,
+    override val length: Long,
+    private val lifecycle: MemoryMapLifecycleState,
+) : MemoryMappedWindow {
+    override fun getByte(offset: Long): Byte {
+        lifecycle.checkOpen(path, "Mapped window")
+        requireWindowOffset(length, offset)
+        error("Unreachable")
+    }
+
+    override fun setByte(
+        offset: Long,
+        value: Byte,
+    ) {
+        lifecycle.checkOpen(path, "Mapped window")
+        require(mode != MemoryMapMode.READ_ONLY) {
+            "Cannot write through a read-only mapped window for $path"
+        }
+        requireWindowOffset(length, offset)
+    }
+
+    override fun readInto(
+        destination: ByteArray,
+        destinationOffset: Int,
+        sourceOffset: Long,
+        byteCount: Int,
+    ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
+        requireSlice(destination.size, destinationOffset, byteCount)
+        requireWindowSlice(length, sourceOffset, byteCount)
+        return 0
+    }
+
+    override fun writeFrom(
+        source: ByteArray,
+        sourceOffset: Int,
+        destinationOffset: Long,
+        byteCount: Int,
+    ): Int {
+        lifecycle.checkOpen(path, "Mapped window")
+        require(mode != MemoryMapMode.READ_ONLY) {
+            "Cannot write through a read-only mapped window for $path"
+        }
+        requireSlice(source.size, sourceOffset, byteCount)
+        requireWindowSlice(length, destinationOffset, byteCount)
+        return 0
+    }
+}
+
 internal class HandleLifecycleState {
     private var closed: Boolean = false
 
@@ -1064,8 +3665,13 @@ internal class HandleLifecycleState {
         path: Path,
         label: String = "File handle",
     ) {
-        check(!closed) {
-            "$label is already closed for $path"
+        if (closed) {
+            throw FilesystemException(
+                "$label is already closed for $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "closed",
+            )
         }
     }
 
@@ -1076,6 +3682,16 @@ internal class HandleLifecycleState {
         closed = true
         return true
     }
+}
+
+internal inline fun closeHandleFailClosed(
+    lifecycle: HandleLifecycleState,
+    closeAction: () -> Unit,
+) {
+    if (!lifecycle.close()) {
+        return
+    }
+    closeAction()
 }
 
 internal fun checkedRangeEnd(
@@ -1089,6 +3705,23 @@ internal fun checkedRangeEnd(
         "$label offset=$offset length=$length overflows Long"
     }
     return offset + length
+}
+
+internal fun requireExactRead(
+    path: Path,
+    operation: String,
+    offset: Long,
+    expected: Int,
+    actual: Int,
+) {
+    if (actual != expected) {
+        throw FilesystemException(
+            "Short read for $path at offset $offset: expected $expected bytes, got $actual",
+            path = path,
+            code = FilesystemErrorCode.IO,
+            operation = operation,
+        )
+    }
 }
 
 internal fun prepareFileMapping(
@@ -1112,6 +3745,39 @@ internal fun prepareFileMapping(
             }
     }
     return endExclusive
+}
+
+internal fun emptyFileMappingOrNull(
+    handle: FileHandle,
+    offset: Long,
+    length: Long,
+    mode: MemoryMapMode,
+): MemoryMappedRegion? {
+    requireOffset(offset)
+    requireLength(length)
+    if (length != 0L) {
+        return null
+    }
+
+    val currentSize = handle.size()
+    when (mode) {
+        MemoryMapMode.READ_ONLY,
+        MemoryMapMode.PRIVATE,
+            -> require(offset <= currentSize) {
+                "mapped range offset=$offset length=$length extends past EOF for ${handle.path} with size $currentSize"
+            }
+
+        MemoryMapMode.READ_WRITE ->
+            if (offset > currentSize) {
+                handle.truncate(offset)
+            }
+    }
+
+    return EmptyMemoryMappedRegion(
+        path = handle.path,
+        mode = mode,
+        offset = offset,
+    )
 }
 
 internal fun mappedWindowLength(
@@ -1240,13 +3906,51 @@ internal fun defaultReplaceTempPrefixPathString(
     explicitPrefix: String?,
 ): String = explicitPrefix ?: ".${fileNameOfPathString(target).ifEmpty { "replace" }}."
 
+internal fun effectivePathForFollowPolicy(
+    path: Path,
+    followSymlinks: Boolean,
+): Path = effectivePathForSymlinkPolicy(path, symlinkPolicy(followSymlinks))
+
+internal fun effectivePathForSymlinkPolicy(
+    path: Path,
+    symlinkPolicy: SymlinkPolicy,
+): Path =
+    if (symlinkPolicy.followsFinalComponent) {
+        path
+    } else {
+        normalizeNofollowPath(path)
+    }
+
 internal fun normalizeNofollowPath(path: Path): Path {
-    val normalized = trimTrailingSeparators(path.toString())
+    val normalized = normalizeNofollowPathString(path.toString())
     return if (normalized == path.toString()) {
         path
     } else {
         Path(normalized)
     }
+}
+
+internal fun normalizeNofollowPathString(path: String): String {
+    var normalized = trimTrailingSeparators(path)
+    while (normalized != "." && normalized != "..") {
+        if (normalized.isEmpty()) {
+            return normalized
+        }
+        val rootLength = pathRootLength(normalized)
+        val separatorIndex = lastSeparatorIndex(normalized)
+        val segmentStart = if (separatorIndex < rootLength) rootLength else separatorIndex + 1
+        if (segmentStart >= normalized.length || normalized.substring(segmentStart) != ".") {
+            return normalized
+        }
+        normalized =
+            if (segmentStart == rootLength && rootLength > 0) {
+                normalized.substring(0, rootLength)
+            } else {
+                normalized.substring(0, segmentStart - 1)
+            }
+        normalized = if (normalized.isEmpty()) "." else trimTrailingSeparators(normalized)
+    }
+    return normalized
 }
 
 internal fun childOf(
@@ -1256,6 +3960,9 @@ internal fun childOf(
     val base = parent.toString()
     val style = lexicalPathStyle(base)
     if (base.isEmpty() || endsWithPathSeparator(base, style)) {
+        return Path(base + child)
+    }
+    if (style == LexicalPathStyle.WINDOWS && pathRootLength(base) == 2 && base.length == 2 && base[1] == ':') {
         return Path(base + child)
     }
     return Path(base + preferredSeparator(style) + child)
@@ -1394,15 +4101,40 @@ private fun createDirectoriesImpl(path: Path) {
         }
 }
 
+private fun listEachImpl(
+    path: Path,
+    options: ListOptions,
+    visitor: (Path) -> Unit,
+) {
+    val listingPath = effectivePathForSymlinkPolicy(path, options.symlinkPolicy)
+    val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
+    when {
+        !metadata.exists ->
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = "list",
+            )
+        !metadata.isDirectory ->
+            throw FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = "list",
+            )
+    }
+    PlatformFilesystem.listEach(listingPath, visitor)
+}
+
 private fun deleteImpl(
     path: Path,
-    recursive: Boolean,
-    ignoreMissing: Boolean,
+    options: DeleteOptions,
 ) {
-    val nofollowPath = normalizeNofollowPath(path)
-    val metadata = Filesystem.stat(nofollowPath, followSymlinks = false)
+    val targetPath = effectivePathForSymlinkPolicy(path, options.traversal.symlinkPolicy)
+    val metadata = Filesystem.stat(targetPath, followSymlinks = options.traversal.followSymlinks)
     if (!metadata.exists) {
-        if (ignoreMissing) {
+        if (options.ignoreMissing) {
             return
         }
         throw FilesystemException(
@@ -1412,20 +4144,47 @@ private fun deleteImpl(
         )
     }
 
-    if (recursive && metadata.isDirectory) {
-        Filesystem.walkSequence(nofollowPath)
-            .toList()
-            .asReversed()
-            .forEach { current ->
-                PlatformFilesystem.deleteLeaf(current, ignoreMissing = false)
+    if (options.recursive && metadata.isDirectory) {
+        val visitedDirectories =
+            if (options.traversal.followSymlinks) {
+                HashSet<FileIdentity>()
+            } else {
+                null
             }
+        val pending = ArrayDeque<Pair<Path, Boolean>>()
+        pending.addLast(targetPath to false)
+
+        while (pending.isNotEmpty()) {
+            val (current, entered) = pending.removeLast()
+            val currentMetadata = Filesystem.stat(current, followSymlinks = options.traversal.followSymlinks)
+            if (!currentMetadata.exists) {
+                continue
+            }
+
+            if (!entered && currentMetadata.isDirectory) {
+                if (visitedDirectories != null) {
+                    val identity = currentMetadata.fileIdentity
+                    if (identity != null && !visitedDirectories.add(identity)) {
+                        PlatformFilesystem.deleteLeaf(current, ignoreMissing = false)
+                        continue
+                    }
+                }
+                pending.addLast(current to true)
+                Filesystem.listEach(current, ListOptions(options.traversal.symlinkPolicy)) { child ->
+                    pending.addLast(child to false)
+                }
+                continue
+            }
+
+            PlatformFilesystem.deleteLeaf(current, ignoreMissing = false)
+        }
         return
     }
 
-    PlatformFilesystem.deleteLeaf(nofollowPath, ignoreMissing = false)
+    PlatformFilesystem.deleteLeaf(targetPath, ignoreMissing = false)
 }
 
-private fun readFullyAtImpl(
+private fun readUpToAtImpl(
     handle: ReadableFileHandle,
     offset: Long,
     destination: ByteArray,
@@ -1453,7 +4212,7 @@ private fun readFullyAtImpl(
 }
 
 private fun writeFullyAtImpl(
-    handle: FileHandle,
+    handle: WritableFileHandle,
     offset: Long,
     source: ByteArray,
     sourceOffset: Int,
@@ -1479,7 +4238,7 @@ private fun writeFullyAtImpl(
     return currentTotal
 }
 
-private fun readMappedFullyAtImpl(
+private fun readMappedUpToAtImpl(
     region: ReadableMemoryMappedRegion,
     offset: Long,
     destination: ByteArray,
@@ -1543,25 +4302,45 @@ private fun isRootPath(path: Path): Boolean {
     return normalized.isNotEmpty() && normalized.length == pathRootLength(normalized)
 }
 
-private fun walkSequenceImpl(path: Path): Sequence<Path> =
+private fun walkSequenceImpl(
+    path: Path,
+    options: TraversalOptions,
+): Sequence<Path> =
     sequence {
-        val rootPath = normalizeNofollowPath(path)
-        val root = Filesystem.stat(rootPath, followSymlinks = false)
+        val rootPath = effectivePathForSymlinkPolicy(path, options.symlinkPolicy)
+        val root = Filesystem.stat(rootPath, followSymlinks = options.followSymlinks)
         if (!root.exists) {
             return@sequence
         }
 
-        val pending = ArrayDeque<Path>()
-        pending.addLast(rootPath)
+        val visitedDirectories =
+            if (options.followSymlinks) {
+                HashSet<FileIdentity>()
+            } else {
+                null
+            }
+        val pending = ArrayDeque<Pair<Path, Int>>()
+        pending.addLast(rootPath to 0)
 
         while (pending.isNotEmpty()) {
-            val current = pending.removeLast()
+            val (current, depth) = pending.removeLast()
+            val metadata = Filesystem.stat(current, followSymlinks = options.followSymlinks)
             yield(current)
 
-            if (Filesystem.stat(current, followSymlinks = false).isDirectory) {
-                Filesystem.list(current)
+            if (depth >= options.maxDepth) {
+                continue
+            }
+
+            if (metadata.isDirectory) {
+                if (visitedDirectories != null) {
+                    val identity = metadata.fileIdentity
+                    if (identity != null && !visitedDirectories.add(identity)) {
+                        continue
+                    }
+                }
+                Filesystem.list(current, ListOptions(options.symlinkPolicy))
                     .asReversed()
-                    .forEach { child -> pending.addLast(child) }
+                    .forEach { child -> pending.addLast(child to (depth + 1)) }
             }
         }
     }

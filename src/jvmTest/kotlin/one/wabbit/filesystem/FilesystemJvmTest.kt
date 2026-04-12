@@ -4,6 +4,13 @@ import java.nio.MappedByteBuffer
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.FileSystemException
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -12,9 +19,29 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.io.files.Path
 
 class FilesystemJvmTest {
+    @Test
+    fun localFileSystemCanBeUsedThroughFileSystemInterface() {
+        val fileSystem: FileSystem = LocalFileSystem
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-interface-")
+        try {
+            val nestedDir = Path(tempDir.resolve("world").resolve("region").toString())
+            val file = Path(tempDir.resolve("world").resolve("region").resolve("r.0.0.mca").toString())
+
+            fileSystem.createDirectories(nestedDir)
+            fileSystem.writeAllBytes(file, "interface-backed".encodeToByteArray())
+
+            assertContentEquals("interface-backed".encodeToByteArray(), fileSystem.readAllBytes(file))
+            assertTrue(fileSystem.stat(file).isRegularFile)
+            assertTrue(fileSystem.exists(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun positionalIoUsesLongOffsetsAndTruncate() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-io-")
@@ -33,13 +60,36 @@ class FilesystemJvmTest {
                 val headerRead = ByteArray(header.size)
                 val payloadRead = ByteArray(payload.size)
 
-                assertEquals(header.size, handle.readFullyAt(0L, headerRead))
-                assertEquals(payload.size, handle.readFullyAt(8192L, payloadRead))
+                assertEquals(header.size, handle.readUpToAt(0L, headerRead))
+                assertEquals(payload.size, handle.readUpToAt(8192L, payloadRead))
                 assertContentEquals(header, headerRead)
                 assertContentEquals(payload, payloadRead)
 
                 handle.truncate(4096L)
                 assertEquals(4096L, handle.size())
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun truncateCanGrowJvmFilesToAnExactLength() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-truncate-grow-")
+        try {
+            val file = Path(tempDir.resolve("region").resolve("r.0.1.mca").toString())
+            Filesystem.createDirectories(Path(tempDir.resolve("region").toString()))
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.truncate(1_048_576L)
+                assertEquals(1_048_576L, handle.size())
+
+                val lastByte = ByteArray(1)
+                assertEquals(1, handle.readUpToAt(1_048_575L, lastByte))
+                assertEquals(0, lastByte[0].toInt())
+
+                handle.truncate(4_096L)
+                assertEquals(4_096L, handle.size())
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -74,6 +124,193 @@ class FilesystemJvmTest {
             assertTrue(metadata.exists)
             assertTrue(metadata.isRegularFile)
             assertEquals("v2-updated".length.toLong(), metadata.size)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createTempDirectoryCreatesUniqueDirectoryUnderRequestedParent() {
+        val parent = Files.createTempDirectory("kotlin-filesystem-tempdir-parent-")
+        try {
+            val first = Filesystem.createTempDirectory(Path(parent.toString()), prefix = "region-", suffix = ".tmp")
+            val second = Filesystem.createTempDirectory(Path(parent.toString()), prefix = "region-", suffix = ".tmp")
+
+            assertTrue(Filesystem.stat(first).isDirectory)
+            assertTrue(Filesystem.stat(second).isDirectory)
+            assertTrue(first.toString().startsWith(parent.toString()))
+            assertTrue(second.toString().startsWith(parent.toString()))
+            assertTrue(first.toString() != second.toString())
+            assertTrue(fileNameOf(first).startsWith("region-"))
+            assertTrue(fileNameOf(first).endsWith(".tmp"))
+        } finally {
+            parent.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tempApisRejectPathEscapingPrefixesAndSuffixes() {
+        val parent = Files.createTempDirectory("kotlin-filesystem-tempdir-invalid-")
+        try {
+            val parentPath = Path(parent.toString())
+
+            assertFailsWith<IllegalArgumentException> {
+                Filesystem.createTempFile(parentPath, prefix = "../evil-", suffix = ".tmp")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                Filesystem.createTempFile(parentPath, prefix = "safe-", suffix = "subdir/")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                Filesystem.createTempDirectory(parentPath, prefix = "C:escape", suffix = "")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                Filesystem.createTempDirectory(parentPath, prefix = ".tmp-", suffix = "..")
+            }
+        } finally {
+            parent.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun symlinkApisCanCreateAndReadBackRelativeTargets() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-symlink-api-")
+        try {
+            val target = tempDir.resolve("target.bin")
+            val link = tempDir.resolve("target-link.bin")
+            Files.writeString(target, "symlink-target")
+
+            Filesystem.createSymbolicLink(Path(link.toString()), Path("target.bin"))
+
+            assertEquals(Path("target.bin"), Filesystem.readLink(Path(link.toString())))
+            val noFollow = Filesystem.stat(Path(link.toString()), followSymlinks = false)
+            assertTrue(noFollow.isSymbolicLink)
+            assertNull(noFollow.size)
+            assertTrue(Filesystem.stat(Path(link.toString()), followSymlinks = true).isRegularFile)
+        } catch (_: UnsupportedOperationException) {
+            return
+        } catch (_: FileSystemException) {
+            return
+        } catch (_: SecurityException) {
+            return
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hardLinkApiCreatesSecondPathToSameData() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-hardlink-api-")
+        try {
+            val original = Path(tempDir.resolve("original.bin").toString())
+            val linked = Path(tempDir.resolve("linked.bin").toString())
+            Filesystem.atomicReplaceBytes(original, "hard-link".encodeToByteArray())
+
+            Filesystem.createHardLink(linked, original)
+
+            Filesystem.openReadOnly(linked).use { handle ->
+                val bytes = ByteArray("hard-link".length)
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                assertEquals("hard-link", bytes.decodeToString())
+            }
+
+            Filesystem.openReadWrite(original).use { handle ->
+                val bytes = "updated-link".encodeToByteArray()
+                handle.writeFullyAt(0L, bytes)
+                handle.truncate(bytes.size.toLong())
+            }
+
+            Filesystem.openReadOnly(linked).use { handle ->
+                val bytes = ByteArray("updated-link".length)
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                assertEquals("updated-link", bytes.decodeToString())
+            }
+        } catch (_: UnsupportedOperationException) {
+            return
+        } catch (_: FileSystemException) {
+            return
+        } catch (_: SecurityException) {
+            return
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sameFileDetectsHardLinksAndDifferentFiles() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-same-file-")
+        try {
+            val original = Path(tempDir.resolve("original.bin").toString())
+            val linked = Path(tempDir.resolve("linked.bin").toString())
+            val different = Path(tempDir.resolve("different.bin").toString())
+            Filesystem.writeAllBytes(original, "same-file".encodeToByteArray())
+            Filesystem.writeAllBytes(different, "same-file".encodeToByteArray())
+
+            try {
+                Filesystem.createHardLink(linked, original)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            assertTrue(Filesystem.sameFile(original, linked))
+            assertTrue(Filesystem.sameFile(original, linked, followSymlinks = false))
+            assertFalse(Filesystem.sameFile(original, different))
+            assertFalse(Filesystem.sameFile(original, Path(tempDir.resolve("missing.bin").toString())))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sameFileRespectsFollowSymlinksPolicy() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-same-file-symlink-")
+        try {
+            val target = tempDir.resolve("target.bin")
+            val link = tempDir.resolve("target-link.bin")
+            Files.writeString(target, "same-file-target")
+
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val targetPath = Path(target.toString())
+            val linkPath = Path(link.toString())
+            assertTrue(Filesystem.sameFile(linkPath, targetPath))
+            assertFalse(Filesystem.sameFile(linkPath, targetPath, followSymlinks = false))
+            assertTrue(Filesystem.sameFile(linkPath, linkPath, followSymlinks = false))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveFailureCarriesBothSourceAndTargetPaths() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-move-failure-")
+        try {
+            val source = Path(tempDir.resolve("source.tmp").toString())
+            val target = Path(tempDir.resolve("target.tmp").toString())
+            Filesystem.atomicReplaceBytes(source, "source-data".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(target, "target-data".encodeToByteArray())
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.move(source, target, replaceExisting = false, atomic = false)
+                }
+
+            assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
+            assertEquals(source, error.path)
+            assertEquals(target, error.targetPath)
+            assertTrue(error.message.orEmpty().contains(source.toString()))
+            assertTrue(error.message.orEmpty().contains(target.toString()))
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -120,6 +357,7 @@ class FilesystemJvmTest {
     fun windowsStylePathsPreserveBackslashJoinsAndDriveRelativePrefixes() {
         assertEquals("C:\\tmp\\child", childOf(Path("C:\\tmp"), "child").toString())
         assertEquals("\\\\server\\share\\child", childOf(Path("\\\\server\\share"), "child").toString())
+        assertEquals("C:bar", childOf(Path("C:"), "bar").toString())
         assertEquals("C:", parentPathString("C:foo"))
         assertEquals("foo", fileNameOfPathString("C:foo"))
         assertEquals(".foo.", defaultReplaceTempPrefixPathString("C:foo", explicitPrefix = null))
@@ -152,6 +390,89 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun createDirectoryIsStrictWhileCreateDirectoriesRemainsIdempotent() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-create-directory-strict-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+
+            Filesystem.createDirectory(regionDir)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.createDirectory(regionDir)
+                }
+
+            assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
+            assertEquals("mkdir", error.operation)
+            assertEquals(regionDir, error.path)
+
+            Filesystem.createDirectories(regionDir)
+            assertTrue(Filesystem.stat(regionDir).isDirectory)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createDirectoryRejectsExistingDirectorySymlink() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-create-directory-symlink-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.createDirectory(Path(link.toString()))
+                }
+
+            assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
+            assertEquals("mkdir", error.operation)
+            assertEquals(Path(link.toString()), error.path)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun directoryListingExposesStreamingAndSortedHelpers() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-listing-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+            val first = Path(tempDir.resolve("region").resolve("r.10.-2.mca").toString())
+            val second = Path(tempDir.resolve("region").resolve("r.2.3.mca").toString())
+
+            Filesystem.createDirectories(regionDir)
+            Filesystem.atomicReplaceBytes(second, "second".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(first, "first".encodeToByteArray())
+
+            val streamed = mutableListOf<String>()
+            Filesystem.listEach(regionDir) { streamed += it.toString() }
+
+            assertEquals(setOf(first.toString(), second.toString()), streamed.toSet())
+            assertEquals(
+                listOf(first.toString(), second.toString()).sorted(),
+                Filesystem.listSorted(regionDir).map { it.toString() },
+            )
+            assertEquals(
+                setOf(first.toString(), second.toString()),
+                Filesystem.list(regionDir).map { it.toString() }.toSet(),
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun statAndExistsTreatNotDirectoryPathsAsMissing() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-enotdir-")
         try {
@@ -164,6 +485,454 @@ class FilesystemJvmTest {
             assertFalse(metadata.exists)
             assertEquals(EntryType.MISSING, metadata.type)
             assertFalse(Filesystem.exists(child))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openWriteOnlyReturnsWritableHandleAndWrites() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-write-only-")
+        try {
+            val file = Path(tempDir.resolve("r.3.4.mca").toString())
+            val handle: WritableFileHandle = Filesystem.openWriteOnly(file, create = true, truncateExisting = true)
+            handle.use {
+                val payload = "write-only".encodeToByteArray()
+                assertEquals(payload.size, it.writeFullyAt(0L, payload))
+                it.truncate(payload.size.toLong())
+                it.sync(SyncMode.FULL)
+            }
+
+            Filesystem.openReadOnly(file).use { verify ->
+                val bytes = ByteArray("write-only".length)
+                assertEquals(bytes.size, verify.readUpToAt(0L, bytes))
+                assertEquals("write-only", bytes.decodeToString())
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wholeFileConvenienceReadAndWriteApisWork() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-whole-file-")
+        try {
+            val file = Path(tempDir.resolve("region").resolve("r.3.5.mca").toString())
+
+            Filesystem.writeAllBytes(
+                path = file,
+                bytes = "payload-v1".encodeToByteArray(),
+                createParentDirectories = true,
+            )
+            assertEquals("payload-v1", Filesystem.readAllBytes(file).decodeToString())
+
+            Filesystem.writeAllBytes(file, "v2".encodeToByteArray())
+            assertEquals("v2", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun appendConvenienceApisAppendAtCurrentEndOfFile() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-append-")
+        try {
+            val file = Path(tempDir.resolve("r.3.6.mca").toString())
+            Filesystem.writeAllBytes(file, "hello".encodeToByteArray())
+
+            Filesystem.openAppend(file).use { handle ->
+                assertEquals(5L, handle.append(", ".encodeToByteArray()))
+                assertEquals(7L, handle.append("world".encodeToByteArray()))
+            }
+            assertEquals(12L, Filesystem.appendBytes(file, "!".encodeToByteArray()))
+
+            assertEquals("hello, world!", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicAppendApisUseProviderAppendMode() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-atomic-append-")
+        try {
+            val file = Path(tempDir.resolve("r.3.7.mca").toString())
+            Filesystem.writeAllBytes(file, "a".encodeToByteArray())
+
+            Filesystem.openAtomicAppend(file).use { handle ->
+                assertEquals(1L, handle.size())
+                assertEquals(2, handle.append("bc".encodeToByteArray()))
+                handle.sync(SyncMode.DATA)
+            }
+            assertEquals(1, Filesystem.appendBytesAtomically(file, "d".encodeToByteArray()))
+
+            assertEquals("abcd", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openAtomicAppendReportsItsOwnOperationForDirectoryFailures() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-atomic-append-dir-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+            Filesystem.createDirectories(regionDir)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openAtomicAppend(regionDir)
+                }
+
+            assertEquals(FilesystemErrorCode.IS_DIRECTORY, error.code)
+            assertEquals("open-atomic-append", error.operation)
+            assertEquals(regionDir, error.path)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyConvenienceCopiesBytesAndHonorsReplaceExisting() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-")
+        try {
+            val source = Path(tempDir.resolve("source.mca").toString())
+            val target = Path(tempDir.resolve("target.mca").toString())
+            val payload = "copied-payload".repeat(64).encodeToByteArray()
+            Filesystem.writeAllBytes(source, payload)
+
+            val copied = Filesystem.copy(source, target)
+            assertEquals(payload.size.toLong(), copied)
+            assertContentEquals(payload, Filesystem.readAllBytes(target))
+
+            val alreadyExists =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(source, target)
+                }
+            assertEquals(FilesystemErrorCode.ALREADY_EXISTS, alreadyExists.code)
+
+            Filesystem.writeAllBytes(source, "replacement".encodeToByteArray())
+            val replaced = Filesystem.copy(source, target, replaceExisting = true)
+            assertEquals("replacement".length.toLong(), replaced)
+            assertEquals("replacement", Filesystem.readAllBytes(target).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyOptionsCanPreservePermissionsAndTimestamps() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-metadata-")
+        try {
+            val source = tempDir.resolve("source.bin")
+            val target = Path(tempDir.resolve("target.bin").toString())
+            Files.writeString(source, "copy-with-metadata")
+
+            val sourceTime = FileTime.fromMillis(1_700_000_000_000L)
+            Files.getFileAttributeView(source, java.nio.file.attribute.BasicFileAttributeView::class.java)
+                ?.setTimes(sourceTime, sourceTime, sourceTime)
+
+            val sourcePosixView = Files.getFileAttributeView(source, PosixFileAttributeView::class.java)
+            val sourcePermissions =
+                if (sourcePosixView != null) {
+                    val permissions =
+                        setOf(
+                            PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_WRITE,
+                            PosixFilePermission.GROUP_READ,
+                        )
+                    Files.setPosixFilePermissions(source, permissions)
+                    permissions
+                } else {
+                    null
+                }
+
+            Filesystem.copy(
+                source = Path(source.toString()),
+                target = target,
+                options = CopyOptions(preservePermissions = true, preserveTimestamps = true),
+            )
+
+            assertEquals("copy-with-metadata", Filesystem.readAllBytes(target).decodeToString())
+            assertEquals(sourceTime.toMillis(), Files.getLastModifiedTime(java.nio.file.Path.of(target.toString())).toMillis())
+            if (sourcePermissions != null) {
+                assertEquals(sourcePermissions, Files.getPosixFilePermissions(java.nio.file.Path.of(target.toString())))
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyPreservesMetadataFromFollowedSourceSymlink() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-followed-source-symlink-")
+        try {
+            val source = tempDir.resolve("source.bin")
+            val sourceLink = tempDir.resolve("source-link.bin")
+            val target = tempDir.resolve("target.bin")
+            Files.writeString(source, "copy-through-link")
+
+            val sourceTime = FileTime.fromMillis(1_700_000_111_000L)
+            Files.getFileAttributeView(source, java.nio.file.attribute.BasicFileAttributeView::class.java)
+                ?.setTimes(sourceTime, sourceTime, sourceTime)
+
+            try {
+                Files.createSymbolicLink(sourceLink, source.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.copy(
+                source = Path(sourceLink.toString()),
+                target = Path(target.toString()),
+                options =
+                    CopyOptions(
+                        preserveTimestamps = true,
+                        sourceSymlinkPolicy = SymlinkPolicy.Follow,
+                    ),
+            )
+
+            assertEquals("copy-through-link", Files.readString(target))
+            assertEquals(sourceTime.toMillis(), Files.getLastModifiedTime(target).toMillis())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyCanCopySymbolicLinkItself() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-link-itself-")
+        try {
+            val source = tempDir.resolve("source.bin")
+            val sourceLink = tempDir.resolve("source-link.bin")
+            val copiedLink = tempDir.resolve("copied-link.bin")
+            Files.writeString(source, "copy-link-itself")
+
+            try {
+                Files.createSymbolicLink(sourceLink, source.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val copied =
+                Filesystem.copy(
+                    source = Path(sourceLink.toString()),
+                    target = Path(copiedLink.toString()),
+                    options = CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself),
+                )
+
+            assertEquals(0L, copied)
+            assertTrue(Files.isSymbolicLink(copiedLink))
+            assertEquals(Path(source.fileName.toString()), Filesystem.readLink(Path(copiedLink.toString())))
+            assertEquals(
+                "copy-link-itself",
+                Filesystem.readAllBytes(Path(copiedLink.toString()), symlinkPolicy = SymlinkPolicy.Follow).decodeToString(),
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyRejectsSameFileAliasesBeforeReplaceExistingCanTruncateSource() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-same-file-")
+        try {
+            val source = Path(tempDir.resolve("source.mca").toString())
+            val linked = Path(tempDir.resolve("linked.mca").toString())
+            val alias = Path(tempDir.resolve("nested").resolve("..").resolve("source.mca").toString())
+            Files.createDirectories(tempDir.resolve("nested"))
+            Filesystem.writeAllBytes(source, "original-source".encodeToByteArray())
+
+            try {
+                Filesystem.createHardLink(linked, source)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val hardLinkError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(source, linked, replaceExisting = true)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, hardLinkError.code)
+
+            val normalizedAliasError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(source, alias, replaceExisting = true)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, normalizedAliasError.code)
+
+            assertEquals("original-source", Filesystem.readAllBytes(source).decodeToString())
+            assertEquals("original-source", Filesystem.readAllBytes(linked).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyRejectsFollowedTargetSymlinkToSourceBeforeTruncation() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-symlink-target-")
+        try {
+            val source = tempDir.resolve("source.mca")
+            val targetLink = tempDir.resolve("target-link.mca")
+            Files.writeString(source, "source-through-link")
+
+            try {
+                Files.createSymbolicLink(targetLink, source.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(
+                        source = Path(source.toString()),
+                        target = Path(targetLink.toString()),
+                        replaceExisting = true,
+                        targetSymlinkPolicy = SymlinkPolicy.Follow,
+                    )
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("source-through-link", Files.readString(source))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openModesRejectDirectoryTargets() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-open-dir-")
+        try {
+            val dir = Path(tempDir.resolve("region").toString())
+            Filesystem.createDirectories(dir)
+
+            val readOnly =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(dir)
+                }
+            assertEquals(FilesystemErrorCode.IS_DIRECTORY, readOnly.code)
+
+            val writeOnly =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openWriteOnly(dir)
+                }
+            assertEquals(FilesystemErrorCode.IS_DIRECTORY, writeOnly.code)
+
+            val readWrite =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadWrite(dir)
+                }
+            assertEquals(FilesystemErrorCode.IS_DIRECTORY, readWrite.code)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun directoryHandleListsRelativeEntriesAndOpensChildren() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+            val regionFile = Path(tempDir.resolve("region").resolve("r.0.0.mca").toString())
+            val nestedDir = Path(tempDir.resolve("region").resolve("nested").toString())
+            val nestedFile = Path(tempDir.resolve("region").resolve("nested").resolve("r.0.1.mca").toString())
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.writeAllBytes(regionFile, "region-0".encodeToByteArray())
+            Filesystem.writeAllBytes(nestedFile, "region-1".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("region-0".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("region-0", bytes.decodeToString())
+                }
+
+                directory.openDirectory(Path("nested")).use { nested ->
+                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                        val bytes = ByteArray("region-1".length)
+                        assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                        assertEquals("region-1", bytes.decodeToString())
+                    }
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun directoryHandleRejectsNestedOrEscapingEntryNames() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-invalid-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+            Filesystem.createDirectories(regionDir)
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertFailsWith<IllegalArgumentException> {
+                    directory.stat(Path("nested/child"))
+                }
+                assertFailsWith<IllegalArgumentException> {
+                    directory.stat(Path(".."))
+                }
+                assertFailsWith<IllegalArgumentException> {
+                    directory.openReadOnly(Path("."))
+                }
+                assertFailsWith<IllegalArgumentException> {
+                    directory.openDirectory(Path("C:escape"))
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openDirectoryCanRefuseFinalPathSymlinkTraversal() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-open-dir-nofollow-")
+        try {
+            val realDir = tempDir.resolve("real-region")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(realDir)
+            Files.writeString(realDir.resolve("r.0.0.mca"), "directory-target")
+            try {
+                Files.createSymbolicLink(link, realDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.openDirectory(Path(link.toString()), followSymlinks = true).use { directory ->
+                assertEquals(listOf(Path("r.0.0.mca")), directory.listSorted())
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openDirectory(Path(link.toString()), followSymlinks = false)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("open-directory", error.operation)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -187,11 +956,390 @@ class FilesystemJvmTest {
 
             val linkPath = Path(link.toString())
             assertTrue(Filesystem.exists(linkPath))
+            assertTrue(Filesystem.exists(linkPath, followSymlinks = false))
+            assertFalse(Filesystem.exists(linkPath, followSymlinks = true))
             assertTrue(Filesystem.stat(linkPath, followSymlinks = false).isSymbolicLink)
             assertEquals(EntryType.MISSING, Filesystem.stat(linkPath, followSymlinks = true).type)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun openCanRefuseFinalPathSymlinkTraversal() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-open-nofollow-")
+        try {
+            val target = tempDir.resolve("target.dat")
+            val link = tempDir.resolve("target-link.dat")
+            Files.writeString(target, "followed")
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val followedPath = Path(link.toString())
+            Filesystem.openReadOnly(followedPath).use { handle ->
+                val bytes = ByteArray("followed".length)
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                assertEquals("followed", bytes.decodeToString())
+            }
+
+            val noFollowError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(followedPath, followSymlinks = false)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, noFollowError.code)
+            assertEquals("open", noFollowError.operation)
+
+            val createNoFollowError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openWriteOnly(
+                        followedPath,
+                        create = true,
+                        truncateExisting = true,
+                        followSymlinks = false,
+                    )
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, createNoFollowError.code)
+            assertEquals("open", createNoFollowError.operation)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bestEffortNoSymlinkOpenRejectsSymlinkInAncestorPath() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-open-best-effort-")
+        try {
+            val realDir = tempDir.resolve("real-region")
+            val aliasedDir = tempDir.resolve("aliased-region")
+            val child = realDir.resolve("r.0.0.mca")
+            Files.createDirectories(realDir)
+            Files.writeString(child, "through-ancestor-link")
+            try {
+                Files.createSymbolicLink(aliasedDir, realDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val linkedChild = Path(aliasedDir.resolve("r.0.0.mca").toString())
+            Filesystem.openReadOnly(linkedChild).use { handle ->
+                assertEquals("through-ancestor-link".length, handle.readBytesAt(0L, "through-ancestor-link".length).size)
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnlyBestEffortNoSymlinks(linkedChild)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nofollowNormalizesTerminalSeparatorAndDotVariantsForFileSymlinks() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-open-nofollow-variants-")
+        try {
+            val target = tempDir.resolve("target.dat")
+            val link = tempDir.resolve("target-link.dat")
+            Files.writeString(target, "followed")
+            try {
+                Files.createSymbolicLink(link, target.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val linkPath = Path(link.toString())
+            val dottedPath = Path("${link}${java.io.File.separator}.")
+
+            assertTrue(Filesystem.stat(dottedPath, followSymlinks = false).isSymbolicLink)
+            assertTrue(Filesystem.exists(dottedPath, followSymlinks = false))
+            assertTrue(Filesystem.sameFile(linkPath, dottedPath, followSymlinks = false))
+
+            val noFollowError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(dottedPath, followSymlinks = false)
+                }
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, noFollowError.code)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun traversalOptionsMakeSymlinkHandlingExplicit() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-symlink-policy-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val targetFile = targetDir.resolve("r.0.0.mca")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            Files.writeString(targetFile, "target-child")
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val linkPath = Path(link.toString())
+            val noFollowError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.list(linkPath, ListOptions(followSymlinks = false))
+                }
+            assertEquals(FilesystemErrorCode.NOT_DIRECTORY, noFollowError.code)
+
+            val listed = Filesystem.list(linkPath, ListOptions(followSymlinks = true)).map { it.toString() }
+            assertEquals(listOf(Path(link.resolve("r.0.0.mca").toString()).toString()), listed)
+
+            val shallowWalk =
+                Filesystem
+                    .walkSequence(linkPath, TraversalOptions(followSymlinks = true, maxDepth = 0))
+                    .map { it.toString() }
+                    .toList()
+            assertEquals(listOf(linkPath.toString()), shallowWalk)
+
+            val followedWalk =
+                Filesystem
+                    .walkSequence(linkPath, TraversalOptions(followSymlinks = true))
+                    .map { it.toString() }
+                    .toList()
+            assertEquals(
+                listOf(
+                    linkPath.toString(),
+                    Path(link.resolve("r.0.0.mca").toString()).toString(),
+                ),
+                followedWalk,
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun symlinkDefaultsAreConsistentlyNoFollow() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-symlink-defaults-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val targetFile = targetDir.resolve("r.0.0.mca")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            Files.writeString(targetFile, "target-child")
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val linkPath = Path(link.toString())
+
+            assertTrue(Filesystem.exists(linkPath))
+            assertTrue(Filesystem.stat(linkPath).isSymbolicLink)
+
+            val listError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.list(linkPath)
+                }
+            assertEquals(FilesystemErrorCode.NOT_DIRECTORY, listError.code)
+
+            val walked =
+                Filesystem
+                    .walkSequence(linkPath)
+                    .map { it.toString() }
+                    .toList()
+            assertEquals(listOf(linkPath.toString()), walked)
+
+            Filesystem.delete(linkPath, recursive = true, ignoreMissing = false)
+            assertFalse(Files.exists(link))
+            assertTrue(Files.exists(targetDir))
+            assertTrue(Files.exists(targetFile))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readLinkNormalizesTerminalDotVariantForDirectorySymlinks() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-readlink-dir-variant-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val dottedPath = Path("${link}${java.io.File.separator}.")
+
+            assertEquals(Path(targetDir.fileName.toString()), Filesystem.readLink(dottedPath))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nofollowNormalizesTerminalSeparatorAndDotVariantsForDirectorySymlinks() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-nofollow-dir-variants-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val targetFile = targetDir.resolve("r.0.0.mca")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            Files.writeString(targetFile, "target-child")
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val slashPath = Path("${link}${java.io.File.separator}")
+            val dottedPath = Path("${link}${java.io.File.separator}.")
+
+            val listError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.list(dottedPath, ListOptions(followSymlinks = false))
+                }
+            assertEquals(FilesystemErrorCode.NOT_DIRECTORY, listError.code)
+
+            val walked =
+                Filesystem
+                    .walkSequence(slashPath, TraversalOptions(followSymlinks = false))
+                    .map { it.toString() }
+                    .toList()
+            assertEquals(listOf(Path(link.toString()).toString()), walked)
+
+            Filesystem.delete(dottedPath, recursive = true, ignoreMissing = false)
+            assertFalse(Files.exists(link))
+            assertTrue(Files.exists(targetDir))
+            assertTrue(Files.exists(targetFile))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun traversalFollowingSymlinksStopsAtDirectoryIdentityCycles() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-symlink-cycle-")
+        try {
+            val root = tempDir.resolve("root")
+            val child = root.resolve("child.txt")
+            val loop = root.resolve("loop")
+            Files.createDirectories(root)
+            Files.writeString(child, "cycle-child")
+            try {
+                Files.createSymbolicLink(loop, java.nio.file.Path.of("."))
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val walked =
+                Filesystem
+                    .walkSequence(Path(root.toString()), TraversalOptions(followSymlinks = true))
+                    .map { it.toString() }
+                    .toList()
+
+            assertEquals(
+                listOf(
+                    Path(root.toString()).toString(),
+                    Path(child.toString()).toString(),
+                    Path(loop.toString()).toString(),
+                ),
+                walked,
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmDirectoryIdentityFallsBackToRealPathWhenFileKeyIsMissing() {
+        val attributes =
+            object : BasicFileAttributes {
+                override fun lastModifiedTime(): FileTime = FileTime.fromMillis(0L)
+
+                override fun lastAccessTime(): FileTime = FileTime.fromMillis(0L)
+
+                override fun creationTime(): FileTime = FileTime.fromMillis(0L)
+
+                override fun isRegularFile(): Boolean = false
+
+                override fun isDirectory(): Boolean = true
+
+                override fun isSymbolicLink(): Boolean = false
+
+                override fun isOther(): Boolean = false
+
+                override fun size(): Long = 0L
+
+                override fun fileKey(): Any? = null
+            }
+
+        val identity =
+            jvmFileIdentity(
+                path = Path("/tmp/root/loop"),
+                attributes = attributes,
+                followSymlinks = true,
+                realPathProvider = { java.nio.file.Path.of("/tmp/root") },
+            )
+
+        assertEquals(FileIdentity("realPath:/tmp/root"), identity)
+    }
+
+    @Test
+    fun fileStampMirrorsWeakMetadataFields() {
+        val metadata =
+            FileMetadata(
+                path = Path("/tmp/region/r.0.0.mca"),
+                type = EntryType.FILE,
+                size = 4_096L,
+                fileIdentity = FileIdentity("opaque"),
+                modifiedAt = Instant.fromEpochMilliseconds(1234L),
+            )
+
+        assertEquals(
+            FileStamp(
+                type = EntryType.FILE,
+                size = 4_096L,
+                modifiedAt = Instant.fromEpochMilliseconds(1234L),
+                identity = FileIdentity("opaque"),
+            ),
+            metadata.toStamp(),
+        )
     }
 
     @Test
@@ -233,7 +1381,7 @@ class FilesystemJvmTest {
         val handle = ChunkedTestFileHandle(chunkSize = 3, initialBytes = "abcdefghi".encodeToByteArray())
 
         val readBuffer = ByteArray(9)
-        assertEquals(readBuffer.size, handle.readFullyAt(0L, readBuffer))
+        assertEquals(readBuffer.size, handle.readUpToAt(0L, readBuffer))
         assertEquals("abcdefghi", readBuffer.decodeToString())
         assertTrue(handle.readCalls > 1)
 
@@ -244,11 +1392,29 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun readExactlyAtThrowsOnShortReadWhileReadUpToAtReturnsShortCount() {
+        val handle = ChunkedTestFileHandle(chunkSize = 2, initialBytes = "abc".encodeToByteArray())
+
+        val atMost = ByteArray(5)
+        assertEquals(3, handle.readUpToAt(0L, atMost))
+        assertContentEquals(byteArrayOf('a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 0, 0), atMost)
+
+        val exactBuffer = ByteArray(5)
+        val error =
+            assertFailsWith<FilesystemException> {
+                handle.readExactlyAt(0L, exactBuffer)
+            }
+        assertEquals(FilesystemErrorCode.IO, error.code)
+        assertEquals("read-exact", error.operation)
+        assertEquals(handle.path, error.path)
+    }
+
+    @Test
     fun fullyReadAndWriteLoopAcrossPartialMappedOps() {
         val region = ChunkedTestMappedRegion(chunkSize = 4, initialBytes = "abcdefghijkl".encodeToByteArray())
 
         val readBuffer = ByteArray(12)
-        assertEquals(readBuffer.size, region.readFullyAt(0L, readBuffer))
+        assertEquals(readBuffer.size, region.readUpToAt(0L, readBuffer))
         assertEquals("abcdefghijkl", readBuffer.decodeToString())
         assertTrue(region.readCalls > 1)
 
@@ -256,6 +1422,24 @@ class FilesystemJvmTest {
         assertEquals(payload.size, region.writeFullyAt(0L, payload))
         assertEquals("mnopqrstuvwx", region.snapshot().decodeToString())
         assertTrue(region.writeCalls > 1)
+    }
+
+    @Test
+    fun mappedReadExactlyAtThrowsOnShortReadWhileReadUpToAtReturnsShortCount() {
+        val region = ChunkedTestMappedRegion(chunkSize = 2, initialBytes = "abc".encodeToByteArray())
+
+        val atMost = ByteArray(5)
+        assertEquals(3, region.readUpToAt(0L, atMost))
+        assertContentEquals(byteArrayOf('a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 0, 0), atMost)
+
+        val exactBuffer = ByteArray(5)
+        val error =
+            assertFailsWith<FilesystemException> {
+                region.readExactlyAt(0L, exactBuffer)
+            }
+        assertEquals(FilesystemErrorCode.IO, error.code)
+        assertEquals("read-exact", error.operation)
+        assertEquals(region.path, error.path)
     }
 
     @Test
@@ -276,24 +1460,68 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun preallocateOnClosedHandleThrowsStructuredFilesystemException() {
+    fun closedHandlesThrowStructuredFilesystemException() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-preallocate-closed-")
         try {
             val file = Path(tempDir.resolve("r.7.8.mca").toString())
             val handle = Filesystem.openReadWrite(file, create = true)
             handle.close()
 
-            val error =
+            val sizeError =
+                assertFailsWith<FilesystemException> {
+                    handle.size()
+                }
+            assertEquals(FilesystemErrorCode.IO, sizeError.code)
+            assertEquals("closed", sizeError.operation)
+            assertEquals(file, sizeError.path)
+
+            val preallocateError =
                 assertFailsWith<FilesystemException> {
                     handle.preallocate(4_096L)
                 }
-
-            assertEquals(FilesystemErrorCode.IO, error.code)
-            assertEquals("preallocate", error.operation)
-            assertEquals(file, error.path)
+            assertEquals(FilesystemErrorCode.IO, preallocateError.code)
+            assertEquals("closed", preallocateError.operation)
+            assertEquals(file, preallocateError.path)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun closeHandleFailClosedMarksLifecycleClosedEvenWhenCloseThrows() {
+        val lifecycle = HandleLifecycleState()
+        val path = Path("/tmp/close-failure.bin")
+
+        val error =
+            assertFailsWith<IllegalStateException> {
+                closeHandleFailClosed(lifecycle) {
+                    throw IllegalStateException("close-failure")
+                }
+            }
+
+        assertEquals("close-failure", error.message)
+        val closedError =
+            assertFailsWith<FilesystemException> {
+                lifecycle.checkOpen(path)
+            }
+        assertEquals(FilesystemErrorCode.IO, closedError.code)
+        assertEquals("closed", closedError.operation)
+        assertEquals(path, closedError.path)
+    }
+
+    @Test
+    fun closeHandleFailClosedIsIdempotentAfterTheFirstClose() {
+        val lifecycle = HandleLifecycleState()
+        var closes = 0
+
+        closeHandleFailClosed(lifecycle) {
+            closes += 1
+        }
+        closeHandleFailClosed(lifecycle) {
+            closes += 1
+        }
+
+        assertEquals(1, closes)
     }
 
     @Test
@@ -339,6 +1567,9 @@ class FilesystemJvmTest {
                             fullSync = CapabilitySupport.SUPPORTED,
                             directorySync = CapabilitySupport.SUPPORTED,
                             atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
                             preallocation = CapabilitySupport.UNSUPPORTED,
                             holePunching = CapabilitySupport.UNSUPPORTED,
@@ -349,8 +1580,13 @@ class FilesystemJvmTest {
                         )
                     },
                     createDirectories = {},
-                    createTempFile = { _, _, _ -> Path("/tmp/replace.tmp") },
-                    open = { _, _ -> TestFailureFileHandle(closeFailureMessage = "close-failure") },
+                    createTempFile = {
+                            _, _, _ ->
+                        TestAtomicReplaceTempFile(
+                            path = Path("/tmp/replace.tmp"),
+                            delegate = TestFailureFileHandle(closeFailureMessage = "close-failure"),
+                        )
+                    },
                     move = { _, _, _, _ -> error("move should not run after writer failure") },
                     syncDirectory = { error("syncDirectory should not run after writer failure") },
                     delete = { _, _, _ -> throw IllegalStateException("delete-failure") },
@@ -376,6 +1612,9 @@ class FilesystemJvmTest {
                             fullSync = CapabilitySupport.SUPPORTED,
                             directorySync = CapabilitySupport.SUPPORTED,
                             atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
                             preallocation = CapabilitySupport.UNSUPPORTED,
                             holePunching = CapabilitySupport.UNSUPPORTED,
@@ -386,11 +1625,15 @@ class FilesystemJvmTest {
                         )
                     },
                     createDirectories = {},
-                    createTempFile = { _, _, _ -> Path("/tmp/replace-sync.tmp") },
-                    open = { _, _ ->
-                        TestFailureFileHandle(
-                            syncFailureMessage = "sync-failure",
-                            closeFailureMessage = "close-failure",
+                    createTempFile = {
+                            _, _, _ ->
+                        TestAtomicReplaceTempFile(
+                            path = Path("/tmp/replace-sync.tmp"),
+                            delegate =
+                                TestFailureFileHandle(
+                                    syncFailureMessage = "sync-failure",
+                                    closeFailureMessage = "close-failure",
+                                ),
                         )
                     },
                     move = { _, _, _, _ -> error("move should not run after sync failure") },
@@ -416,6 +1659,9 @@ class FilesystemJvmTest {
                     fullSync = CapabilitySupport.SUPPORTED,
                     directorySync = CapabilitySupport.SUPPORTED,
                     atomicReplace = CapabilitySupport.SUPPORTED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.SUPPORTED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
                     preallocation = CapabilitySupport.UNSUPPORTED,
                     holePunching = CapabilitySupport.UNSUPPORTED,
@@ -434,8 +1680,7 @@ class FilesystemJvmTest {
                 }
             },
             createDirectories = {},
-            createTempFile = { parent, _, _ -> Path("${parent.toString()}/replace.tmp") },
-            open = { _, _ -> TestFailureFileHandle() },
+            createTempFile = { parent, _, _ -> TestAtomicReplaceTempFile(path = Path("${parent.toString()}/replace.tmp")) },
             move = { _, _, _, _ -> },
             syncDirectory = { path -> syncCalls += path },
             delete = { _, _, _ -> },
@@ -446,6 +1691,56 @@ class FilesystemJvmTest {
                 Path("/existing"),
                 Path("/existing/new-parent"),
                 Path("/existing/new-parent/region"),
+            ),
+            syncCalls,
+        )
+    }
+
+    @Test
+    fun atomicReplaceSyncsDotBeforeNewRelativeParentChain() {
+        val syncCalls = mutableListOf<Path>()
+
+        atomicReplaceImpl(
+            target = Path("foo/bar/baz.txt"),
+            options = ReplaceOptions(syncFile = false, syncDirectory = true, createParentDirectories = true),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.SUPPORTED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.SUPPORTED,
+                    atomicReplace = CapabilitySupport.SUPPORTED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.SUPPORTED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            stat = { path, _ ->
+                when (path.toString()) {
+                    "." -> FileMetadata(path, EntryType.DIRECTORY)
+                    "foo" -> FileMetadata.missing(path)
+                    "foo/bar" -> FileMetadata.missing(path)
+                    else -> FileMetadata.missing(path)
+                }
+            },
+            createDirectories = {},
+            createTempFile = { parent, _, _ -> TestAtomicReplaceTempFile(path = Path("${parent.toString()}/replace.tmp")) },
+            move = { _, _, _, _ -> },
+            syncDirectory = { path -> syncCalls += path },
+            delete = { _, _, _ -> },
+        ) { _, _ -> }
+
+        assertEquals(
+            listOf(
+                Path("."),
+                Path("foo"),
+                Path("foo/bar"),
             ),
             syncCalls,
         )
@@ -464,6 +1759,9 @@ class FilesystemJvmTest {
                     fullSync = CapabilitySupport.SUPPORTED,
                     directorySync = CapabilitySupport.EMULATED,
                     atomicReplace = CapabilitySupport.EMULATED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.EMULATED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
                     replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
                     preallocation = CapabilitySupport.UNSUPPORTED,
                     holePunching = CapabilitySupport.UNSUPPORTED,
@@ -474,8 +1772,7 @@ class FilesystemJvmTest {
                 )
             },
             createDirectories = {},
-            createTempFile = { _, _, _ -> Path("/tmp/replace-emulated.tmp") },
-            open = { _, _ -> TestFailureFileHandle() },
+            createTempFile = { _, _, _ -> TestAtomicReplaceTempFile(path = Path("/tmp/replace-emulated.tmp")) },
             move = { _, _, replaceExisting, atomic ->
                 assertTrue(replaceExisting)
                 observedAtomicFlag = atomic
@@ -485,6 +1782,549 @@ class FilesystemJvmTest {
         ) { _, _ -> }
 
         assertEquals(false, observedAtomicFlag)
+    }
+
+    @Test
+    fun atomicReplacePreservesExistingPermissionsBeforeSyncAndMove() {
+        val calls = mutableListOf<String>()
+        val target = Path("/target/region/r.0.5.mca")
+        val temp = Path("/target/region/.r.0.5.mca.tmp")
+
+        atomicReplaceImpl(
+            target = target,
+            options = ReplaceOptions(syncFile = true, syncDirectory = false, createParentDirectories = false),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.SUPPORTED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.SUPPORTED,
+                    atomicReplace = CapabilitySupport.SUPPORTED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.SUPPORTED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            stat = { path, _ ->
+                when (path) {
+                    Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
+                    target -> FileMetadata(path, EntryType.FILE)
+                    else -> FileMetadata.missing(path)
+                }
+            },
+            createDirectories = { calls += "mkdir:${it}" },
+            createTempFile = { _, _, _ ->
+                calls += "temp"
+                TestAtomicReplaceTempFile(
+                    path = temp,
+                    delegate =
+                        object : FileHandle {
+                            override val path: Path = temp
+
+                            override fun readAt(offset: Long, destination: ByteArray, destinationOffset: Int, byteCount: Int): Int = 0
+
+                            override fun writeAt(offset: Long, source: ByteArray, sourceOffset: Int, byteCount: Int): Int {
+                                calls += "write"
+                                return byteCount
+                            }
+
+                            override fun size(): Long = 0L
+
+                            override fun truncate(size: Long) = Unit
+
+                            override fun sync(mode: SyncMode) {
+                                calls += "sync:$mode"
+                            }
+
+                            override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+                            override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+
+                            override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+                            override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock = error("not needed for test")
+
+                            override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion = error("not needed for test")
+
+                            override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
+
+                            override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion = error("not needed for test")
+
+                            override fun close() = Unit
+                        },
+                )
+            },
+            copyFileMetadata = {
+                    existingTarget,
+                    replacementTemp,
+                    followSourceSymlinks,
+                    followTargetSymlinks,
+                    preservePermissions,
+                    preserveTimestamps,
+                ->
+                calls +=
+                    "preserve:$existingTarget->$replacementTemp:$followSourceSymlinks:$followTargetSymlinks:$preservePermissions:$preserveTimestamps"
+            },
+            move = { source, destination, _, _ ->
+                calls += "move:$source->$destination"
+            },
+            syncDirectory = { path -> calls += "dirsync:$path" },
+            delete = { path, _, _ -> calls += "delete:$path" },
+        ) { handle, _ ->
+            handle.writeFullyAt(0L, "payload".encodeToByteArray())
+        }
+
+        assertEquals(
+            listOf(
+                "temp",
+                "write",
+                "preserve:/target/region/r.0.5.mca->/target/region/.r.0.5.mca.tmp:false:true:true:false",
+                "sync:FULL",
+                "move:/target/region/.r.0.5.mca.tmp->/target/region/r.0.5.mca",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun atomicReplacePreservesExistingPosixPermissionsWhenSupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-permissions-")
+        try {
+            val target = tempDir.resolve("run.sh")
+            if (Files.getFileAttributeView(target.parent, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val targetPath = Path(target.toString())
+            val originalPermissions =
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                    PosixFilePermission.GROUP_READ,
+                    PosixFilePermission.GROUP_EXECUTE,
+                )
+
+            Files.writeString(target, "#!/bin/sh\necho old\n")
+            Files.setPosixFilePermissions(target, originalPermissions)
+
+            Filesystem.atomicReplace(targetPath) { handle, _ ->
+                val bytes = "#!/bin/sh\necho new\n".encodeToByteArray()
+                handle.writeFullyAt(0L, bytes)
+                handle.truncate(bytes.size.toLong())
+            }
+
+            assertEquals("#!/bin/sh\necho new\n", Files.readString(target))
+            assertEquals(originalPermissions, Files.getPosixFilePermissions(target))
+            assertEquals("rwxr-x---", PosixFilePermissions.toString(Files.getPosixFilePermissions(target)))
+        } catch (_: UnsupportedOperationException) {
+            return
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicReplaceCanPreserveExistingTimestamps() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-timestamps-")
+        try {
+            val target = tempDir.resolve("region.bin")
+            val targetPath = Path(target.toString())
+            val preservedTime = FileTime.fromMillis(1_700_000_123_000L)
+
+            Files.writeString(target, "old")
+            Files.getFileAttributeView(target, java.nio.file.attribute.BasicFileAttributeView::class.java)
+                ?.setTimes(preservedTime, preservedTime, preservedTime)
+
+            Filesystem.atomicReplace(
+                target = targetPath,
+                options = ReplaceOptions(preservePermissions = true, preserveTimestamps = true),
+            ) { handle, _ ->
+                val bytes = "new".encodeToByteArray()
+                handle.writeFullyAt(0L, bytes)
+                handle.truncate(bytes.size.toLong())
+            }
+
+            assertEquals("new", Files.readString(target))
+            assertEquals(preservedTime.toMillis(), Files.getLastModifiedTime(target).toMillis())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicReplaceCanPreserveExistingTimestampsWithoutPermissionCopy() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-timestamps-only-")
+        try {
+            val target = tempDir.resolve("region.bin")
+            val targetPath = Path(target.toString())
+            val preservedTime = FileTime.fromMillis(1_700_000_222_000L)
+
+            Files.writeString(target, "old")
+            Files.getFileAttributeView(target, java.nio.file.attribute.BasicFileAttributeView::class.java)
+                ?.setTimes(preservedTime, preservedTime, preservedTime)
+
+            Filesystem.atomicReplace(
+                target = targetPath,
+                options = ReplaceOptions(preservePermissions = false, preserveTimestamps = true),
+            ) { handle, _ ->
+                val bytes = "new".encodeToByteArray()
+                handle.writeFullyAt(0L, bytes)
+                handle.truncate(bytes.size.toLong())
+            }
+
+            assertEquals("new", Files.readString(target))
+            assertEquals(preservedTime.toMillis(), Files.getLastModifiedTime(target).toMillis())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicReplaceRejectsPathEscapingTempNameOptionsBeforeCreatingTempFile() {
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.4.mca"),
+                    options = ReplaceOptions(tempPrefix = "../evil-", tempSuffix = ".tmp"),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ -> error("createTempFile should not run for invalid temp fragments") },
+                    move = { _, _, _, _ -> error("move should not run for invalid temp fragments") },
+                    syncDirectory = { error("syncDirectory should not run for invalid temp fragments") },
+                    delete = { _, _, _ -> error("delete should not run for invalid temp fragments") },
+                ) { _, _ -> }
+            }
+
+        assertTrue(error.message.orEmpty().contains("tempPrefix"))
+    }
+
+    @Test
+    fun atomicReplaceRejectsInvalidTempFragmentsBeforeInspectingOrCreatingParents() {
+        val statCalls = mutableListOf<String>()
+        var createDirectoriesCalled = false
+
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.4.mca"),
+                    options = ReplaceOptions(tempPrefix = "../evil-", tempSuffix = ".tmp"),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    stat = { path, followSymlinks ->
+                        statCalls += "$path:$followSymlinks"
+                        FileMetadata.missing(path)
+                    },
+                    createDirectories = { createDirectoriesCalled = true },
+                    createTempFile = { _, _, _ -> error("createTempFile should not run for invalid temp fragments") },
+                    move = { _, _, _, _ -> error("move should not run for invalid temp fragments") },
+                    syncDirectory = { error("syncDirectory should not run for invalid temp fragments") },
+                    delete = { _, _, _ -> error("delete should not run for invalid temp fragments") },
+                ) { _, _ -> }
+            }
+
+        assertTrue(error.message.orEmpty().contains("tempPrefix"))
+        assertTrue(statCalls.isEmpty())
+        assertFalse(createDirectoriesCalled)
+    }
+
+    @Test
+    fun atomicReplaceRejectsSymlinkPolicyBeforeFollowedParentInspectionOrCreation() {
+        val statCalls = mutableListOf<String>()
+        var createDirectoriesCalled = false
+
+        val error =
+            assertFailsWith<FilesystemException> {
+                atomicReplaceImpl(
+                    target = Path("/target/link/r.0.4.mca"),
+                    options =
+                        ReplaceOptions(
+                            targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+                            createParentDirectories = true,
+                        ),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    stat = { path, followSymlinks ->
+                        statCalls += "$path:$followSymlinks"
+                        when (path.toString()) {
+                            "/" -> FileMetadata(path, EntryType.DIRECTORY)
+                            "/target" -> FileMetadata(path, EntryType.DIRECTORY)
+                            "/target/link" ->
+                                FileMetadata(
+                                    path = path,
+                                    type = EntryType.SYMLINK,
+                                )
+                            else -> FileMetadata.missing(path)
+                        }
+                    },
+                    createDirectories = { createDirectoriesCalled = true },
+                    createTempFile = { _, _, _ -> error("createTempFile should not run after symlink rejection") },
+                    move = { _, _, _, _ -> error("move should not run after symlink rejection") },
+                    syncDirectory = { error("syncDirectory should not run after symlink rejection") },
+                    delete = { _, _, _ -> error("delete should not run after symlink rejection") },
+                ) { _, _ -> }
+            }
+
+        assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+        assertTrue(statCalls.all { it.endsWith(":false") })
+        assertFalse(createDirectoriesCalled)
+    }
+
+    @Test
+    fun atomicReplaceVerifiesTempIdentityBeforeMove() {
+        val calls = mutableListOf<String>()
+
+        atomicReplaceImpl(
+            target = Path("/target/region/r.0.6.mca"),
+            options = ReplaceOptions(syncFile = true, syncDirectory = false),
+            capabilities = {
+                FilesystemCapabilities(
+                    dataOnlySync = CapabilitySupport.SUPPORTED,
+                    fullSync = CapabilitySupport.SUPPORTED,
+                    directorySync = CapabilitySupport.SUPPORTED,
+                    atomicReplace = CapabilitySupport.SUPPORTED,
+                    noReplaceMove = CapabilitySupport.SUPPORTED,
+                    atomicAppend = CapabilitySupport.SUPPORTED,
+                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                    preallocation = CapabilitySupport.UNSUPPORTED,
+                    holePunching = CapabilitySupport.UNSUPPORTED,
+                    rangeLocks = CapabilitySupport.UNSUPPORTED,
+                    memoryMap = CapabilitySupport.UNSUPPORTED,
+                    directMappedViews = CapabilitySupport.UNSUPPORTED,
+                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                )
+            },
+            createDirectories = {},
+            createTempFile = { _, _, _ ->
+                TestAtomicReplaceTempFile(
+                    path = Path("/tmp/replace-verify.tmp"),
+                    onVerify = { calls += "verify" },
+                    delegate =
+                        object : FileHandle {
+                            override val path: Path = Path("/tmp/replace-verify.tmp")
+                            override fun readAt(offset: Long, destination: ByteArray, destinationOffset: Int, byteCount: Int): Int = 0
+                            override fun writeAt(offset: Long, source: ByteArray, sourceOffset: Int, byteCount: Int): Int = byteCount
+                            override fun size(): Long = 0L
+                            override fun truncate(size: Long) = Unit
+                            override fun sync(mode: SyncMode) {
+                                calls += "sync:$mode"
+                            }
+                            override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+                            override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+                            override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+                            override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock = error("not needed")
+                            override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion = error("not needed")
+                            override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion = error("not needed")
+                            override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion = error("not needed")
+                            override fun close() {
+                                calls += "close"
+                            }
+                        },
+                )
+            },
+            move = { _, _, _, _ -> calls += "move" },
+            syncDirectory = { error("syncDirectory should not run when disabled") },
+            delete = { _, _, _ -> calls += "delete" },
+        ) { _, _ -> }
+
+        assertEquals(listOf("verify", "sync:FULL", "verify", "move", "close"), calls)
+    }
+
+    @Test
+    fun atomicReplaceSkipsCleanupDeleteWhenTempIdentityVerificationFailsAfterFailure() {
+        val calls = mutableListOf<String>()
+
+        val error =
+            assertFailsWith<IllegalStateException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.8.mca"),
+                    options = ReplaceOptions(syncFile = false, syncDirectory = false),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ ->
+                        TestAtomicReplaceTempFile(
+                            path = Path("/tmp/replace-cleanup-verify.tmp"),
+                            onVerify = {
+                                calls += "verify-cleanup"
+                                throw IllegalStateException("cleanup-verify-failure")
+                            },
+                            delegate =
+                                object : FileHandle {
+                                    override val path: Path = Path("/tmp/replace-cleanup-verify.tmp")
+
+                                    override fun readAt(
+                                        offset: Long,
+                                        destination: ByteArray,
+                                        destinationOffset: Int,
+                                        byteCount: Int,
+                                    ): Int = 0
+
+                                    override fun writeAt(
+                                        offset: Long,
+                                        source: ByteArray,
+                                        sourceOffset: Int,
+                                        byteCount: Int,
+                                    ): Int = byteCount
+
+                                    override fun size(): Long = 0L
+
+                                    override fun truncate(size: Long) = Unit
+
+                                    override fun sync(mode: SyncMode) = Unit
+
+                                    override fun preallocate(size: Long): PreallocationResult = PreallocationResult.UNSUPPORTED
+
+                                    override fun punchHole(offset: Long, length: Long): HolePunchResult = HolePunchResult.UNSUPPORTED
+
+                                    override fun tryLock(kind: LockKind, offset: Long, length: Long): FileRangeLock? = null
+
+                                    override fun lock(kind: LockKind, offset: Long, length: Long): FileRangeLock =
+                                        error("not needed")
+
+                                    override fun mapReadOnly(offset: Long, length: Long): ReadableMemoryMappedRegion =
+                                        error("not needed")
+
+                                    override fun mapReadWrite(offset: Long, length: Long): MemoryMappedRegion =
+                                        error("not needed")
+
+                                    override fun mapPrivate(offset: Long, length: Long): MemoryMappedRegion =
+                                        error("not needed")
+
+                                    override fun close() {
+                                        calls += "close"
+                                    }
+                                },
+                        )
+                    },
+                    move = { _, _, _, _ -> calls += "move" },
+                    syncDirectory = { error("syncDirectory should not run when disabled") },
+                    delete = { _, _, _ -> calls += "delete" },
+                ) { _, _ ->
+                    throw IllegalStateException("writer-failure")
+                }
+            }
+
+        assertEquals("writer-failure", error.message)
+        assertEquals(listOf("close", "verify-cleanup"), calls)
+        assertEquals(listOf("cleanup-verify-failure"), error.suppressedExceptions.map { it.message })
+    }
+
+    @Test
+    fun atomicReplaceDoesNotMoveWhenTempIdentityVerificationFails() {
+        val calls = mutableListOf<String>()
+
+        val error =
+            assertFailsWith<IllegalStateException> {
+                atomicReplaceImpl(
+                    target = Path("/target/region/r.0.7.mca"),
+                    options = ReplaceOptions(syncFile = false, syncDirectory = false),
+                    capabilities = {
+                        FilesystemCapabilities(
+                            dataOnlySync = CapabilitySupport.SUPPORTED,
+                            fullSync = CapabilitySupport.SUPPORTED,
+                            directorySync = CapabilitySupport.SUPPORTED,
+                            atomicReplace = CapabilitySupport.SUPPORTED,
+                            noReplaceMove = CapabilitySupport.SUPPORTED,
+                            atomicAppend = CapabilitySupport.SUPPORTED,
+                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            replaceDurability = ReplaceDurability.FULLY_DURABLE,
+                            preallocation = CapabilitySupport.UNSUPPORTED,
+                            holePunching = CapabilitySupport.UNSUPPORTED,
+                            rangeLocks = CapabilitySupport.UNSUPPORTED,
+                            memoryMap = CapabilitySupport.UNSUPPORTED,
+                            directMappedViews = CapabilitySupport.UNSUPPORTED,
+                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        )
+                    },
+                    createDirectories = {},
+                    createTempFile = { _, _, _ ->
+                        TestAtomicReplaceTempFile(
+                            path = Path("/tmp/replace-verify-fail.tmp"),
+                            onVerify = { throw IllegalStateException("verify-failure") },
+                            delegate = TestFailureFileHandle(),
+                        )
+                    },
+                    move = { _, _, _, _ -> calls += "move" },
+                    syncDirectory = { error("syncDirectory should not run when disabled") },
+                    delete = { _, _, _ -> calls += "delete" },
+                ) { _, _ -> }
+            }
+
+        assertEquals("verify-failure", error.message)
+        assertTrue(calls.isEmpty())
+        assertEquals(listOf("verify-failure"), error.suppressedExceptions.map { it.message })
     }
 
     @Test
@@ -707,6 +2547,16 @@ private class TestFailureFileHandle(
     }
 }
 
+private class TestAtomicReplaceTempFile(
+    override val path: Path,
+    private val delegate: FileHandle = TestFailureFileHandle(),
+    private val onVerify: () -> Unit = {},
+) : AtomicReplaceTempFile, FileHandle by delegate {
+    override fun verifyPathStillMatches() {
+        onVerify()
+    }
+}
+
 private class TestFailureRangeLock(
     private val closeFailureMessage: String,
 ) : FileRangeLock {
@@ -811,9 +2661,70 @@ private class TestFailureMappedRegion(
 
             Filesystem.openReadOnly(file).use { handle ->
                 val diskRead = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(fileOffset + 128L, diskRead))
+                assertEquals(payload.size, handle.readUpToAt(fileOffset + 128L, diskRead))
                 assertContentEquals(payload, diskRead)
             }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mapEntireReadOnlyOnEmptyFileReturnsSyntheticZeroLengthRegion() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-empty-")
+        try {
+            val file = Path(tempDir.resolve("r.6.8.mca").toString())
+
+            Filesystem.openReadWrite(file, create = true).use { handle ->
+                handle.truncate(0L)
+            }
+
+            Filesystem.openReadOnly(file).use { handle ->
+                handle.mapEntireReadOnly().use { region ->
+                    assertEquals(0L, region.length)
+                    assertEquals(0L, region.offset)
+                    assertEquals(0, region.readUpToAt(0L, ByteArray(8)))
+                    assertEquals(0, region.asByteBuffer().remaining())
+
+                    val window = region.window()
+                    assertEquals(0L, window.length)
+                    assertEquals(0L, window.offset)
+                    assertEquals(0, window.readInto(ByteArray(0)))
+                    assertEquals(0, window.asByteBuffer().remaining())
+
+                    assertFailsWith<IllegalArgumentException> { region.getByte(0L) }
+                    assertFailsWith<IllegalArgumentException> { window.getByte(0L) }
+                }
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wholeFileMappingHelpersCoverReadWriteAndPrivateModes() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-mmap-entire-")
+        try {
+            val file = Path(tempDir.resolve("r.6.9.mca").toString())
+            val initial = "whole-file-mapped".encodeToByteArray()
+
+            Filesystem.writeAllBytes(file, initial)
+
+            Filesystem.openReadWrite(file).use { handle ->
+                handle.mapEntireReadWrite().use { region ->
+                    assertEquals(initial.size.toLong(), region.length)
+                    region.setByte(0L, 'W'.code.toByte())
+                    region.sync()
+                }
+
+                handle.mapEntirePrivate(offset = 6L).use { region ->
+                    assertEquals((initial.size - 6).toLong(), region.length)
+                    region.setByte(0L, 'P'.code.toByte())
+                    region.sync()
+                }
+            }
+
+            assertEquals("Whole-file-mapped", Filesystem.readAllBytes(file).decodeToString())
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -953,7 +2864,7 @@ private class TestFailureMappedRegion(
 
             Filesystem.openReadOnly(file).use { handle ->
                 val diskRead = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(fileOffset + 96L, diskRead))
+                assertEquals(payload.size, handle.readUpToAt(fileOffset + 96L, diskRead))
                 assertContentEquals(payload, diskRead)
             }
         } finally {
@@ -1010,23 +2921,23 @@ private class TestFailureMappedRegion(
 
             Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(3_900L, first))
+                assertEquals(1, handle.readUpToAt(3_900L, first))
                 assertEquals(0x11.toByte(), first[0])
 
                 val payloadRead = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(3_932L, payloadRead))
+                assertEquals(payload.size, handle.readUpToAt(3_932L, payloadRead))
                 assertContentEquals(payload, payloadRead)
 
                 val last = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(4_539L, last))
+                assertEquals(1, handle.readUpToAt(4_539L, last))
                 assertEquals(0x22.toByte(), last[0])
 
                 val directRead = ByteArray(directPayload.size)
-                assertEquals(directPayload.size, handle.readFullyAt(4_224L, directRead))
+                assertEquals(directPayload.size, handle.readUpToAt(4_224L, directRead))
                 assertContentEquals(directPayload, directRead)
 
                 val typedRead = ByteArray(4)
-                assertEquals(typedRead.size, handle.readFullyAt(8_190L, typedRead))
+                assertEquals(typedRead.size, handle.readUpToAt(8_190L, typedRead))
                 assertContentEquals(byteArrayOf(0x0d, 0x0c, 0x0b, 0x0a), typedRead)
             }
         } finally {
@@ -1092,7 +3003,7 @@ private class TestFailureMappedRegion(
                 }
 
                 val grownByte = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(1, handle.readUpToAt(1_412L, grownByte))
                 assertEquals(0x2a.toByte(), grownByte[0])
 
                 val overflowError =
@@ -1174,6 +3085,99 @@ private class TestFailureMappedRegion(
     }
 
     @Test
+    fun jvmStatExposesExtendedMetadataWhenViewsExist() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-metadata-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            val file = Path(nioPath.toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val metadata = Filesystem.stat(file)
+
+            assertTrue(metadata.isRegularFile)
+            assertNotNull(metadata.modifiedAt)
+            assertEquals(metadata.changedAt, metadata.timestamps.changedAt)
+
+            if (Files.getFileAttributeView(nioPath, PosixFileAttributeView::class.java) != null) {
+                assertNotNull(metadata.permissions)
+                assertNotNull(metadata.owner)
+            }
+            if (Files.getFileAttributeView(nioPath, DosFileAttributeView::class.java) != null) {
+                assertNotNull(metadata.dosAttributes)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmMetadataTimestampSetterUpdatesMetadata() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-timestamps-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_001_222_000L)
+            val expectedAccessedAt = Instant.fromEpochMilliseconds(1_700_001_333_000L)
+
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+            Filesystem.setTimestamps(
+                file,
+                FileTimestampUpdate(
+                    modifiedAt = expectedModifiedAt,
+                    accessedAt = expectedAccessedAt,
+                ),
+            )
+
+            val metadata = Filesystem.stat(file)
+            assertEquals(expectedModifiedAt, metadata.modifiedAt)
+            assertEquals(expectedAccessedAt, metadata.accessedAt)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmMetadataPermissionSetterUpdatesPosixMetadataWhenSupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-posix-metadata-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            if (Files.getFileAttributeView(nioPath.parent, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val file = Path(nioPath.toString())
+
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+            Filesystem.setPosixPermissions(file, PosixPermissions(0x1A0))
+
+            val metadata = Filesystem.stat(file)
+            assertEquals(0x1A0, assertNotNull(metadata.permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmMetadataDosSetterUpdatesDosMetadataWhenSupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-dos-metadata-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            val file = Path(nioPath.toString())
+
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+            if (Files.getFileAttributeView(nioPath, DosFileAttributeView::class.java) == null) {
+                return
+            }
+
+            val initial = assertNotNull(Filesystem.stat(file).dosAttributes)
+            val updated = initial.copy(hidden = !initial.hidden)
+            Filesystem.setDosAttributes(file, updated)
+
+            assertEquals(updated, Filesystem.stat(file).dosAttributes)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun structuredErrorsAndCapabilitiesAreExposed() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-errors-")
         try {
@@ -1187,10 +3191,16 @@ private class TestFailureMappedRegion(
             assertEquals("open", error.operation)
 
             val capabilities = Filesystem.capabilities()
-            assertEquals(CapabilitySupport.SUPPORTED, capabilities.memoryMap)
-            assertEquals(CapabilitySupport.SUPPORTED, capabilities.directMappedViews)
+            assertEquals(
+                if (jvmMappedBufferCleanerAvailableForTesting()) CapabilitySupport.SUPPORTED else CapabilitySupport.EMULATED,
+                capabilities.memoryMap,
+            )
+            assertEquals(CapabilitySupport.EMULATED, capabilities.directMappedViews)
             assertEquals(CapabilitySupport.SUPPORTED, capabilities.rangeLocks)
             assertEquals(CapabilitySupport.EMULATED, capabilities.atomicReplace)
+            assertEquals(CapabilitySupport.SUPPORTED, capabilities.noReplaceMove)
+            assertEquals(CapabilitySupport.EMULATED, capabilities.atomicAppend)
+            assertEquals(CapabilitySupport.EMULATED, capabilities.noSymlinkPathResolution)
             assertEquals(
                 if (isWindowsHost()) CapabilitySupport.UNSUPPORTED else CapabilitySupport.EMULATED,
                 capabilities.directorySync,
@@ -1208,17 +3218,50 @@ private class TestFailureMappedRegion(
     fun jvmCapabilitiesDoNotOverpromiseProviderDependentDurability() {
         val linuxDesktop = desktopJvmFilesystemCapabilities(osName = "Linux")
         assertEquals(CapabilitySupport.EMULATED, linuxDesktop.atomicReplace)
+        assertEquals(CapabilitySupport.SUPPORTED, linuxDesktop.noReplaceMove)
+        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.atomicAppend)
+        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.noSymlinkPathResolution)
         assertEquals(CapabilitySupport.EMULATED, linuxDesktop.directorySync)
         assertEquals(ReplaceDurability.FULLY_DURABLE, linuxDesktop.replaceDurability)
+        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.directMappedViews)
 
         val windowsDesktop = desktopJvmFilesystemCapabilities(osName = "Windows 11")
         assertEquals(CapabilitySupport.EMULATED, windowsDesktop.atomicReplace)
+        assertEquals(CapabilitySupport.SUPPORTED, windowsDesktop.noReplaceMove)
+        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.atomicAppend)
+        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.noSymlinkPathResolution)
         assertEquals(CapabilitySupport.UNSUPPORTED, windowsDesktop.directorySync)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, windowsDesktop.replaceDurability)
+        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.directMappedViews)
 
         assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.atomicReplace)
+        assertEquals(CapabilitySupport.SUPPORTED, ANDROID_FILESYSTEM_CAPABILITIES.noReplaceMove)
+        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.atomicAppend)
+        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.noSymlinkPathResolution)
         assertEquals(CapabilitySupport.UNSUPPORTED, ANDROID_FILESYSTEM_CAPABILITIES.directorySync)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, ANDROID_FILESYSTEM_CAPABILITIES.replaceDurability)
+        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.directMappedViews)
+    }
+
+    @Test
+    fun capabilityGuaranteeDeprecatedAliasesMapToTheNewSemantics() {
+        assertEquals(CapabilityGuarantee.GUARANTEED, CapabilitySupport.SUPPORTED)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, CapabilitySupport.EMULATED)
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, CapabilitySupport.UNSUPPORTED)
+        assertTrue(CapabilityGuarantee.BEST_EFFORT.isAvailable)
+        assertTrue(CapabilityGuarantee.GUARANTEED.isGuaranteed)
+        assertTrue(CapabilityGuarantee.UNAVAILABLE.isUnavailable)
+    }
+
+    @Test
+    fun jvmCapabilitiesDowngradeMemoryMapWhenDeterministicCleanerIsUnavailable() {
+        val desktop = desktopJvmFilesystemCapabilities(osName = "Linux", mappedBufferCleanerAvailable = false)
+        val android = androidJvmFilesystemCapabilities(mappedBufferCleanerAvailable = false)
+
+        assertEquals(CapabilitySupport.EMULATED, desktop.memoryMap)
+        assertEquals(CapabilitySupport.EMULATED, desktop.directMappedViews)
+        assertEquals(CapabilitySupport.EMULATED, android.memoryMap)
+        assertEquals(CapabilitySupport.EMULATED, android.directMappedViews)
     }
 
     private fun isWindowsHost(): Boolean = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)

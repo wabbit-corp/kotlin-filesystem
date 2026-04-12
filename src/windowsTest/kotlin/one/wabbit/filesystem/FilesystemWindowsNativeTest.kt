@@ -9,20 +9,142 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import platform.posix.getenv
 import platform.posix.memcpy
 import platform.posix.system
+import platform.windows.CloseHandle
+import platform.windows.CreateFileW
 import platform.windows.ERROR_ACCESS_DENIED
 import platform.windows.FILE_ATTRIBUTE_NORMAL
+import platform.windows.FILETIME
+import platform.windows.FILE_SHARE_DELETE
+import platform.windows.FILE_SHARE_READ
+import platform.windows.FILE_SHARE_WRITE
+import platform.windows.FILE_WRITE_ATTRIBUTES
+import platform.windows.GENERIC_READ
 import platform.windows.INVALID_HANDLE_VALUE
+import platform.windows.OPEN_EXISTING
+import platform.windows.SetFileTime
 
 class FilesystemWindowsNativeTest {
+    @Test
+    fun windowsExceptionIncludesSystemMessage() {
+        val rendered = windowsErrorMessageForTesting(ERROR_ACCESS_DENIED.toUInt())
+        assertTrue(rendered.isNotBlank())
+        assertTrue(rendered.contains("win32=${ERROR_ACCESS_DENIED.toUInt()}"))
+        assertTrue(rendered != "win32=${ERROR_ACCESS_DENIED.toUInt()}")
+    }
+
+    @Test
+    fun parseWindowsReadLinkSupportsSymbolicLinkAndJunctionBuffers() {
+        val symlinkTarget = "..\\region\\r.0.0.mca"
+        val junctionTarget = "C:\\world\\DIM0\\region"
+
+        assertEquals(
+            normalizeWindowsPathString(symlinkTarget),
+            normalizeWindowsPathString(
+                parseWindowsReparseTargetForTesting(
+                    buffer = symbolicLinkReparseBuffer(symlinkTarget),
+                    byteCount = symbolicLinkReparseBuffer(symlinkTarget).size,
+                ).toString(),
+            ),
+        )
+        assertEquals(
+            normalizeWindowsPathString(junctionTarget),
+            normalizeWindowsPathString(
+                parseWindowsReparseTargetForTesting(
+                    buffer = mountPointReparseBuffer(junctionTarget),
+                    byteCount = mountPointReparseBuffer(junctionTarget).size,
+                ).toString(),
+            ),
+        )
+    }
+
+    @Test
+    fun symlinkTypeInferenceResolvesRelativeTargetsAgainstLinkParent() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-symlink-infer-relative-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val linksDir = childOf(tempDir, "links")
+            val link = childOf(linksDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.createDirectories(linksDir)
+
+            val inferred =
+                inferWindowsSymbolicLinkDirectoryTarget(
+                    link = link,
+                    target = Path("..\\region-target"),
+                    targetIsDirectory = null,
+                )
+
+            assertTrue(inferred)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun symlinkTypeInferenceRejectsMissingTargetsWithoutExplicitType() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-symlink-infer-missing-")
+        try {
+            val linksDir = childOf(tempDir, "links")
+            val link = childOf(linksDir, "missing-link")
+            Filesystem.createDirectories(linksDir)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    inferWindowsSymbolicLinkDirectoryTarget(
+                        link = link,
+                        target = Path("..\\missing-target"),
+                        targetIsDirectory = null,
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("symlink", error.operation)
+            assertEquals(childOf(tempDir, "missing-target"), error.path)
+            assertEquals(link, error.targetPath)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun symlinkTypeInferenceAllowsExplicitTypeForMissingTargets() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-symlink-infer-explicit-")
+        try {
+            val link = childOf(tempDir, "missing-link")
+
+            assertTrue(
+                inferWindowsSymbolicLinkDirectoryTarget(
+                    link = link,
+                    target = Path("missing-dir"),
+                    targetIsDirectory = true,
+                ),
+            )
+            assertFalse(
+                inferWindowsSymbolicLinkDirectoryTarget(
+                    link = link,
+                    target = Path("missing-file"),
+                    targetIsDirectory = false,
+                ),
+            )
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
     @Test
     fun releasingWindowsLockAfterHandleCloseIsIgnored() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-lock-close-order-")
@@ -60,8 +182,164 @@ class FilesystemWindowsNativeTest {
             val follow = Filesystem.stat(link, followSymlinks = true)
 
             assertTrue(noFollow.isSymbolicLink)
+            assertNull(noFollow.size)
             assertTrue(follow.isRegularFile)
             assertEquals("file-target".length.toLong(), follow.size)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyPreservesTimestampsFromFollowedSourceSymlink() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-copy-link-meta-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val sourceLink = childOf(tempDir, "source-link.bin")
+            val target = childOf(tempDir, "target.bin")
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_000_555_000L)
+
+            Filesystem.atomicReplaceBytes(source, "copy-through-link".encodeToByteArray())
+            setWindowsFileTimes(source, expectedModifiedAt)
+            if (!createWindowsFileSymlink(sourceLink, source)) {
+                return
+            }
+
+            Filesystem.copy(
+                source = sourceLink,
+                target = target,
+                options =
+                    CopyOptions(
+                        preserveTimestamps = true,
+                        sourceSymlinkPolicy = SymlinkPolicy.Follow,
+                    ),
+            )
+
+            assertEquals("copy-through-link", Filesystem.readAllBytes(target).decodeToString())
+            assertEquals(expectedModifiedAt, assertNotNull(Filesystem.stat(target).modifiedAt))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun readLinkReturnsStoredTargetForFileSymlinks() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-readlink-file-")
+        try {
+            val target = childOf(tempDir, "target.bin")
+            val link = childOf(tempDir, "target-link.bin")
+            Filesystem.atomicReplaceBytes(target, "file-target".encodeToByteArray())
+            if (!createWindowsFileSymlink(link, target)) {
+                return
+            }
+
+            val readTarget = Filesystem.readLink(link)
+
+            assertEquals(normalizeWindowsPath(target), normalizeWindowsPath(readTarget))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openWithoutFollowingSymlinksRejectsFinalLink() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-open-nofollow-")
+        try {
+            val target = childOf(tempDir, "target.bin")
+            val link = childOf(tempDir, "target-link.bin")
+            Filesystem.atomicReplaceBytes(target, "file-target".encodeToByteArray())
+            if (!createWindowsFileSymlink(link, target)) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(link, followSymlinks = false)
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("open", error.operation)
+            assertEquals(link, error.path)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun directoryHandleUsesRelativeEntriesAndChildOps() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-dir-handle-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            val nestedFile = childOf(nestedDir, "r.0.1.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(nestedFile, "region-1".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("region-0".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("region-0", bytes.decodeToString())
+                }
+
+                directory.openDirectory(Path("nested")).use { nested ->
+                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                        val bytes = ByteArray("region-1".length)
+                        assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                        assertEquals("region-1", bytes.decodeToString())
+                    }
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openDirectoryWithoutFollowingSymlinksRejectsFinalLink() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-open-dir-nofollow-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            if (!createWindowsFileSymlink(link, targetDir)) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openDirectory(link, followSymlinks = false)
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("open-directory", error.operation)
+            assertEquals(link, error.path)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openAtomicAppendReportsItsOwnOperationForDirectoryFailures() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-atomic-append-dir-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            Filesystem.createDirectories(regionDir)
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openAtomicAppend(regionDir)
+                }
+
+            assertEquals(FilesystemErrorCode.IS_DIRECTORY, error.code)
+            assertEquals("open-atomic-append", error.operation)
+            assertEquals(regionDir, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -101,11 +379,28 @@ class FilesystemWindowsNativeTest {
 
             val noFollow = Filesystem.stat(linkedDir, followSymlinks = false)
             val follow = Filesystem.stat(linkedDir, followSymlinks = true)
-            val listed = Filesystem.list(linkedDir).map { it.toString() }
+            val listed = Filesystem.list(linkedDir, ListOptions(followSymlinks = true)).map { it.toString() }
 
             assertTrue(noFollow.isSymbolicLink)
             assertTrue(follow.isDirectory)
             assertEquals(listOf(childOf(linkedDir, "r.0.0.mca").toString()), listed)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun readLinkReturnsStoredTargetForJunctions() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-readlink-junction-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val linkedDir = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            createWindowsJunction(linkedDir, targetDir)
+
+            val readTarget = Filesystem.readLink(linkedDir)
+
+            assertEquals(normalizeWindowsPath(targetDir), normalizeWindowsPath(readTarget))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -192,7 +487,7 @@ class FilesystemWindowsNativeTest {
 
             Filesystem.openReadOnly(file).use { handle ->
                 val bytes = ByteArray(6)
-                assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                 assertEquals("second", bytes.decodeToString())
             }
 
@@ -263,13 +558,13 @@ class FilesystemWindowsNativeTest {
                 when (handle.punchHole(4_224L, 512L)) {
                     HolePunchResult.PUNCHED -> {
                         val zeroed = ByteArray(512)
-                        assertEquals(zeroed.size, handle.readFullyAt(4_224L, zeroed))
+                        assertEquals(zeroed.size, handle.readUpToAt(4_224L, zeroed))
                         assertContentEquals(ByteArray(zeroed.size), zeroed)
                     }
-                    HolePunchResult.UNSUPPORTED -> assertEquals(CapabilitySupport.SUPPORTED, Filesystem.capabilities().holePunching)
+                    HolePunchResult.UNSUPPORTED -> assertEquals(CapabilityGuarantee.BEST_EFFORT, Filesystem.capabilities().holePunching)
                     HolePunchResult.ZEROED_ONLY -> {
                         val zeroed = ByteArray(512)
-                        assertEquals(zeroed.size, handle.readFullyAt(4_224L, zeroed))
+                        assertEquals(zeroed.size, handle.readUpToAt(4_224L, zeroed))
                         assertContentEquals(ByteArray(zeroed.size), zeroed)
                     }
                 }
@@ -302,6 +597,61 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun statExposesDosMetadataAndLinkCount() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-metadata-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+
+            val metadata = Filesystem.stat(file)
+
+            assertTrue(metadata.isRegularFile)
+            assertNotNull(metadata.createdAt)
+            assertNotNull(metadata.modifiedAt)
+            assertNotNull(metadata.accessedAt)
+            assertNotNull(metadata.dosAttributes)
+            assertNotNull(metadata.linkCount)
+            assertTrue(assertNotNull(metadata.linkCount) >= 1L)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun setTimestampsAndDosAttributesUpdateWindowsMetadata() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-metadata-setters-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            val expectedCreatedAt = Instant.fromEpochMilliseconds(1_700_000_888_000L)
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_000_999_000L)
+            val expectedAccessedAt = Instant.fromEpochMilliseconds(1_700_001_111_000L)
+
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+            Filesystem.setTimestamps(
+                file,
+                FileTimestampUpdate(
+                    createdAt = expectedCreatedAt,
+                    modifiedAt = expectedModifiedAt,
+                    accessedAt = expectedAccessedAt,
+                ),
+            )
+
+            val initial = assertNotNull(Filesystem.stat(file).dosAttributes)
+            val updated = initial.copy(hidden = !initial.hidden)
+            Filesystem.setDosAttributes(file, updated)
+
+            val metadata = Filesystem.stat(file)
+
+            assertEquals(expectedCreatedAt, metadata.createdAt)
+            assertEquals(expectedModifiedAt, metadata.modifiedAt)
+            assertEquals(expectedAccessedAt, metadata.accessedAt)
+            assertEquals(updated, metadata.dosAttributes)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun mappedRegionSyncStillWorksAfterParentHandleClose() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-sync-ownership-")
         try {
@@ -323,8 +673,33 @@ class FilesystemWindowsNativeTest {
 
             Filesystem.openReadOnly(file).use { verify ->
                 val readBack = ByteArray(1)
-                assertEquals(1, verify.readFullyAt(512L, readBack))
+                assertEquals(1, verify.readUpToAt(512L, readBack))
                 assertEquals(0x5a.toByte(), readBack[0])
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun singleSegmentMappedRegionCloseReleasesWindowsHandles() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-close-single-")
+        try {
+            val file = childOf(tempDir, "r.7.8.mca")
+            val handle = Filesystem.openReadWrite(file, create = true)
+            try {
+                handle.preallocate(8_192L)
+                val region = handle.mapReadWrite(offset = 0L, length = 4_096L)
+                try {
+                    handle.close()
+                    assertFalse(canOpenWindowsFileExclusively(file))
+                    region.close()
+                    assertTrue(canOpenWindowsFileExclusively(file))
+                } finally {
+                    runCatching { region.close() }
+                }
+            } finally {
+                runCatching { handle.close() }
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -360,7 +735,7 @@ class FilesystemWindowsNativeTest {
                 }
 
                 val grownByte = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(1, handle.readUpToAt(1_412L, grownByte))
                 assertEquals(0x2a.toByte(), grownByte[0])
 
                 val overflowError =
@@ -431,30 +806,85 @@ class FilesystemWindowsNativeTest {
 
             Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(windowOffset, first))
+                assertEquals(1, handle.readUpToAt(windowOffset, first))
                 assertEquals(0x41.toByte(), first[0])
 
                 val payloadRead = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(payloadOffset, payloadRead))
+                assertEquals(payload.size, handle.readUpToAt(payloadOffset, payloadRead))
                 assertContentEquals(payload, payloadRead)
 
                 val last = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(lastOffset, last))
+                assertEquals(1, handle.readUpToAt(lastOffset, last))
                 assertEquals(0x42.toByte(), last[0])
 
                 val directRead = ByteArray(directPayload.size)
-                assertEquals(directPayload.size, handle.readFullyAt(directOffset, directRead))
+                assertEquals(directPayload.size, handle.readUpToAt(directOffset, directRead))
                 assertContentEquals(directPayload, directRead)
 
                 val typedRead = ByteArray(4)
-                assertEquals(typedRead.size, handle.readFullyAt(typedWindowOffset + 2L, typedRead))
+                assertEquals(typedRead.size, handle.readUpToAt(typedWindowOffset + 2L, typedRead))
                 assertContentEquals(byteArrayOf(0x0d, 0x0c, 0x0b, 0x0a), typedRead)
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
     }
+
+    @Test
+    fun compositeMappedRegionCloseReleasesAllWindowsHandles() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-close-composite-")
+        try {
+            val file = childOf(tempDir, "r.17.18.mca")
+            val handle = Filesystem.openReadWrite(file, create = true)
+            val maxSegmentLength = windowsCompositeSegmentLengthForTesting()
+            try {
+                handle.preallocate(maxSegmentLength * 3)
+                val region =
+                    mapWindowsForTesting(
+                        handle = handle,
+                        offset = 0L,
+                        length = maxSegmentLength * 3,
+                        mode = MemoryMapMode.READ_WRITE,
+                        maxSegmentLength = maxSegmentLength,
+                    )
+                try {
+                    handle.close()
+                    assertFalse(canOpenWindowsFileExclusively(file))
+                    region.close()
+                    assertTrue(canOpenWindowsFileExclusively(file))
+                } finally {
+                    runCatching { region.close() }
+                }
+            } finally {
+                runCatching { handle.close() }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
 }
+
+private fun canOpenWindowsFileExclusively(path: Path): Boolean =
+    memScoped {
+        val handle =
+            CreateFileW(
+                path.toString().replace('/', '\\'),
+                GENERIC_READ,
+                0u,
+                null,
+                OPEN_EXISTING.toUInt(),
+                FILE_ATTRIBUTE_NORMAL.toUInt(),
+                null,
+            )
+        if (handle == null || handle == INVALID_HANDLE_VALUE) {
+            return@memScoped false
+        }
+        try {
+            true
+        } finally {
+            CloseHandle(handle)
+        }
+    }
 
 private fun createWindowsFileSymlink(
     link: Path,
@@ -470,6 +900,71 @@ private fun createWindowsFileSymlink(
         """powershell -NoProfile -Command "New-Item -ItemType SymbolicLink -Path '$linkPath' -Target '$targetPath' | Out-Null""""
     return system(ps) == 0
 }
+
+private fun symbolicLinkReparseBuffer(target: String): ByteArray {
+    val targetBytes = utf16leBytes(target)
+    val pathBufferOffset = 20
+    val buffer = ByteArray(pathBufferOffset + targetBytes.size)
+    writeUIntLe(buffer, 0, 0xA000000Cu)
+    writeUShortLe(buffer, 4, (buffer.size - 8).toUShort())
+    writeUShortLe(buffer, 8, 0u)
+    writeUShortLe(buffer, 10, targetBytes.size.toUShort())
+    writeUShortLe(buffer, 12, 0u)
+    writeUShortLe(buffer, 14, targetBytes.size.toUShort())
+    writeUIntLe(buffer, 16, 1u)
+    targetBytes.copyInto(buffer, destinationOffset = pathBufferOffset)
+    return buffer
+}
+
+private fun mountPointReparseBuffer(target: String): ByteArray {
+    val targetBytes = utf16leBytes(target)
+    val pathBufferOffset = 16
+    val buffer = ByteArray(pathBufferOffset + targetBytes.size)
+    writeUIntLe(buffer, 0, 0xA0000003u)
+    writeUShortLe(buffer, 4, (buffer.size - 8).toUShort())
+    writeUShortLe(buffer, 8, 0u)
+    writeUShortLe(buffer, 10, targetBytes.size.toUShort())
+    writeUShortLe(buffer, 12, 0u)
+    writeUShortLe(buffer, 14, targetBytes.size.toUShort())
+    targetBytes.copyInto(buffer, destinationOffset = pathBufferOffset)
+    return buffer
+}
+
+private fun utf16leBytes(value: String): ByteArray {
+    val bytes = ByteArray(value.length * 2)
+    value.forEachIndexed { index, ch ->
+        val code = ch.code
+        bytes[index * 2] = (code and 0xff).toByte()
+        bytes[(index * 2) + 1] = ((code ushr 8) and 0xff).toByte()
+    }
+    return bytes
+}
+
+private fun writeUShortLe(
+    buffer: ByteArray,
+    offset: Int,
+    value: UShort,
+) {
+    val code = value.toInt()
+    buffer[offset] = (code and 0xff).toByte()
+    buffer[offset + 1] = ((code ushr 8) and 0xff).toByte()
+}
+
+private fun writeUIntLe(
+    buffer: ByteArray,
+    offset: Int,
+    value: UInt,
+) {
+    val code = value.toLong()
+    buffer[offset] = (code and 0xff).toByte()
+    buffer[offset + 1] = ((code ushr 8) and 0xff).toByte()
+    buffer[offset + 2] = ((code ushr 16) and 0xff).toByte()
+    buffer[offset + 3] = ((code ushr 24) and 0xff).toByte()
+}
+
+private fun normalizeWindowsPath(path: Path): String = normalizeWindowsPathString(path.toString())
+
+private fun normalizeWindowsPathString(path: String): String = path.replace('\\', '/').trimEnd('/')
 
 private fun createWindowsJunction(
     link: Path,
@@ -501,4 +996,30 @@ private fun createWindowsTempDirectory(prefix: String): Path {
         code = FilesystemErrorCode.IO,
         operation = "create-temp-directory",
     )
+}
+
+private fun setWindowsFileTimes(
+    path: Path,
+    instant: Instant,
+) = memScoped {
+    val handle =
+        CreateFileW(
+            path.toString().replace('/', '\\'),
+            FILE_WRITE_ATTRIBUTES.toUInt(),
+            (FILE_SHARE_READ.toLong() or FILE_SHARE_WRITE.toLong() or FILE_SHARE_DELETE.toLong()).toUInt(),
+            null,
+            OPEN_EXISTING.toUInt(),
+            FILE_ATTRIBUTE_NORMAL.toUInt(),
+            null,
+        )
+    check(handle != null && handle != INVALID_HANDLE_VALUE) { "Failed to open $path for SetFileTime" }
+    try {
+        val raw = (instant.toEpochMilliseconds() * 10_000L) + 116444736000000000L
+        val fileTime = alloc<FILETIME>()
+        fileTime.dwLowDateTime = (raw and 0xffff_ffffL).toUInt()
+        fileTime.dwHighDateTime = ((raw ushr 32) and 0xffff_ffffL).toUInt()
+        check(SetFileTime(handle, fileTime.ptr, fileTime.ptr, fileTime.ptr) != 0) { "SetFileTime failed for $path" }
+    } finally {
+        CloseHandle(handle)
+    }
 }

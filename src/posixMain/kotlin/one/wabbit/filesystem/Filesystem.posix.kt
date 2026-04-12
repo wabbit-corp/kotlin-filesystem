@@ -2,12 +2,18 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofollow
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_openat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_readlinkat
 import kotlin.random.Random
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
@@ -23,6 +29,8 @@ import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EEXIST
 import platform.posix.EINVAL
+import platform.posix.EINTR
+import platform.posix.ELOOP
 import platform.posix.EISDIR
 import platform.posix.ENOSPC
 import platform.posix.ENOSYS
@@ -42,8 +50,10 @@ import platform.posix.MAP_FAILED
 import platform.posix.MAP_PRIVATE
 import platform.posix.MAP_SHARED
 import platform.posix.MS_SYNC
+import platform.posix.O_APPEND
 import platform.posix.O_CREAT
 import platform.posix.O_EXCL
+import platform.posix.O_NOFOLLOW
 import platform.posix.O_RDONLY
 import platform.posix.O_RDWR
 import platform.posix.O_TRUNC
@@ -56,14 +66,19 @@ import platform.posix.S_IFLNK
 import platform.posix.S_IFMT
 import platform.posix.S_IFREG
 import platform.posix.close as posixClose
+import platform.posix.chmod
 import platform.posix.closedir
+import platform.posix.dup
 import platform.posix.errno
+import platform.posix.fdopendir
 import platform.posix.fcntl
 import platform.posix.fstat
 import platform.posix.fsync
 import platform.posix.ftruncate
+import platform.posix.getenv
 import platform.posix.getpagesize
 import platform.posix.lstat
+import platform.posix.link
 import platform.posix.memcpy
 import platform.posix.mkdir
 import platform.posix.mmap
@@ -73,14 +88,190 @@ import platform.posix.open
 import platform.posix.pread
 import platform.posix.pwrite
 import platform.posix.readdir
+import platform.posix.readlink
 import platform.posix.remove
 import platform.posix.rename
 import platform.posix.stat
 import platform.posix.strerror
+import platform.posix.symlink
+import platform.posix.write
 import platform.posix.stat as PosixStat
 
 private const val DEFAULT_FILE_MODE = 438
 private const val DEFAULT_DIRECTORY_MODE = 511
+
+private val POSIX_DOT_BYTES = byteArrayOf('.'.code.toByte())
+private val POSIX_DOT_DOT_BYTES = byteArrayOf('.'.code.toByte(), '.'.code.toByte())
+private const val POSIX_PATH_SEPARATOR_BYTE: Byte = '/'.code.toByte()
+private const val POSIX_NUL_BYTE: Byte = 0
+
+class PosixRawName private constructor(
+    private val bytesBacking: ByteArray,
+) {
+    init {
+        require(bytesBacking.isNotEmpty()) {
+            "POSIX raw entry names must not be empty"
+        }
+        require(bytesBacking.none { it == POSIX_NUL_BYTE }) {
+            "POSIX raw entry names must not contain NUL"
+        }
+        require(bytesBacking.none { it == POSIX_PATH_SEPARATOR_BYTE }) {
+            "POSIX raw entry names must not contain '/'"
+        }
+        require(!bytesBacking.contentEquals(POSIX_DOT_BYTES) && !bytesBacking.contentEquals(POSIX_DOT_DOT_BYTES)) {
+            "POSIX raw entry names must not be . or .."
+        }
+    }
+
+    val bytes: ByteArray
+        get() = bytesBacking.copyOf()
+
+    fun utf8OrNull(): String? =
+        runCatching {
+            bytesBacking.decodeToString(throwOnInvalidSequence = true)
+        }.getOrNull()
+
+    override fun equals(other: Any?): Boolean = other is PosixRawName && bytesBacking.contentEquals(other.bytesBacking)
+
+    override fun hashCode(): Int = bytesBacking.contentHashCode()
+
+    override fun toString(): String = utf8OrNull() ?: escapePosixBytes(bytesBacking, allowSlash = false)
+
+    internal fun rawBytes(): ByteArray = bytesBacking
+
+    companion object {
+        fun of(bytes: ByteArray): PosixRawName = PosixRawName(bytes.copyOf())
+
+        fun utf8(value: String): PosixRawName = of(value.encodeToByteArray())
+    }
+}
+
+class PosixRawPath private constructor(
+    private val bytesBacking: ByteArray,
+) {
+    init {
+        require(bytesBacking.none { it == POSIX_NUL_BYTE }) {
+            "POSIX raw paths must not contain NUL"
+        }
+    }
+
+    val bytes: ByteArray
+        get() = bytesBacking.copyOf()
+
+    fun utf8OrNull(): String? =
+        runCatching {
+            bytesBacking.decodeToString(throwOnInvalidSequence = true)
+        }.getOrNull()
+
+    fun resolve(name: PosixRawName): PosixRawPath {
+        val child = name.rawBytes()
+        if (bytesBacking.isEmpty()) {
+            return of(child)
+        }
+        if (bytesBacking.last() == POSIX_PATH_SEPARATOR_BYTE) {
+            return of(bytesBacking + child)
+        }
+        return of(bytesBacking + byteArrayOf(POSIX_PATH_SEPARATOR_BYTE) + child)
+    }
+
+    override fun equals(other: Any?): Boolean = other is PosixRawPath && bytesBacking.contentEquals(other.bytesBacking)
+
+    override fun hashCode(): Int = bytesBacking.contentHashCode()
+
+    override fun toString(): String = utf8OrNull() ?: escapePosixBytes(bytesBacking, allowSlash = true)
+
+    internal fun rawBytes(): ByteArray = bytesBacking
+
+    companion object {
+        fun of(bytes: ByteArray): PosixRawPath = PosixRawPath(bytes.copyOf())
+
+        fun utf8(value: String): PosixRawPath = of(value.encodeToByteArray())
+    }
+}
+
+interface PosixRawOpenFileHandle : OpenFileHandle {
+    val rawPath: PosixRawPath
+}
+
+interface PosixRawReadableFileHandle : PosixRawOpenFileHandle, ReadableFileHandle
+
+interface PosixRawWritableFileHandle : PosixRawOpenFileHandle, WritableFileHandle
+
+interface PosixRawFileHandle : PosixRawReadableFileHandle, PosixRawWritableFileHandle, FileHandle
+
+interface PosixRawDirectoryHandle : DirectoryHandle {
+    val rawPath: PosixRawPath
+
+    fun listRawEach(visitor: (PosixRawName) -> Unit)
+
+    fun listRaw(): List<PosixRawName> =
+        buildList {
+            listRawEach(::add)
+        }
+
+    fun listRawSorted(): List<PosixRawName> = listRaw().sortedWith(Comparator(::comparePosixRawNames))
+
+    fun stat(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): FileMetadata
+
+    fun exists(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): Boolean = stat(name, symlinkPolicy).exists
+
+    fun openReadOnly(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): PosixRawReadableFileHandle
+
+    fun openReadWrite(
+        name: PosixRawName,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): PosixRawFileHandle
+
+    fun openWriteOnly(
+        name: PosixRawName,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+    ): PosixRawWritableFileHandle
+
+    fun openDirectory(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): PosixRawDirectoryHandle
+
+    fun createDirectory(name: PosixRawName)
+
+    fun readRawLink(name: PosixRawName): PosixRawPath
+}
+
+fun DirectoryHandle.asPosixRawDirectoryHandle(): PosixRawDirectoryHandle? = this as? PosixRawDirectoryHandle
+
+fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
+    asPosixRawDirectoryHandle()
+        ?: throw FilesystemException(
+            "Directory handle is not backed by a POSIX raw-name implementation: $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "open-posix-raw-directory",
+        )
+
+fun FilesystemProvider.openPosixRawDirectory(
+    path: Path,
+    followSymlinks: Boolean = true,
+): PosixRawDirectoryHandle = openDirectory(path, followSymlinks).requirePosixRawDirectoryHandle()
+
+fun Filesystem.openPosixRawDirectory(
+    path: Path,
+    followSymlinks: Boolean = true,
+): PosixRawDirectoryHandle = openDirectory(path, followSymlinks).requirePosixRawDirectoryHandle()
 
 internal expect fun clearPosixErrno()
 
@@ -89,11 +280,57 @@ internal class PosixFilesystemDelegate(
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
+    private val setTimestampsImpl: (Path, FileTimestampUpdate, Boolean) -> Unit,
+    private val copyTimestamps: (Path, PosixStat, Path, Boolean) -> Unit,
     private val moveNoReplace: (Path, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
 ) {
     fun capabilities(): FilesystemCapabilities = capabilities
+
+    fun tempDirectory(): Path = Path(getenv("TMPDIR")?.toKString() ?: "/tmp")
+
+    fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle {
+        val flags = O_RDONLY or (if (!followSymlinks) O_NOFOLLOW else 0)
+        val fd = retryPosixIntCall { open(path.toString(), flags, 0) }
+        if (fd < 0) {
+            val err = errno
+            if (!followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-directory",
+                )
+            }
+            throw errnoException("open-directory", path, err)
+        }
+        try {
+            if (openedPosixType(path, fd) != EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+            }
+            return PosixDirectoryHandle(
+                path = path,
+                fd = fd,
+                metadataFromStat = metadataFromStat,
+                dataSync = dataSync,
+                fullSync = fullSync,
+                preallocate = preallocate,
+                punchHole = punchHole,
+            )
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
+        }
+    }
 
     fun open(
         path: Path,
@@ -107,13 +344,78 @@ internal class PosixFilesystemDelegate(
             }) or
                 (if (options.create) O_CREAT else 0) or
                 (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
-                (if (options.truncateExisting) O_TRUNC else 0)
+                (if (options.truncateExisting) O_TRUNC else 0) or
+                (if (!options.followSymlinks) O_NOFOLLOW else 0)
 
-        val fd = open(path.toString(), flags, DEFAULT_FILE_MODE)
-        if (fd < 0) {
-            throw errnoException("open", path)
+        val fd = retryPosixIntCall {
+            open(path.toString(), flags, DEFAULT_FILE_MODE)
         }
-        return PosixFileHandle(path, fd, dataSync, fullSync, preallocate, punchHole)
+        if (fd < 0) {
+            val err = errno
+            if (!options.followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open",
+                )
+            }
+            throw errnoException("open", path, err)
+        }
+        try {
+            if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open",
+                )
+            }
+            return PosixFileHandle(path, fd, dataSync, fullSync, preallocate, punchHole)
+        } catch (e: Throwable) {
+            posixClose(fd)
+            throw e
+        }
+    }
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle {
+        val flags =
+            O_WRONLY or
+                O_APPEND or
+                (if (create) O_CREAT else 0) or
+                (if (!followSymlinks) O_NOFOLLOW else 0)
+
+        val fd = retryPosixIntCall { open(path.toString(), flags, DEFAULT_FILE_MODE) }
+        if (fd < 0) {
+            val err = errno
+            if (!followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-atomic-append",
+                )
+            }
+            throw errnoException("open-atomic-append", path, err)
+        }
+        try {
+            if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open-atomic-append",
+                )
+            }
+            return PosixAtomicAppendingFileHandle(path, fd, dataSync, fullSync)
+        } catch (e: Throwable) {
+            posixClose(fd)
+            throw e
+        }
     }
 
     fun stat(
@@ -130,9 +432,9 @@ internal class PosixFilesystemDelegate(
             val info = alloc<PosixStat>()
             val rc =
                 if (followSymlinks) {
-                    stat(syscallPath.toString(), info.ptr)
+                    retryPosixIntCall { stat(syscallPath.toString(), info.ptr) }
                 } else {
-                    lstat(syscallPath.toString(), info.ptr)
+                    retryPosixIntCall { lstat(syscallPath.toString(), info.ptr) }
                 }
 
             if (rc != 0) {
@@ -146,22 +448,102 @@ internal class PosixFilesystemDelegate(
             metadataFromStat(path, info, followSymlinks)
         }
 
-    fun createDirectory(path: Path) {
-        if (mkdir(path.toString(), DEFAULT_DIRECTORY_MODE.convert()) == 0) {
-            return
+    fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean {
+        val firstMetadata = stat(first, followSymlinks)
+        val secondMetadata = stat(second, followSymlinks)
+        if (!firstMetadata.exists || !secondMetadata.exists) {
+            return false
         }
-
-        val err = errno
-        if (err == EEXIST && stat(path, followSymlinks = true).isDirectory) {
-            return
-        }
-        throw errnoException("mkdir", path, err)
+        val firstIdentity = firstMetadata.fileIdentity ?: return false
+        val secondIdentity = secondMetadata.fileIdentity ?: return false
+        return firstIdentity == secondIdentity
     }
 
-    fun list(path: Path): List<Path> {
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        if (update.isEmpty) {
+            return
+        }
+        if (update.createdAt != null) {
+            throw FilesystemException(
+                "Creation timestamp updates are not supported on this POSIX backend for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "set-timestamps",
+            )
+        }
+        val current = stat(path, followSymlinks)
+        if (!current.exists) {
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = "set-timestamps",
+            )
+        }
+        val effective =
+            FileTimestampUpdate(
+                modifiedAt = update.modifiedAt ?: current.modifiedAt,
+                accessedAt = update.accessedAt ?: current.accessedAt,
+            )
+        if (effective.isEmpty) {
+            return
+        }
+        setTimestampsImpl(path, effective, followSymlinks)
+    }
+
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        if (!followSymlinks && stat(path, followSymlinks = false).isSymbolicLink) {
+            throw FilesystemException(
+                "Setting POSIX permissions on a symbolic link without following it is not supported for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "set-posix-permissions",
+            )
+        }
+        if (retryPosixIntCall { chmod(path.toString(), permissions.modeBits.convert()) } != 0) {
+            throw errnoException("set-posix-permissions", path, errno)
+        }
+    }
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "DOS attributes are not supported on this POSIX backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-dos-attributes",
+        )
+    }
+
+    fun createDirectory(path: Path) {
+        if (retryPosixIntCall { mkdir(path.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+            return
+        }
+        throw errnoException("mkdir", path, errno)
+    }
+
+    fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) {
         val directory = opendirChecked(path)
         try {
-            return listDirectoryEntries(
+            forEachDirectoryEntry(
                 path = path,
                 directory = directory,
                 readEntryName = { handle ->
@@ -169,6 +551,7 @@ internal class PosixFilesystemDelegate(
                     readdir(handle)?.pointed?.d_name?.toKString()
                 },
                 errnoProvider = { errno },
+                emit = emit,
             )
         } finally {
             closedir(directory)
@@ -182,11 +565,11 @@ internal class PosixFilesystemDelegate(
     ): Path {
         repeat(128) {
             val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd = open(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE)
+            val fd = retryPosixIntCall { open(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
             if (fd >= 0) {
                 if (posixClose(fd) != 0) {
                     val err = errno
-                    remove(candidate.toString())
+                    retryPosixIntCall { remove(candidate.toString()) }
                     throw errnoException("close", candidate, err)
                 }
                 return candidate
@@ -205,6 +588,144 @@ internal class PosixFilesystemDelegate(
         )
     }
 
+    fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile {
+        repeat(128) {
+            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
+            val fd = retryPosixIntCall { open(candidate.toString(), O_RDWR or O_CREAT or O_EXCL, DEFAULT_FILE_MODE) }
+            if (fd >= 0) {
+                try {
+                    val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
+                    return PosixAtomicReplaceTempFile(
+                        delegate = PosixFileHandle(candidate, fd, dataSync, fullSync, preallocate, punchHole),
+                        initialIdentity = identity,
+                    )
+                } catch (t: Throwable) {
+                    posixClose(fd)
+                    throw t
+                }
+            }
+
+            if (errno != EEXIST) {
+                throw errnoException("create-temp", candidate)
+            }
+        }
+
+        throw FilesystemException(
+            "Failed to create a unique temp file in $directory after repeated attempts",
+            path = directory,
+            code = FilesystemErrorCode.IO,
+            operation = "create-temp",
+        )
+    }
+
+    fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path {
+        repeat(128) {
+            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
+            if (retryPosixIntCall { mkdir(candidate.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
+                return candidate
+            }
+            if (errno != EEXIST) {
+                throw errnoException("create-temp-directory", candidate)
+            }
+        }
+
+        throw FilesystemException(
+            "Failed to create a unique temp directory in $directory after repeated attempts",
+            path = directory,
+            code = FilesystemErrorCode.IO,
+            operation = "create-temp-directory",
+        )
+    }
+
+    fun createSymbolicLink(
+        linkPath: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        if (retryPosixIntCall { symlink(target.toString(), linkPath.toString()) } != 0) {
+            throw errnoException("symlink", target, targetPath = linkPath)
+        }
+    }
+
+    fun readLink(path: Path): Path {
+        var capacity = 256
+        while (true) {
+            val buffer = ByteArray(capacity)
+            val read =
+                buffer.usePinned { pinned ->
+                    retryPosixSsizeCall {
+                        readlink(path.toString(), pinned.addressOf(0), buffer.size.convert())
+                    }
+                }
+            if (read < 0) {
+                throw errnoException("readlink", path)
+            }
+            val count = read.toInt()
+            if (count < buffer.size) {
+                return Path(buffer.copyOf(count).decodeToString())
+            }
+            capacity *= 2
+        }
+    }
+
+    fun createHardLink(
+        linkPath: Path,
+        existing: Path,
+    ) {
+        if (retryPosixIntCall { link(existing.toString(), linkPath.toString()) } != 0) {
+            throw errnoException("hardlink", existing, targetPath = linkPath)
+        }
+    }
+
+    fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) = memScoped {
+        if (!preservePermissions && !preserveTimestamps) {
+            return@memScoped
+        }
+        val info = alloc<PosixStat>()
+        val sourcePath = if (followSourceSymlinks) source else normalizeNofollowPath(source)
+        val rc =
+            if (followSourceSymlinks) {
+                retryPosixIntCall { stat(sourcePath.toString(), info.ptr) }
+            } else {
+                retryPosixIntCall { lstat(sourcePath.toString(), info.ptr) }
+            }
+        if (rc != 0) {
+            val err = errno
+            if (err == ENOENT || err == ENOTDIR) {
+                return@memScoped
+            }
+            throw errnoException("copy-metadata", source, err, targetPath = target)
+        }
+        if (entryTypeOf(info) != EntryType.FILE) {
+            return@memScoped
+        }
+
+        if (preservePermissions) {
+            val permissionBits = info.st_mode.toInt() and 0x0FFF
+            if (retryPosixIntCall { chmod(target.toString(), permissionBits.convert()) } != 0) {
+                throw errnoException("copy-metadata", source, targetPath = target)
+            }
+        }
+        if (preserveTimestamps) {
+            copyTimestamps(source, info, target, followTargetSymlinks)
+        }
+    }
+
     fun move(
         source: Path,
         target: Path,
@@ -216,8 +737,8 @@ internal class PosixFilesystemDelegate(
             return
         }
 
-        if (rename(source.toString(), target.toString()) != 0) {
-            throw errnoException(if (atomic) "rename-atomic" else "rename", source)
+        if (retryPosixIntCall { rename(source.toString(), target.toString()) } != 0) {
+            throw errnoException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
         }
     }
 
@@ -240,12 +761,12 @@ internal class PosixFilesystemDelegate(
                 )
         }
 
-        val fd = open(path.toString(), O_RDONLY, 0)
+        val fd = retryPosixIntCall { open(path.toString(), O_RDONLY, 0) }
         if (fd < 0) {
             throw errnoException("open-directory", path)
         }
         try {
-            if (fsync(fd) != 0) {
+            if (retryPosixIntCall { fsync(fd) } != 0) {
                 throw errnoException("fsync-directory", path)
             }
         } finally {
@@ -257,7 +778,7 @@ internal class PosixFilesystemDelegate(
         path: Path,
         ignoreMissing: Boolean,
     ) {
-        if (remove(path.toString()) == 0) {
+        if (retryPosixIntCall { remove(path.toString()) } == 0) {
             return
         }
 
@@ -272,26 +793,334 @@ internal class PosixFilesystemDelegate(
         platform.posix.opendir(path.toString()) ?: throw errnoException("opendir", path)
 }
 
-internal fun <T> listDirectoryEntries(
+internal fun <T> forEachDirectoryEntry(
     path: Path,
     directory: T,
     readEntryName: (T) -> String?,
     errnoProvider: () -> Int,
-): List<Path> {
-    val entries = ArrayList<Path>()
+    emit: (Path) -> Unit,
+) {
     while (true) {
         val name = readEntryName(directory)
         if (name == null) {
             val err = errnoProvider()
             if (err == 0) {
-                return entries.sortedBy { it.toString() }
+                return
             }
             throw errnoException("list", path, err)
         }
         if (name != "." && name != "..") {
-            entries += childOf(path, name)
+            emit(childOf(path, name))
         }
     }
+}
+
+private class PosixDirectoryHandle(
+    override val path: Path,
+    private val fd: Int,
+    private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
+    private val dataSync: (Path, Int) -> Unit,
+    private val fullSync: (Path, Int) -> Unit,
+    private val preallocate: (Path, Int, Long) -> PreallocationResult,
+    private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
+    override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
+    private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+) : PosixRawDirectoryHandle {
+    override fun listEach(visitor: (Path) -> Unit) {
+        listRawEach { name ->
+            visitor(Path(name.toString()))
+        }
+    }
+
+    override fun listRawEach(visitor: (PosixRawName) -> Unit) {
+        checkOpen()
+        val duplicated = retryPosixIntCall { dup(fd) }
+        if (duplicated < 0) {
+            throw errnoException("dup-directory", path)
+        }
+        val directory = fdopendir(duplicated)
+        if (directory == null) {
+            val err = errno
+            posixClose(duplicated)
+            throw errnoException("fdopendir", path, err)
+        }
+
+        try {
+            while (true) {
+                clearPosixErrno()
+                val entry = readdir(directory)
+                if (entry == null) {
+                    val err = errno
+                    if (err == 0) {
+                        return
+                    }
+                    throw errnoException("list", path, err)
+                }
+                val name = readPosixDirentNameBytes(entry)
+                if (!name.contentEquals(POSIX_DOT_BYTES) && !name.contentEquals(POSIX_DOT_DOT_BYTES)) {
+                    visitor(PosixRawName.of(name))
+                }
+            }
+        } finally {
+            closedir(directory)
+        }
+    }
+
+    override fun stat(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileMetadata = stat(posixRawNameOf(name), symlinkPolicy)
+
+    override fun stat(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileMetadata {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        return memScoped {
+            val info = alloc<PosixStat>()
+            val flags = if (symlinkPolicy.followsFinalComponent) 0 else kotlin_filesystem_posix_at_symlink_nofollow()
+            val rawName = name.toCString(this)
+            val rc = retryPosixIntCall { kotlin_filesystem_posix_fstatat(fd, rawName.reinterpret(), info.ptr, flags) }
+            if (rc != 0) {
+                val err = errno
+                if (err == ENOENT || err == ENOTDIR) {
+                    return@memScoped FileMetadata.missing(childPath)
+                }
+                throw errnoException("stat", childPath, err)
+            }
+            metadataFromStat(childPath, info, symlinkPolicy.followsFinalComponent)
+        }
+    }
+
+    override fun openReadOnly(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): ReadableFileHandle = openReadOnly(posixRawNameOf(name), symlinkPolicy)
+
+    override fun openReadOnly(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy,
+    ): PosixRawReadableFileHandle = openRelativeRaw(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+
+    override fun openReadWrite(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileHandle = openReadWrite(posixRawNameOf(name), create, createNew, truncateExisting, symlinkPolicy)
+
+    override fun openReadWrite(
+        name: PosixRawName,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): PosixRawFileHandle =
+        openRelativeRaw(
+            name,
+            OpenOptions.readWrite(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openWriteOnly(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): WritableFileHandle = openWriteOnly(posixRawNameOf(name), create, createNew, truncateExisting, symlinkPolicy)
+
+    override fun openWriteOnly(
+        name: PosixRawName,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): PosixRawWritableFileHandle =
+        openRelativeRaw(
+            name,
+            OpenOptions.writeOnly(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openDirectory(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): DirectoryHandle = openDirectory(posixRawNameOf(name), symlinkPolicy)
+
+    override fun openDirectory(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy,
+    ): PosixRawDirectoryHandle {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        val flags = O_RDONLY or (if (!symlinkPolicy.followsFinalComponent) O_NOFOLLOW else 0)
+        val childFd =
+            memScoped {
+                val rawName = name.toCString(this)
+                retryPosixIntCall { kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), flags, 0) }
+            }
+        if (childFd < 0) {
+            val err = errno
+            if (!symlinkPolicy.followsFinalComponent && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-directory",
+                )
+            }
+            throw errnoException("open-directory", childPath, err)
+        }
+        try {
+            if (openedPosixType(childPath, childFd) != EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is not a directory: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+            }
+            return PosixDirectoryHandle(
+                path = childPath,
+                fd = childFd,
+                metadataFromStat = metadataFromStat,
+                dataSync = dataSync,
+                fullSync = fullSync,
+                preallocate = preallocate,
+                punchHole = punchHole,
+                rawPath = rawPath.resolve(name),
+            )
+        } catch (t: Throwable) {
+            posixClose(childFd)
+            throw t
+        }
+    }
+
+    override fun createDirectory(name: Path) {
+        createDirectory(posixRawNameOf(name))
+    }
+
+    override fun createDirectory(name: PosixRawName) {
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        val rc =
+            memScoped {
+                val rawName = name.toCString(this)
+                retryPosixIntCall { kotlin_filesystem_posix_mkdirat(fd, rawName.reinterpret(), DEFAULT_DIRECTORY_MODE) }
+            }
+        if (rc != 0) {
+            throw errnoException("mkdir", childPath, errno)
+        }
+    }
+
+    override fun readRawLink(name: PosixRawName): PosixRawPath {
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        return readPosixLinkBytes(
+            childPath = childPath,
+            initialCapacity = 256,
+        ) { buffer, capacity ->
+            memScoped {
+                val rawName = name.toCString(this)
+                retryPosixSsizeCall {
+                    kotlin_filesystem_posix_readlinkat(fd, rawName.reinterpret(), buffer.reinterpret(), capacity)
+                }
+            }
+        }
+    }
+
+    override fun sync() {
+        checkOpen()
+        if (retryPosixIntCall { fsync(fd) } != 0) {
+            throw errnoException("fsync-directory", path)
+        }
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            if (posixClose(fd) != 0) {
+                throw errnoException("close", path)
+            }
+        }
+    }
+
+    private fun openRelativeRaw(
+        name: PosixRawName,
+        options: OpenOptions,
+    ): PosixRawFileHandle {
+        requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        val flags =
+            (when {
+                options.read && options.write -> O_RDWR
+                options.write -> O_WRONLY
+                else -> O_RDONLY
+            }) or
+                (if (options.create) O_CREAT else 0) or
+                (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
+                (if (options.truncateExisting) O_TRUNC else 0) or
+                (if (!options.followSymlinks) O_NOFOLLOW else 0)
+        val childFd =
+            memScoped {
+                val rawName = name.toCString(this)
+                retryPosixIntCall { kotlin_filesystem_posix_openat(fd, rawName.reinterpret(), flags, DEFAULT_FILE_MODE) }
+            }
+        if (childFd < 0) {
+            val err = errno
+            if (!options.followSymlinks && err == ELOOP) {
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open",
+                )
+            }
+            throw errnoException("open", childPath, err)
+        }
+        try {
+            if (openedPosixType(childPath, childFd) == EntryType.DIRECTORY) {
+                throw FilesystemException(
+                    "Path is a directory: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.IS_DIRECTORY,
+                    operation = "open",
+                )
+            }
+            return PosixRawFileHandleDelegate(
+                delegate = PosixFileHandle(childPath, childFd, dataSync, fullSync, preallocate, punchHole),
+                rawPath = rawPath.resolve(name),
+            )
+        } catch (t: Throwable) {
+            posixClose(childFd)
+            throw t
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path, "Directory handle")
+    }
+}
+
+private class PosixRawFileHandleDelegate(
+    private val delegate: PosixFileHandle,
+    override val rawPath: PosixRawPath,
+) : PosixRawFileHandle, FileHandle by delegate {
+    override val path: Path
+        get() = delegate.path
 }
 
 private class PosixFileHandle(
@@ -316,7 +1145,7 @@ private class PosixFileHandle(
         if (byteCount == 0) return 0
 
         destination.usePinned { pinned ->
-            val read = pread(fd, pinned.addressOf(destinationOffset), byteCount.convert(), offset.convert())
+            val read = retryPosixSsizeCall { pread(fd, pinned.addressOf(destinationOffset), byteCount.convert(), offset.convert()) }
             if (read < 0) {
                 throw errnoException("pread", path)
             }
@@ -336,7 +1165,7 @@ private class PosixFileHandle(
         if (byteCount == 0) return 0
 
         source.usePinned { pinned ->
-            val written = pwrite(fd, pinned.addressOf(sourceOffset), byteCount.convert(), offset.convert())
+            val written = retryPosixSsizeCall { pwrite(fd, pinned.addressOf(sourceOffset), byteCount.convert(), offset.convert()) }
             if (written < 0) {
                 throw errnoException("pwrite", path)
             }
@@ -348,7 +1177,7 @@ private class PosixFileHandle(
         checkOpen()
         return memScoped {
             val info = alloc<PosixStat>()
-            if (fstat(fd, info.ptr) != 0) {
+            if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
                 throw errnoException("fstat", path)
             }
             info.st_size
@@ -358,7 +1187,7 @@ private class PosixFileHandle(
     override fun truncate(size: Long) {
         checkOpen()
         requireOffset(size)
-        if (ftruncate(fd, size.convert()) != 0) {
+        if (retryPosixIntCall { ftruncate(fd, size.convert()) } != 0) {
             throw errnoException("ftruncate", path)
         }
     }
@@ -430,13 +1259,11 @@ private class PosixFileHandle(
     ): MemoryMappedRegion = mapPosix(offset, length, MemoryMapMode.PRIVATE)
 
     override fun close() {
-        if (lifecycle.isClosed) {
-            return
+        closeHandleFailClosed(lifecycle) {
+            if (posixClose(fd) != 0) {
+                throw errnoException("close", path)
+            }
         }
-        if (posixClose(fd) != 0) {
-            throw errnoException("close", path)
-        }
-        lifecycle.close()
     }
 
     private fun checkOpen() {
@@ -449,6 +1276,7 @@ private class PosixFileHandle(
         mode: MemoryMapMode,
     ): MemoryMappedRegion {
         checkOpen()
+        emptyFileMappingOrNull(this, offset, length, mode)?.let { return it }
         prepareFileMapping(this, offset, length, mode)
         return buildPosixMemoryMappedRegion(path, fd, offset, length, mode)
     }
@@ -471,7 +1299,7 @@ private class PosixFileHandle(
             lock.l_len = length.convert()
 
             val command = if (blocking) F_SETLKW else F_SETLK
-            val rc = fcntl(fd, command, lock.ptr)
+            val rc = retryPosixIntCall { fcntl(fd, command, lock.ptr) }
             if (rc == 0) {
                 return@memScoped PosixFileRangeLock(path, kind, offset, length, fd, lifecycle)
             }
@@ -482,6 +1310,89 @@ private class PosixFileHandle(
             }
             throw errnoException(if (blocking) "fcntl-lock" else "fcntl-tryLock", path, err)
         }
+}
+
+private class PosixAtomicAppendingFileHandle(
+    override val path: Path,
+    internal val fd: Int,
+    private val dataSync: (Path, Int) -> Unit,
+    private val fullSync: (Path, Int) -> Unit,
+) : AtomicAppendingFileHandle {
+    private val lifecycle = HandleLifecycleState()
+
+    override fun size(): Long {
+        checkOpen()
+        return memScoped {
+            val info = alloc<PosixStat>()
+            if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
+                throw errnoException("fstat", path)
+            }
+            info.st_size
+        }
+    }
+
+    override fun append(
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        checkOpen()
+        requireSlice(source.size, sourceOffset, byteCount)
+        if (byteCount == 0) return 0
+
+        source.usePinned { pinned ->
+            val written = retryPosixSsizeCall { write(fd, pinned.addressOf(sourceOffset), byteCount.convert()) }
+            if (written < 0) {
+                throw errnoException("append", path)
+            }
+            return written.toInt()
+        }
+    }
+
+    override fun sync(mode: SyncMode) {
+        checkOpen()
+        when (mode) {
+            SyncMode.DATA -> dataSync(path, fd)
+            SyncMode.FULL -> fullSync(path, fd)
+        }
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            if (posixClose(fd) != 0) {
+                throw errnoException("close", path)
+            }
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+}
+
+private class PosixAtomicReplaceTempFile(
+    private val delegate: FileHandle,
+    private val initialIdentity: FileIdentity?,
+) : AtomicReplaceTempFile, FileHandle by delegate {
+    override fun verifyPathStillMatches() {
+        val current = PlatformFilesystem.stat(path, followSymlinks = false)
+        if (!current.exists) {
+            throw FilesystemException(
+                "Atomic replace temp file no longer exists at $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+        if (initialIdentity != null && current.fileIdentity != initialIdentity) {
+            throw FilesystemException(
+                "Atomic replace temp path no longer refers to the opened file: $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+    }
 }
 
 private const val MAX_POSIX_MAPPED_SEGMENT_LENGTH: Long = Int.MAX_VALUE.toLong()
@@ -512,7 +1423,7 @@ private class PosixFileRangeLock(
             lock.l_whence = SEEK_SET.convert()
             lock.l_start = offset.convert()
             lock.l_len = length.convert()
-            if (fcntl(fd, F_SETLK, lock.ptr) != 0) {
+            if (retryPosixIntCall { fcntl(fd, F_SETLK, lock.ptr) } != 0) {
                 throw errnoException("fcntl-unlock", path)
             }
         }
@@ -1111,27 +2022,202 @@ internal fun resizeOnlyPreallocate(
     fd: Int,
     size: Long,
 ): PreallocationResult {
-    if (ftruncate(fd, size.convert()) != 0) {
+    if (retryPosixIntCall { ftruncate(fd, size.convert()) } != 0) {
         throw errnoException("ftruncate-preallocate", path)
     }
     return PreallocationResult.RESIZED_ONLY
+}
+
+private fun posixHandleIdentity(
+    path: Path,
+    fd: Int,
+    metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
+): FileIdentity? =
+    memScoped {
+        val info = alloc<PosixStat>()
+        if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
+            throw errnoException("fstat", path)
+        }
+        metadataFromStat(path, info, true).fileIdentity
+    }
+
+private fun posixRawNameOf(name: Path): PosixRawName = PosixRawName.utf8(requireDirectoryEntryName(name))
+
+private fun rawChildDisplayPath(
+    directory: Path,
+    name: PosixRawName,
+): Path {
+    val base = directory.toString()
+    return when {
+        base.isEmpty() -> Path(name.toString())
+        base.endsWith('/') -> Path(base + name.toString())
+        else -> Path("$base/${name.toString()}")
+    }
+}
+
+private fun comparePosixRawNames(
+    first: PosixRawName,
+    second: PosixRawName,
+): Int = comparePosixRawByteArrays(first.rawBytes(), second.rawBytes())
+
+private fun comparePosixRawByteArrays(
+    first: ByteArray,
+    second: ByteArray,
+): Int {
+    val commonLength = minOf(first.size, second.size)
+    for (index in 0 until commonLength) {
+        val left = first[index].toInt() and 0xff
+        val right = second[index].toInt() and 0xff
+        if (left != right) {
+            return left.compareTo(right)
+        }
+    }
+    return first.size.compareTo(second.size)
+}
+
+private fun escapePosixBytes(
+    bytes: ByteArray,
+    allowSlash: Boolean,
+): String =
+    buildString {
+        bytes.forEach { value ->
+            val code = value.toInt() and 0xff
+            when {
+                code == '/'.code && allowSlash -> append('/')
+                code in 0x20..0x7e && code != '\\'.code -> append(code.toChar())
+                else -> {
+                    append("\\x")
+                    append(code.toString(16).padStart(2, '0'))
+                }
+            }
+        }
+    }
+
+private fun readPosixDirentNameBytes(entry: CPointer<platform.posix.dirent>): ByteArray {
+    var length = 0
+    while (entry.pointed.d_name[length] != POSIX_NUL_BYTE) {
+        length += 1
+    }
+    val bytes = ByteArray(length)
+    for (index in 0 until length) {
+        bytes[index] = entry.pointed.d_name[index]
+    }
+    return bytes
+}
+
+private fun readPosixCStringBytes(pointer: CPointer<ByteVar>): ByteArray {
+    var length = 0
+    while (pointer[length] != POSIX_NUL_BYTE) {
+        length += 1
+    }
+    val bytes = ByteArray(length)
+    for (index in 0 until length) {
+        bytes[index] = pointer[index]
+    }
+    return bytes
+}
+
+private fun PosixRawName.toCString(scope: kotlinx.cinterop.MemScope): CPointer<ByteVar> =
+    rawBytes().toCString(scope)
+
+private fun PosixRawPath.toCString(scope: kotlinx.cinterop.MemScope): CPointer<ByteVar> =
+    rawBytes().toCString(scope)
+
+private fun ByteArray.toCString(scope: kotlinx.cinterop.MemScope): CPointer<ByteVar> {
+    val cString = scope.allocArray<ByteVar>(size + 1)
+    for (index in indices) {
+        cString[index] = this[index]
+    }
+    cString[size] = POSIX_NUL_BYTE
+    return cString
+}
+
+private inline fun readPosixLinkBytes(
+    childPath: Path,
+    initialCapacity: Int,
+    crossinline block: (CPointer<ByteVar>, ULong) -> Long,
+): PosixRawPath {
+    var capacity = initialCapacity.coerceAtLeast(64)
+    while (true) {
+        val buffer = ByteArray(capacity)
+        val count =
+            buffer.usePinned { pinned ->
+                block(pinned.addressOf(0), capacity.toULong())
+            }
+        if (count < 0) {
+            throw errnoException("readlink", childPath)
+        }
+        if (count.toInt() < capacity) {
+            return PosixRawPath.of(buffer.copyOf(count.toInt()))
+        }
+        capacity *= 2
+    }
+}
+
+internal inline fun retryPosixIntCall(
+    errnoProvider: () -> Int = { errno },
+    block: () -> Int,
+): Int {
+    while (true) {
+        val rc = block()
+        if (rc != -1 || errnoProvider() != EINTR) {
+            return rc
+        }
+    }
+}
+
+internal inline fun retryPosixSsizeCall(
+    errnoProvider: () -> Int = { errno },
+    block: () -> Long,
+): Long {
+    while (true) {
+        val rc = block()
+        if (rc >= 0L || errnoProvider() != EINTR) {
+            return rc
+        }
+    }
 }
 
 internal fun errnoException(
     operation: String,
     path: Path,
     explicitErrno: Int = errno,
+    targetPath: Path? = null,
 ): FilesystemException {
     val message = strerror(explicitErrno)?.toKString() ?: "errno=$explicitErrno"
+    val subject =
+        if (targetPath != null) {
+            "$path -> $targetPath"
+        } else {
+            path.toString()
+        }
     return FilesystemException(
-        "$operation failed for $path: $message",
+        "$operation failed for $subject: $message",
         path = path,
+        targetPath = targetPath,
         code = filesystemErrorCodeForErrno(explicitErrno),
         operation = operation,
     )
 }
 
 private fun randomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
+
+private fun openedPosixType(
+    path: Path,
+    fd: Int,
+): EntryType =
+    memScoped {
+        val info = alloc<PosixStat>()
+        if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
+            throw errnoException("fstat-open", path)
+        }
+        when (info.st_mode.toInt() and S_IFMT) {
+            S_IFDIR -> EntryType.DIRECTORY
+            S_IFREG -> EntryType.FILE
+            S_IFLNK -> EntryType.SYMLINK
+            else -> EntryType.OTHER
+        }
+    }
 
 private fun filesystemErrorCodeForErrno(errno: Int): FilesystemErrorCode =
     when (errno) {
@@ -1142,6 +2228,7 @@ private fun filesystemErrorCodeForErrno(errno: Int): FilesystemErrorCode =
         ENOTEMPTY -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
         EACCES, EPERM -> FilesystemErrorCode.ACCESS_DENIED
         EAGAIN -> FilesystemErrorCode.WOULD_BLOCK
+        ELOOP -> FilesystemErrorCode.INVALID_ARGUMENT
         EINVAL -> FilesystemErrorCode.INVALID_ARGUMENT
         EXDEV -> FilesystemErrorCode.CROSS_DEVICE
         ENOSPC -> FilesystemErrorCode.OUT_OF_SPACE

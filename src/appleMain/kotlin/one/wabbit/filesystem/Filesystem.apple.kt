@@ -2,13 +2,18 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.apple_timestamps.kotlin_filesystem_apple_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.io.files.Path
 import kotlin.time.Instant
+import platform.posix.AT_FDCWD
+import platform.posix.AT_SYMLINK_NOFOLLOW
 import platform.posix.EINVAL
 import platform.posix.ENOSPC
 import platform.posix.ENOSYS
@@ -24,7 +29,10 @@ import platform.posix.fcntl
 import platform.posix.fsync
 import platform.posix.fstore_t
 import platform.posix.ftruncate
+import platform.posix.lstat
 import platform.posix.stat as PosixStat
+import platform.posix.timespec
+import platform.posix.utimensat
 
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = APPLE_FILESYSTEM_CAPABILITIES
@@ -35,6 +43,8 @@ internal actual object PlatformFilesystem {
             dataSync = ::appleDataSync,
             fullSync = ::appleFullSync,
             metadataFromStat = ::appleMetadata,
+            setTimestampsImpl = ::appleSetTimestamps,
+            copyTimestamps = ::appleCopyTimestamps,
             moveNoReplace = ::appleMoveNoReplace,
             preallocate = ::applePreallocate,
             punchHole = ::applePunchHole,
@@ -42,16 +52,98 @@ internal actual object PlatformFilesystem {
 
     actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
 
+    actual fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
+
+    actual fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile = delegate.createAtomicReplaceTempFile(directory, prefix, suffix)
+
+    actual fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks)
+
+    actual fun tempDirectory(): Path = delegate.tempDirectory()
+
     actual fun stat(path: Path, followSymlinks: Boolean): FileMetadata = delegate.stat(path, followSymlinks)
+
+    actual fun sameFile(first: Path, second: Path, followSymlinks: Boolean): Boolean =
+        delegate.sameFile(first, second, followSymlinks)
+
+    actual fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setTimestamps(path, update, followSymlinks)
+    }
+
+    actual fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setPosixPermissions(path, permissions, followSymlinks)
+    }
+
+    actual fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setDosAttributes(path, attributes, followSymlinks)
+    }
 
     actual fun createDirectory(path: Path) {
         delegate.createDirectory(path)
     }
 
-    actual fun list(path: Path): List<Path> = delegate.list(path)
+    actual fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) {
+        delegate.listEach(path, emit)
+    }
 
     actual fun createTempFile(directory: Path, prefix: String, suffix: String): Path =
         delegate.createTempFile(directory, prefix, suffix)
+
+    actual fun createTempDirectory(directory: Path, prefix: String, suffix: String): Path =
+        delegate.createTempDirectory(directory, prefix, suffix)
+
+    actual fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?) {
+        delegate.createSymbolicLink(link, target, targetIsDirectory)
+    }
+
+    actual fun readLink(path: Path): Path = delegate.readLink(path)
+
+    actual fun createHardLink(link: Path, existing: Path) {
+        delegate.createHardLink(link, existing)
+    }
+
+    actual fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) {
+        delegate.copyFileMetadata(
+            source,
+            target,
+            followSourceSymlinks,
+            followTargetSymlinks,
+            preservePermissions,
+            preserveTimestamps,
+        )
+    }
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
@@ -76,9 +168,15 @@ private fun appleMetadata(
         path = path,
         type = type,
         size = logicalMetadataSize(type, stat.st_size),
+        fileIdentity = FileIdentity("apple:${stat.st_dev}:${stat.st_ino}"),
         createdAt = appleCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtimespec.tv_sec, stat.st_mtimespec.tv_nsec),
         accessedAt = instantOrNull(stat.st_atimespec.tv_sec, stat.st_atimespec.tv_nsec),
+        changedAt = instantOrNull(stat.st_ctimespec.tv_sec, stat.st_ctimespec.tv_nsec),
+        permissions = PosixPermissions(stat.st_mode.toInt() and 0x0FFF),
+        owner = FileOwner(id = stat.st_uid.toLong()),
+        group = FileGroup(id = stat.st_gid.toLong()),
+        linkCount = stat.st_nlink.toLong(),
     )
 }
 
@@ -87,6 +185,70 @@ internal fun instantOrNull(
     nanos: Long,
 ): Instant? = runCatching { Instant.fromEpochSeconds(seconds, nanos) }.getOrNull()
 
+private fun appleCopyTimestamps(
+    source: Path,
+    stat: PosixStat,
+    target: Path,
+    followTargetSymlinks: Boolean,
+) = memScoped {
+    val times = allocArray<timespec>(2)
+    times[0].tv_sec = stat.st_atimespec.tv_sec
+    times[0].tv_nsec = stat.st_atimespec.tv_nsec
+    times[1].tv_sec = stat.st_mtimespec.tv_sec
+    times[1].tv_nsec = stat.st_mtimespec.tv_nsec
+    val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
+    val flags = if (followTargetSymlinks) 0 else AT_SYMLINK_NOFOLLOW
+    if (retryPosixIntCall { utimensat(AT_FDCWD, targetPath.toString(), times, flags) } != 0) {
+        throw errnoException("copy-metadata", source, targetPath = target)
+    }
+}
+
+private fun appleSetTimestamps(
+    path: Path,
+    update: FileTimestampUpdate,
+    followSymlinks: Boolean,
+) {
+    val accessedAt = update.accessedAt
+    val modifiedAt = update.modifiedAt
+    if (accessedAt == null || modifiedAt == null) {
+        throw FilesystemException(
+            "Apple timestamp updates require access and modified times for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-timestamps",
+        )
+    }
+    if (!followSymlinks && appleIsSymbolicLink(path)) {
+        throw FilesystemException(
+            "Setting timestamps on a symbolic link without following it is not supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-timestamps",
+        )
+    }
+    if (
+        kotlin_filesystem_apple_utimensat_set(
+            path.toString(),
+            accessedAt.toEpochMilliseconds() / 1_000L,
+            (accessedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
+            modifiedAt.toEpochMilliseconds() / 1_000L,
+            (modifiedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
+        ) != 0
+    ) {
+        throw errnoException("set-timestamps", path)
+    }
+}
+
+private fun appleIsSymbolicLink(path: Path): Boolean =
+    memScoped {
+        val info = alloc<PosixStat>()
+        val syscallPath = normalizeNofollowPath(path)
+        if (retryPosixIntCall { lstat(syscallPath.toString(), info.ptr) } != 0) {
+            throw errnoException("set-timestamps", path)
+        }
+        entryTypeOf(info) == EntryType.SYMLINK
+    }
+
 internal expect fun appleCreatedAt(
     path: Path,
     followSymlinks: Boolean,
@@ -94,24 +256,27 @@ internal expect fun appleCreatedAt(
 
 private val APPLE_FILESYSTEM_CAPABILITIES =
     FilesystemCapabilities(
-        dataOnlySync = CapabilitySupport.EMULATED,
-        fullSync = CapabilitySupport.SUPPORTED,
-        directorySync = CapabilitySupport.SUPPORTED,
-        atomicReplace = CapabilitySupport.SUPPORTED,
+        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+        fullSync = CapabilityGuarantee.GUARANTEED,
+        directorySync = CapabilityGuarantee.GUARANTEED,
+        atomicReplace = CapabilityGuarantee.GUARANTEED,
+        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+        atomicAppend = CapabilityGuarantee.GUARANTEED,
+        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
         replaceDurability = ReplaceDurability.FULLY_DURABLE,
-        preallocation = CapabilitySupport.EMULATED,
-        holePunching = CapabilitySupport.UNSUPPORTED,
-        rangeLocks = CapabilitySupport.SUPPORTED,
-        memoryMap = CapabilitySupport.SUPPORTED,
-        directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.SUPPORTED,
+        preallocation = CapabilityGuarantee.BEST_EFFORT,
+        holePunching = CapabilityGuarantee.UNAVAILABLE,
+        rangeLocks = CapabilityGuarantee.GUARANTEED,
+        memoryMap = CapabilityGuarantee.GUARANTEED,
+        directMappedViews = CapabilityGuarantee.GUARANTEED,
+        creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
 private fun appleDataSync(
     path: Path,
     fd: Int,
 ) {
-    if (fsync(fd) != 0) {
+    if (retryPosixIntCall { fsync(fd) } != 0) {
         throw errnoException("fdatasync", path)
     }
 }
@@ -120,7 +285,7 @@ private fun appleFullSync(
     path: Path,
     fd: Int,
 ) {
-    if (fcntl(fd, F_FULLFSYNC, 0) != 0) {
+    if (retryPosixIntCall { fcntl(fd, F_FULLFSYNC, 0) } != 0) {
         throw errnoException("F_FULLFSYNC", path)
     }
 }
@@ -131,7 +296,7 @@ private fun appleMoveNoReplace(
     atomic: Boolean,
 ) {
     if (kotlin_filesystem_apple_move_noreplace(source.toString(), target.toString()) != 0) {
-        throw errnoException(if (atomic) "rename-atomic" else "rename", target)
+        throw errnoException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
     }
 }
 

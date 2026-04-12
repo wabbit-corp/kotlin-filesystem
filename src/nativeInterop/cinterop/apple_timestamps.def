@@ -1,0 +1,4 @@
+headers = apple_timestamps_wrapper.h
+headerFilter = apple_timestamps_wrapper.h
+package = one.wabbit.filesystem.apple_timestamps
+staticFunctions = kotlin_filesystem_apple_utimensat_set

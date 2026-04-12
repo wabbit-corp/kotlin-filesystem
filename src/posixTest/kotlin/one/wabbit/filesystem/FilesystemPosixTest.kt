@@ -6,8 +6,10 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
@@ -19,9 +21,11 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
+import kotlin.time.Instant
 import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EIO
+import platform.posix.EINTR
 import platform.posix.F_SETLK
 import platform.posix.F_UNLCK
 import platform.posix.F_WRLCK
@@ -43,14 +47,45 @@ import platform.posix.write
 
 class FilesystemPosixTest {
     @Test
+    fun retryPosixIntCallRetriesEintrUntilSuccess() {
+        val scriptedErrnos = ArrayDeque(listOf(EINTR, EINTR, 0))
+        var calls = 0
+
+        val result =
+            retryPosixIntCall(errnoProvider = { scriptedErrnos.removeFirst() }) {
+                calls += 1
+                if (calls < 3) -1 else 17
+            }
+
+        assertEquals(17, result)
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun retryPosixSsizeCallStopsAfterNonEintrFailure() {
+        val scriptedErrnos = ArrayDeque(listOf(EINTR, EIO))
+        var calls = 0
+
+        val result =
+            retryPosixSsizeCall(errnoProvider = { scriptedErrnos.removeFirst() }) {
+                calls += 1
+                -1L
+            }
+
+        assertEquals(-1L, result)
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun listDoesNotTreatReaddirErrorsAsEof() {
         val path = Path("/tmp/list-error")
         val scriptedNames = ArrayDeque(listOf(".", "..", "r.0.0.mca", null))
         var scriptedErrno = 0
+        val emitted = mutableListOf<Path>()
 
         val error =
             assertFailsWith<FilesystemException> {
-                listDirectoryEntries(
+                forEachDirectoryEntry(
                     path = path,
                     directory = Unit,
                     readEntryName = {
@@ -61,9 +96,11 @@ class FilesystemPosixTest {
                         next
                     },
                     errnoProvider = { scriptedErrno },
+                    emit = emitted::add,
                 )
             }
 
+        assertEquals(listOf(childOf(path, "r.0.0.mca")), emitted)
         assertEquals(FilesystemErrorCode.IO, error.code)
         assertEquals("list", error.operation)
         assertEquals(path, error.path)
@@ -83,18 +120,78 @@ class FilesystemPosixTest {
                     Filesystem.move(source, target, replaceExisting = false, atomic = true)
                 }
             assertEquals(FilesystemErrorCode.ALREADY_EXISTS, error.code)
+            assertEquals(source, error.path)
+            assertEquals(target, error.targetPath)
+            assertTrue(error.message.orEmpty().contains(source.toString()))
+            assertTrue(error.message.orEmpty().contains(target.toString()))
 
             Filesystem.openReadOnly(source).use { handle ->
                 val bytes = ByteArray("source-data".length)
-                assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                 assertEquals("source-data", bytes.decodeToString())
             }
 
             Filesystem.openReadOnly(target).use { handle ->
                 val bytes = ByteArray("target-data".length)
-                assertEquals(bytes.size, handle.readFullyAt(0L, bytes))
+                assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                 assertEquals("target-data", bytes.decodeToString())
             }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyPreservesTimestampsFromFollowedSourceSymlink() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-link-meta-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val sourceLink = childOf(tempDir, "source-link.bin")
+            val target = childOf(tempDir, "target.bin")
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_000_333_000L)
+
+            Filesystem.atomicReplaceBytes(source, "copy-through-link".encodeToByteArray())
+            setPosixFileTimes(source, expectedModifiedAt)
+            check(symlink(source.toString(), sourceLink.toString()) == 0) { "symlink creation failed for $sourceLink" }
+
+            Filesystem.copy(
+                source = sourceLink,
+                target = target,
+                options =
+                    CopyOptions(
+                        preserveTimestamps = true,
+                        sourceSymlinkPolicy = SymlinkPolicy.Follow,
+                    ),
+            )
+
+            assertEquals("copy-through-link", Filesystem.readAllBytes(target).decodeToString())
+            assertEquals(expectedModifiedAt, assertNotNull(Filesystem.stat(target).modifiedAt))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun atomicReplaceCanPreserveExistingTimestampsWithoutPermissionCopy() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-timestamps-")
+        try {
+            val target = childOf(tempDir, "region.bin")
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_000_444_000L)
+
+            Filesystem.atomicReplaceBytes(target, "old".encodeToByteArray())
+            setPosixFileTimes(target, expectedModifiedAt)
+
+            Filesystem.atomicReplace(
+                target = target,
+                options = ReplaceOptions(preservePermissions = false, preserveTimestamps = true),
+            ) { handle, _ ->
+                val bytes = "new".encodeToByteArray()
+                handle.writeFullyAt(0L, bytes)
+                handle.truncate(bytes.size.toLong())
+            }
+
+            assertEquals("new", Filesystem.readAllBytes(target).decodeToString())
+            assertEquals(expectedModifiedAt, assertNotNull(Filesystem.stat(target).modifiedAt))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -156,7 +253,88 @@ class FilesystemPosixTest {
             val follow = Filesystem.stat(Path("${link.toString()}/"), followSymlinks = true)
 
             assertTrue(noFollow.isSymbolicLink)
+            assertNull(noFollow.size)
             assertTrue(follow.isDirectory)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openReadOnlyWithoutFollowingSymlinksRejectsFinalSymlink() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-open-nofollow-")
+        try {
+            val target = childOf(tempDir, "target.bin")
+            val link = childOf(tempDir, "target-link.bin")
+            Filesystem.atomicReplaceBytes(target, "target".encodeToByteArray())
+            check(symlink(target.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openReadOnly(link, followSymlinks = false)
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("open", error.operation)
+            assertEquals(link, error.path)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun directoryHandleUsesRelativeEntriesAndChildOps() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-handle-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            val nestedFile = childOf(nestedDir, "r.0.1.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(nestedFile, "region-1".encodeToByteArray())
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+
+                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                    val bytes = ByteArray("region-0".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("region-0", bytes.decodeToString())
+                }
+
+                directory.openDirectory(Path("nested")).use { nested ->
+                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                        val bytes = ByteArray("region-1".length)
+                        assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                        assertEquals("region-1", bytes.decodeToString())
+                    }
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun openDirectoryWithoutFollowingSymlinksRejectsFinalSymlink() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-open-dir-nofollow-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.openDirectory(link, followSymlinks = false)
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertEquals("open-directory", error.operation)
+            assertEquals(link, error.path)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -198,6 +376,63 @@ class FilesystemPosixTest {
 
             assertEquals(listOf(link.toString()), walked)
             assertTrue(Filesystem.stat(targetFile).isRegularFile)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun walkSequenceCanFollowDirectorySymlinksWhenRequested() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-follow-walk-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val targetFile = childOf(targetDir, "r.0.0.mca")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(targetFile, "target-child".encodeToByteArray())
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            val walked =
+                Filesystem
+                    .walkSequence(link, TraversalOptions(followSymlinks = true))
+                    .map { it.toString() }
+                    .toList()
+
+            assertEquals(
+                listOf(
+                    link.toString(),
+                    childOf(link, "r.0.0.mca").toString(),
+                ),
+                walked,
+            )
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun recursiveDeleteCanFollowDirectorySymlinksWhenRequested() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-follow-delete-")
+        try {
+            val targetDir = childOf(tempDir, "region-target")
+            val targetFile = childOf(targetDir, "r.0.0.mca")
+            val link = childOf(tempDir, "region-link")
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(targetFile, "target-child".encodeToByteArray())
+            check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
+
+            Filesystem.delete(
+                link,
+                DeleteOptions(
+                    recursive = true,
+                    ignoreMissing = false,
+                    traversal = TraversalOptions(followSymlinks = true),
+                ),
+            )
+
+            assertTrue(Filesystem.stat(targetDir).isDirectory)
+            assertEquals(EntryType.MISSING, Filesystem.stat(targetFile).type)
+            assertEquals(EntryType.MISSING, Filesystem.stat(link, followSymlinks = false).type)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -276,7 +511,7 @@ class FilesystemPosixTest {
 
             Filesystem.openReadOnly(file).use { handle ->
                 val readBack = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(4_096L + 128L, readBack))
+                assertEquals(payload.size, handle.readUpToAt(4_096L + 128L, readBack))
                 assertContentEquals(payload, readBack)
             }
         } finally {
@@ -357,7 +592,7 @@ class FilesystemPosixTest {
                 }
 
                 val grownByte = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(1_412L, grownByte))
+                assertEquals(1, handle.readUpToAt(1_412L, grownByte))
                 assertEquals(0x2a.toByte(), grownByte[0])
 
                 val overflowError =
@@ -445,17 +680,69 @@ class FilesystemPosixTest {
                 when (handle.punchHole(5_120L, 1_024L)) {
                     HolePunchResult.PUNCHED -> {
                         val readBack = ByteArray(1_024)
-                        assertEquals(readBack.size, handle.readFullyAt(5_120L, readBack))
+                        assertEquals(readBack.size, handle.readUpToAt(5_120L, readBack))
                         assertContentEquals(ByteArray(readBack.size), readBack)
                     }
-                    HolePunchResult.UNSUPPORTED -> assertTrue(Filesystem.capabilities().holePunching == CapabilitySupport.UNSUPPORTED)
+                    HolePunchResult.UNSUPPORTED -> assertFalse(Filesystem.capabilities().holePunching.isGuaranteed)
                     HolePunchResult.ZEROED_ONLY -> {
                         val readBack = ByteArray(1_024)
-                        assertEquals(readBack.size, handle.readFullyAt(5_120L, readBack))
+                        assertEquals(readBack.size, handle.readUpToAt(5_120L, readBack))
                         assertContentEquals(ByteArray(readBack.size), readBack)
                     }
                 }
             }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun statExposesRichPosixMetadata() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-metadata-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+
+            val metadata = Filesystem.stat(file)
+
+            assertTrue(metadata.isRegularFile)
+            assertNotNull(metadata.modifiedAt)
+            assertEquals(metadata.changedAt, metadata.timestamps.changedAt)
+            assertNotNull(metadata.permissions)
+            assertTrue(assertNotNull(metadata.permissions).ownerRead)
+            assertNotNull(metadata.owner)
+            assertNotNull(metadata.group)
+            assertNotNull(metadata.linkCount)
+            assertTrue(assertNotNull(metadata.linkCount) >= 1L)
+            assertNotNull(metadata.changedAt)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun setTimestampsAndPermissionsUpdatePosixMetadata() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-metadata-setters-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            val expectedModifiedAt = Instant.fromEpochMilliseconds(1_700_000_666_000L)
+            val expectedAccessedAt = Instant.fromEpochMilliseconds(1_700_000_777_000L)
+
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+            Filesystem.setTimestamps(
+                file,
+                FileTimestampUpdate(
+                    modifiedAt = expectedModifiedAt,
+                    accessedAt = expectedAccessedAt,
+                ),
+            )
+            Filesystem.setPosixPermissions(file, PosixPermissions(0x1A0))
+
+            val metadata = Filesystem.stat(file)
+
+            assertEquals(expectedModifiedAt, metadata.modifiedAt)
+            assertEquals(expectedAccessedAt, metadata.accessedAt)
+            assertEquals(0x1A0, assertNotNull(metadata.permissions).modeBits and 0x1FF)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -518,23 +805,23 @@ class FilesystemPosixTest {
 
             Filesystem.openReadOnly(file).use { handle ->
                 val first = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(windowOffset, first))
+                assertEquals(1, handle.readUpToAt(windowOffset, first))
                 assertEquals(0x31.toByte(), first[0])
 
                 val payloadRead = ByteArray(payload.size)
-                assertEquals(payload.size, handle.readFullyAt(payloadOffset, payloadRead))
+                assertEquals(payload.size, handle.readUpToAt(payloadOffset, payloadRead))
                 assertContentEquals(payload, payloadRead)
 
                 val last = ByteArray(1)
-                assertEquals(1, handle.readFullyAt(lastOffset, last))
+                assertEquals(1, handle.readUpToAt(lastOffset, last))
                 assertEquals(0x32.toByte(), last[0])
 
                 val directRead = ByteArray(directPayload.size)
-                assertEquals(directPayload.size, handle.readFullyAt(directOffset, directRead))
+                assertEquals(directPayload.size, handle.readUpToAt(directOffset, directRead))
                 assertContentEquals(directPayload, directRead)
 
                 val typedRead = ByteArray(4)
-                assertEquals(typedRead.size, handle.readFullyAt(typedWindowOffset + 2L, typedRead))
+                assertEquals(typedRead.size, handle.readUpToAt(typedWindowOffset + 2L, typedRead))
                 assertContentEquals(byteArrayOf(0x0d, 0x0c, 0x0b, 0x0a), typedRead)
             }
         } finally {
@@ -713,3 +1000,8 @@ private fun createTempDirectory(prefix: String): Path {
         operation = "create-temp-directory",
     )
 }
+
+internal expect fun setPosixFileTimes(
+    path: Path,
+    instant: Instant,
+) 

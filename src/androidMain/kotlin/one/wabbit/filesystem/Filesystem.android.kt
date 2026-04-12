@@ -7,24 +7,119 @@ internal actual object PlatformFilesystem {
 
     actual fun capabilities(): FilesystemCapabilities = delegate.capabilities()
 
+    actual fun tempDirectory(): Path = delegate.tempDirectory()
+
+    actual fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
+
     actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
+
+    actual fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile = delegate.createAtomicReplaceTempFile(directory, prefix, suffix)
+
+    actual fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks)
 
     actual fun stat(
         path: Path,
         followSymlinks: Boolean,
     ): FileMetadata = delegate.stat(path, followSymlinks)
 
+    actual fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean = delegate.sameFile(first, second, followSymlinks)
+
+    actual fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setTimestamps(path, update, followSymlinks)
+    }
+
+    actual fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setPosixPermissions(path, permissions, followSymlinks)
+    }
+
+    actual fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setDosAttributes(path, attributes, followSymlinks)
+    }
+
     actual fun createDirectory(path: Path) {
         delegate.createDirectory(path)
     }
 
-    actual fun list(path: Path): List<Path> = delegate.list(path)
+    actual fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) {
+        delegate.listEach(path, emit)
+    }
 
     actual fun createTempFile(
         directory: Path,
         prefix: String,
         suffix: String,
     ): Path = delegate.createTempFile(directory, prefix, suffix)
+
+    actual fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path = delegate.createTempDirectory(directory, prefix, suffix)
+
+    actual fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        delegate.createSymbolicLink(link, target, targetIsDirectory)
+    }
+
+    actual fun readLink(path: Path): Path = delegate.readLink(path)
+
+    actual fun createHardLink(
+        link: Path,
+        existing: Path,
+    ) {
+        delegate.createHardLink(link, existing)
+    }
+
+    actual fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) {
+        delegate.copyFileMetadata(
+            source,
+            target,
+            followSourceSymlinks,
+            followTargetSymlinks,
+            preservePermissions,
+            preserveTimestamps,
+        )
+    }
 
     actual fun move(
         source: Path,

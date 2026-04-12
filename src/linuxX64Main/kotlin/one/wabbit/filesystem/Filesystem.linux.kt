@@ -2,8 +2,10 @@
 
 package one.wabbit.filesystem
 
+import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.get
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
 import kotlin.time.Instant
@@ -29,6 +31,8 @@ internal actual object PlatformFilesystem {
             dataSync = ::linuxDataSync,
             fullSync = ::linuxFullSync,
             metadataFromStat = ::linuxMetadata,
+            setTimestampsImpl = ::linuxSetTimestamps,
+            copyTimestamps = ::linuxCopyTimestamps,
             moveNoReplace = ::linuxMoveNoReplace,
             preallocate = ::linuxPreallocate,
             punchHole = ::linuxPunchHole,
@@ -36,16 +40,98 @@ internal actual object PlatformFilesystem {
 
     actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
 
+    actual fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
+
+    actual fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile = delegate.createAtomicReplaceTempFile(directory, prefix, suffix)
+
+    actual fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks)
+
+    actual fun tempDirectory(): Path = delegate.tempDirectory()
+
     actual fun stat(path: Path, followSymlinks: Boolean): FileMetadata = delegate.stat(path, followSymlinks)
+
+    actual fun sameFile(first: Path, second: Path, followSymlinks: Boolean): Boolean =
+        delegate.sameFile(first, second, followSymlinks)
+
+    actual fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setTimestamps(path, update, followSymlinks)
+    }
+
+    actual fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setPosixPermissions(path, permissions, followSymlinks)
+    }
+
+    actual fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setDosAttributes(path, attributes, followSymlinks)
+    }
 
     actual fun createDirectory(path: Path) {
         delegate.createDirectory(path)
     }
 
-    actual fun list(path: Path): List<Path> = delegate.list(path)
+    actual fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) {
+        delegate.listEach(path, emit)
+    }
 
     actual fun createTempFile(directory: Path, prefix: String, suffix: String): Path =
         delegate.createTempFile(directory, prefix, suffix)
+
+    actual fun createTempDirectory(directory: Path, prefix: String, suffix: String): Path =
+        delegate.createTempDirectory(directory, prefix, suffix)
+
+    actual fun createSymbolicLink(link: Path, target: Path, targetIsDirectory: Boolean?) {
+        delegate.createSymbolicLink(link, target, targetIsDirectory)
+    }
+
+    actual fun readLink(path: Path): Path = delegate.readLink(path)
+
+    actual fun createHardLink(link: Path, existing: Path) {
+        delegate.createHardLink(link, existing)
+    }
+
+    actual fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) {
+        delegate.copyFileMetadata(
+            source,
+            target,
+            followSourceSymlinks,
+            followTargetSymlinks,
+            preservePermissions,
+            preserveTimestamps,
+        )
+    }
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)
@@ -70,9 +156,15 @@ private fun linuxMetadata(
         path = path,
         type = type,
         size = logicalMetadataSize(type, stat.st_size),
+        fileIdentity = FileIdentity("linux:${stat.st_dev}:${stat.st_ino}"),
         createdAt = linuxCreatedAt(path, followSymlinks),
         modifiedAt = instantOrNull(stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec),
         accessedAt = instantOrNull(stat.st_atim.tv_sec, stat.st_atim.tv_nsec),
+        changedAt = instantOrNull(stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec),
+        permissions = PosixPermissions(stat.st_mode.toInt() and 0x0FFF),
+        owner = FileOwner(id = stat.st_uid.toLong()),
+        group = FileGroup(id = stat.st_gid.toLong()),
+        linkCount = stat.st_nlink.toLong(),
     )
 }
 
@@ -110,26 +202,83 @@ private fun instantOrNull(
     nanos: Long,
 ): Instant? = runCatching { Instant.fromEpochSeconds(seconds, nanos) }.getOrNull()
 
+private fun linuxCopyTimestamps(
+    source: Path,
+    stat: PosixStat,
+    target: Path,
+    followTargetSymlinks: Boolean,
+) {
+    val targetPath = if (followTargetSymlinks) target else normalizeNofollowPath(target)
+    if (
+        retryPosixIntCall {
+            kotlin_filesystem_linux_utimensat_set(
+                targetPath.toString(),
+                stat.st_atim.tv_sec,
+                stat.st_atim.tv_nsec,
+                stat.st_mtim.tv_sec,
+                stat.st_mtim.tv_nsec,
+                if (followTargetSymlinks) 1 else 0,
+            )
+        } != 0
+    ) {
+        throw errnoException("copy-metadata", source, targetPath = target)
+    }
+}
+
+private fun linuxSetTimestamps(
+    path: Path,
+    update: FileTimestampUpdate,
+    followSymlinks: Boolean,
+) {
+    val accessedAt = update.accessedAt
+    val modifiedAt = update.modifiedAt
+    if (accessedAt == null || modifiedAt == null) {
+        throw FilesystemException(
+            "Linux timestamp updates require access and modified times for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-timestamps",
+        )
+    }
+    if (
+        retryPosixIntCall {
+            kotlin_filesystem_linux_utimensat_set(
+                path.toString(),
+                accessedAt.toEpochMilliseconds() / 1_000L,
+                (accessedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
+                modifiedAt.toEpochMilliseconds() / 1_000L,
+                (modifiedAt.toEpochMilliseconds() % 1_000L) * 1_000_000L,
+                if (followSymlinks) 1 else 0,
+            )
+        } != 0
+    ) {
+        throw errnoException("set-timestamps", path)
+    }
+}
+
 private val LINUX_FILESYSTEM_CAPABILITIES =
     FilesystemCapabilities(
-        dataOnlySync = CapabilitySupport.SUPPORTED,
-        fullSync = CapabilitySupport.SUPPORTED,
-        directorySync = CapabilitySupport.SUPPORTED,
-        atomicReplace = CapabilitySupport.SUPPORTED,
+        dataOnlySync = CapabilityGuarantee.GUARANTEED,
+        fullSync = CapabilityGuarantee.GUARANTEED,
+        directorySync = CapabilityGuarantee.GUARANTEED,
+        atomicReplace = CapabilityGuarantee.GUARANTEED,
+        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+        atomicAppend = CapabilityGuarantee.GUARANTEED,
+        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
         replaceDurability = ReplaceDurability.FULLY_DURABLE,
-        preallocation = CapabilitySupport.EMULATED,
-        holePunching = CapabilitySupport.SUPPORTED,
-        rangeLocks = CapabilitySupport.SUPPORTED,
-        memoryMap = CapabilitySupport.SUPPORTED,
-        directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.EMULATED,
+        preallocation = CapabilityGuarantee.BEST_EFFORT,
+        holePunching = CapabilityGuarantee.BEST_EFFORT,
+        rangeLocks = CapabilityGuarantee.GUARANTEED,
+        memoryMap = CapabilityGuarantee.GUARANTEED,
+        directMappedViews = CapabilityGuarantee.GUARANTEED,
+        creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
 private fun linuxDataSync(
     path: Path,
     fd: Int,
 ) {
-    if (fdatasync(fd) != 0) {
+    if (retryPosixIntCall { fdatasync(fd) } != 0) {
         throw errnoException("fdatasync", path)
     }
 }
@@ -138,7 +287,7 @@ private fun linuxFullSync(
     path: Path,
     fd: Int,
 ) {
-    if (platform.posix.fsync(fd) != 0) {
+    if (retryPosixIntCall { platform.posix.fsync(fd) } != 0) {
         throw errnoException("fsync", path)
     }
 }
@@ -149,7 +298,7 @@ private fun linuxMoveNoReplace(
     atomic: Boolean,
 ) {
     if (kotlin_filesystem_linux_move_noreplace(source.toString(), target.toString()) != 0) {
-        throw errnoException(if (atomic) "rename-atomic" else "rename", target)
+        throw errnoException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
     }
 }
 

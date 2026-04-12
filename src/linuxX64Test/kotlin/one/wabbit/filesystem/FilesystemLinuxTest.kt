@@ -16,7 +16,7 @@ class FilesystemLinuxTest {
             Filesystem.atomicReplaceBytes(file, "linux-statx".encodeToByteArray())
 
             val metadata = Filesystem.stat(file)
-            assertEquals(CapabilitySupport.EMULATED, Filesystem.capabilities().creationTimestamp)
+            assertEquals(CapabilityGuarantee.BEST_EFFORT, Filesystem.capabilities().creationTimestamp)
             assertTrue(metadata.exists)
             val modifiedAt = assertNotNull(metadata.modifiedAt)
             assertNotNull(metadata.accessedAt)

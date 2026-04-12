@@ -1,0 +1,4 @@
+headers = linux_timestamps_wrapper.h
+headerFilter = linux_timestamps_wrapper.h
+package = one.wabbit.filesystem.linux_timestamps
+staticFunctions = kotlin_filesystem_linux_utimensat_set

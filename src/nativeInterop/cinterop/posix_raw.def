@@ -1,0 +1,4 @@
+headers = posix_raw_wrapper.h
+headerFilter = posix_raw_wrapper.h
+package = one.wabbit.filesystem.posix_raw
+staticFunctions = kotlin_filesystem_posix_openat kotlin_filesystem_posix_fstatat kotlin_filesystem_posix_mkdirat kotlin_filesystem_posix_readlinkat kotlin_filesystem_posix_symlink kotlin_filesystem_posix_at_symlink_nofollow

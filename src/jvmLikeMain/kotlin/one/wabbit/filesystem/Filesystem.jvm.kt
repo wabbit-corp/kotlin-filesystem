@@ -8,6 +8,7 @@ import java.nio.channels.OverlappingFileLockException
 import java.nio.channels.NonReadableChannelException
 import java.nio.channels.NonWritableChannelException
 import java.nio.file.CopyOption
+import java.nio.file.OpenOption
 import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.DirectoryNotEmptyException
@@ -18,37 +19,131 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Paths
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.FileOwnerAttributeView
+import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.GroupPrincipal
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.UserPrincipal
 import java.nio.channels.ClosedChannelException
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import kotlinx.io.files.Path
 import kotlin.time.Instant
+import kotlin.random.Random
 
 internal class JvmFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
 ) {
     fun capabilities(): FilesystemCapabilities = capabilities
 
+    fun tempDirectory(): Path = Path(Paths.get(System.getProperty("java.io.tmpdir")).normalize().toString())
+
+    fun openDirectory(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle {
+        val metadata = stat(path, followSymlinks)
+        when {
+            !metadata.exists ->
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = "open-directory",
+                )
+            !followSymlinks && metadata.isSymbolicLink ->
+                throw FilesystemException(
+                    "Path is a symbolic link and followSymlinks=false: $path",
+                    path = path,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "open-directory",
+                )
+            !metadata.isDirectory ->
+                throw FilesystemException(
+                    "Path is not a directory: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_DIRECTORY,
+                    operation = "open-directory",
+                )
+        }
+
+        val secureStream =
+            try {
+                val stream = Files.newDirectoryStream(nioPathOf(path))
+                if (stream is SecureDirectoryStream<java.nio.file.Path>) {
+                    stream
+                } else {
+                    stream.close()
+                    null
+                }
+            } catch (e: Exception) {
+                throw jvmFilesystemException("open-directory", path, e)
+            }
+
+        return JvmDirectoryHandle(path, this, secureStream)
+    }
+
     fun open(
         path: Path,
         options: OpenOptions,
-    ): FileHandle =
-        jvmFilesystem(path, "open") {
-            val openOptions: Set<StandardOpenOption> =
+    ): FileHandle {
+        val operation = "open"
+        try {
+            val openOptions: Set<OpenOption> =
                 buildSet {
                     if (options.read) add(StandardOpenOption.READ)
                     if (options.write) add(StandardOpenOption.WRITE)
                     if (options.create) add(StandardOpenOption.CREATE)
                     if (options.createNew) add(StandardOpenOption.CREATE_NEW)
                     if (options.truncateExisting) add(StandardOpenOption.TRUNCATE_EXISTING)
+                    if (!options.followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
                 }
 
             val channel = FileChannel.open(nioPathOf(path), openOptions)
-            JvmFileHandle(path, channel)
+            return validateOpenedJvmHandle(path, options, channel, operation)
+        } catch (e: FilesystemException) {
+            throw e
+        } catch (e: Exception) {
+            throw classifyJvmOpenException(path, options, e, operation)
         }
+    }
+
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+    ): AtomicAppendingFileHandle {
+        val operation = "open-atomic-append"
+        try {
+            val openOptions: Set<OpenOption> =
+                buildSet {
+                    add(StandardOpenOption.WRITE)
+                    add(StandardOpenOption.APPEND)
+                    if (create) add(StandardOpenOption.CREATE)
+                    if (!followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
+                }
+
+            val channel = FileChannel.open(nioPathOf(path), openOptions)
+            validateJvmOpenMetadata(path, followSymlinks, operation, close = channel::close)
+            return JvmAtomicAppendingFileHandle(path, channel)
+        } catch (e: FilesystemException) {
+            throw e
+        } catch (e: Exception) {
+            throw classifyJvmOpenException(
+                path,
+                OpenOptions.writeOnly(create = create, followSymlinks = followSymlinks),
+                e,
+                operation,
+            )
+        }
+    }
 
     fun stat(
         path: Path,
@@ -61,7 +156,8 @@ internal class JvmFilesystemDelegate(
                     BasicFileAttributes::class.java,
                     *linkOptions(followSymlinks),
                 )
-            attributes.toFileMetadata(path)
+            attributes.toFileMetadata(path, followSymlinks = followSymlinks)
+                .withJvmMetadataDetails(path, followSymlinks)
         } catch (e: Exception) {
             if (isMissingStatException(e)) {
                 return FileMetadata.missing(path)
@@ -70,34 +166,133 @@ internal class JvmFilesystemDelegate(
         }
     }
 
-    fun createDirectory(path: Path) {
-        jvmFilesystem(path, "mkdir") {
-            try {
-                Files.createDirectory(nioPathOf(path))
-            } catch (e: FileAlreadyExistsException) {
-                if (!Files.isDirectory(nioPathOf(path))) {
-                    throw FilesystemException(
-                        "Path already exists and is not a directory: $path",
-                        path = path,
-                        code = FilesystemErrorCode.ALREADY_EXISTS,
-                        operation = "mkdir",
-                        cause = e,
-                    )
-                }
-            }
+    fun setTimestamps(
+        path: Path,
+        update: FileTimestampUpdate,
+        followSymlinks: Boolean,
+    ) {
+        if (update.isEmpty) {
+            return
+        }
+        jvmFilesystem(path, "set-timestamps") {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    BasicFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "Timestamp updates are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "set-timestamps",
+                )
+            view.setTimes(
+                update.modifiedAt?.toFileTime(),
+                update.accessedAt?.toFileTime(),
+                update.createdAt?.toFileTime(),
+            )
         }
     }
 
-    fun list(path: Path): List<Path> =
+    fun setPosixPermissions(
+        path: Path,
+        permissions: PosixPermissions,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-posix-permissions") {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    PosixFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "POSIX permissions are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "set-posix-permissions",
+                )
+            view.setPermissions(jvmPosixPermissions(permissions.modeBits))
+        }
+    }
+
+    fun setDosAttributes(
+        path: Path,
+        attributes: DosFileAttributes,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-dos-attributes") {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    DosFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "DOS attributes are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "set-dos-attributes",
+                )
+            view.setReadOnly(attributes.readOnly)
+            view.setHidden(attributes.hidden)
+            view.setSystem(attributes.system)
+            view.setArchive(attributes.archive)
+        }
+    }
+
+    fun sameFile(
+        first: Path,
+        second: Path,
+        followSymlinks: Boolean,
+    ): Boolean {
+        if (followSymlinks) {
+            return try {
+                Files.isSameFile(nioPathOf(first), nioPathOf(second))
+            } catch (e: Exception) {
+                if (isMissingStatException(e)) {
+                    return false
+                }
+                throw jvmFilesystemException("same-file", first, e, targetPath = second)
+            }
+        }
+
+        val firstMetadata = stat(first, followSymlinks = false)
+        val secondMetadata = stat(second, followSymlinks = false)
+        if (!firstMetadata.exists || !secondMetadata.exists) {
+            return false
+        }
+
+        val firstIdentity = firstMetadata.fileIdentity
+        val secondIdentity = secondMetadata.fileIdentity
+        if (firstIdentity != null && secondIdentity != null) {
+            return firstIdentity == secondIdentity
+        }
+
+        return try {
+            nioPathOf(first).toRealPath(LinkOption.NOFOLLOW_LINKS).normalize() ==
+                nioPathOf(second).toRealPath(LinkOption.NOFOLLOW_LINKS).normalize()
+        } catch (e: Exception) {
+            if (isMissingStatException(e)) {
+                return false
+            }
+            throw jvmFilesystemException("same-file", first, e, targetPath = second)
+        }
+    }
+
+    fun createDirectory(path: Path) {
+        jvmFilesystem(path, "mkdir") {
+            Files.createDirectory(nioPathOf(path))
+        }
+    }
+
+    fun listEach(
+        path: Path,
+        emit: (Path) -> Unit,
+    ) =
         jvmFilesystem(path, "list") {
             val directory = nioPathOf(path)
             val stream = Files.list(directory)
             try {
-                stream.iterator()
-                    .asSequence()
-                    .map { Path(it.toString()) }
-                    .toList()
-                    .sortedBy { it.toString() }
+                stream.forEachOrdered { emit(Path(it.toString())) }
             } finally {
                 stream.close()
             }
@@ -112,13 +307,182 @@ internal class JvmFilesystemDelegate(
             Path(Files.createTempFile(nioPathOf(directory), prefix, suffix).toString())
         }
 
+    fun createAtomicReplaceTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): AtomicReplaceTempFile =
+        jvmFilesystem(directory, "create-temp") {
+            repeat(128) {
+                val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
+                try {
+                    val channel =
+                        FileChannel.open(
+                            nioPathOf(candidate),
+                            StandardOpenOption.READ,
+                            StandardOpenOption.WRITE,
+                            StandardOpenOption.CREATE_NEW,
+                        )
+                    val initialIdentity = tryReadJvmOpenMetadata(candidate)?.fileIdentity
+                    return@jvmFilesystem JvmAtomicReplaceTempFile(
+                        delegate = JvmFileHandle(candidate, channel),
+                        initialIdentity = initialIdentity,
+                    )
+                } catch (_: FileAlreadyExistsException) {
+                }
+            }
+            throw FilesystemException(
+                "Failed to create a unique temp file in $directory after repeated attempts",
+                path = directory,
+                code = FilesystemErrorCode.IO,
+                operation = "create-temp",
+            )
+        }
+
+    fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+    ): Path =
+        jvmFilesystem(directory, "create-temp-directory") {
+            repeat(128) {
+                val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
+                try {
+                    Files.createDirectory(nioPathOf(candidate))
+                    return@jvmFilesystem candidate
+                } catch (_: FileAlreadyExistsException) {
+                }
+            }
+            throw FilesystemException(
+                "Failed to create a unique temp directory in $directory after repeated attempts",
+                path = directory,
+                code = FilesystemErrorCode.IO,
+                operation = "create-temp-directory",
+            )
+        }
+
+    fun createSymbolicLink(
+        link: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        jvmFilesystem(link, "symlink") {
+            Files.createSymbolicLink(nioPathOf(link), nioPathOf(target))
+        }
+    }
+
+    fun readLink(path: Path): Path =
+        jvmFilesystem(path, "readlink") {
+            Path(Files.readSymbolicLink(nioPathOf(path)).toString())
+        }
+
+    fun createHardLink(
+        link: Path,
+        existing: Path,
+    ) {
+        try {
+            Files.createLink(nioPathOf(link), nioPathOf(existing))
+        } catch (e: FilesystemException) {
+            throw e
+        } catch (e: Exception) {
+            throw jvmFilesystemException("hardlink", existing, e, targetPath = link)
+        }
+    }
+
+    fun copyFileMetadata(
+        source: Path,
+        target: Path,
+        followSourceSymlinks: Boolean,
+        followTargetSymlinks: Boolean,
+        preservePermissions: Boolean,
+        preserveTimestamps: Boolean,
+    ) {
+        if (!preservePermissions && !preserveTimestamps) {
+            return
+        }
+
+        val sourcePath = nioPathOf(source)
+        val targetPath = nioPathOf(target)
+        val sourceLinkOptions = linkOptions(followSourceSymlinks)
+        val targetLinkOptions = linkOptions(followTargetSymlinks)
+        val attributes =
+            try {
+                Files.readAttributes(
+                    sourcePath,
+                    BasicFileAttributes::class.java,
+                    *sourceLinkOptions,
+                )
+            } catch (e: Exception) {
+                if (isMissingStatException(e)) {
+                    return
+                }
+                throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
+            }
+        if (!attributes.isRegularFile) {
+            return
+        }
+
+        try {
+            if (preservePermissions) {
+                val sourcePosix =
+                    Files.getFileAttributeView(
+                        sourcePath,
+                        PosixFileAttributeView::class.java,
+                        *sourceLinkOptions,
+                    )
+                val destinationPosix =
+                    Files.getFileAttributeView(
+                        targetPath,
+                        PosixFileAttributeView::class.java,
+                        *targetLinkOptions,
+                    )
+                if (sourcePosix != null && destinationPosix != null) {
+                    destinationPosix.setPermissions(sourcePosix.readAttributes().permissions())
+                } else {
+                    val sourceDos =
+                        Files.getFileAttributeView(
+                            sourcePath,
+                            DosFileAttributeView::class.java,
+                            *sourceLinkOptions,
+                        )
+                    val destinationDos =
+                        Files.getFileAttributeView(
+                            targetPath,
+                            DosFileAttributeView::class.java,
+                            *targetLinkOptions,
+                        )
+                    if (sourceDos != null && destinationDos != null) {
+                        destinationDos.setReadOnly(sourceDos.readAttributes().isReadOnly)
+                    }
+                }
+            }
+
+            if (preserveTimestamps) {
+                val targetBasic =
+                    Files.getFileAttributeView(
+                        targetPath,
+                        BasicFileAttributeView::class.java,
+                        *targetLinkOptions,
+                    )
+                targetBasic?.setTimes(
+                    attributes.lastModifiedTime(),
+                    attributes.lastAccessTime(),
+                    attributes.creationTime(),
+                )
+            }
+        } catch (e: Exception) {
+            throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
+        }
+    }
+
     fun move(
         source: Path,
         target: Path,
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
-        jvmFilesystem(source, if (atomic) "rename-atomic" else "rename") {
+        val operation = if (atomic) "rename-atomic" else "rename"
+        try {
             val options: List<CopyOption> =
                 buildList {
                     if (replaceExisting) add(StandardCopyOption.REPLACE_EXISTING)
@@ -126,11 +490,15 @@ internal class JvmFilesystemDelegate(
                 }
 
             Files.move(nioPathOf(source), nioPathOf(target), *options.toTypedArray())
+        } catch (e: FilesystemException) {
+            throw e
+        } catch (e: Exception) {
+            throw jvmFilesystemException(operation, source, e, targetPath = target)
         }
     }
 
     fun syncDirectory(path: Path) {
-        if (capabilities.directorySync == CapabilitySupport.UNSUPPORTED) {
+        if (capabilities.directorySync.isUnavailable) {
             throw FilesystemException(
                 "Directory sync is not supported on this JVM host for $path",
                 path = path,
@@ -178,6 +546,180 @@ internal class JvmFilesystemDelegate(
     }
 }
 
+private class JvmDirectoryHandle(
+    override val path: Path,
+    private val delegate: JvmFilesystemDelegate,
+    private val secureStream: SecureDirectoryStream<java.nio.file.Path>?,
+    private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+) : DirectoryHandle {
+    override fun listEach(visitor: (Path) -> Unit) {
+        checkOpen()
+        val secure = secureStream
+        if (secure != null) {
+            jvmFilesystem(path, "list") {
+                secure.iterator().forEach { entry ->
+                    val name = (entry.fileName ?: entry).toString()
+                    if (name != "." && name != "..") {
+                        visitor(Path(name))
+                    }
+                }
+            }
+            return
+        }
+        jvmFilesystem(path, "list") {
+            val stream = Files.list(nioPathOf(path))
+            try {
+                stream.forEachOrdered { entry ->
+                    entry.fileName?.toString()?.let { name ->
+                        if (name != "." && name != "..") {
+                            visitor(Path(name))
+                        }
+                    }
+                }
+            } finally {
+                stream.close()
+            }
+        }
+    }
+
+    override fun stat(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileMetadata {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val attributes =
+                    secure
+                        .getFileAttributeView(
+                            nioRelativeDirectoryEntry(name),
+                            BasicFileAttributeView::class.java,
+                            *linkOptions(symlinkPolicy.followsFinalComponent),
+                        )?.readAttributes()
+                if (attributes != null) {
+                    return attributes.toFileMetadata(childPath, followSymlinks = symlinkPolicy.followsFinalComponent)
+                }
+            } catch (e: Exception) {
+                if (isMissingStatException(e)) {
+                    return FileMetadata.missing(childPath)
+                }
+                throw jvmFilesystemException("stat", childPath, e)
+            }
+        }
+        return delegate.stat(childPath, symlinkPolicy.followsFinalComponent)
+    }
+
+    override fun openReadOnly(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): ReadableFileHandle = openRelative(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
+
+    override fun openReadWrite(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): FileHandle =
+        openRelative(
+            name,
+            OpenOptions.readWrite(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openWriteOnly(
+        name: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+    ): WritableFileHandle =
+        openRelative(
+            name,
+            OpenOptions.writeOnly(
+                create = create,
+                createNew = createNew,
+                truncateExisting = truncateExisting,
+                symlinkPolicy = symlinkPolicy,
+            ),
+        )
+
+    override fun openDirectory(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): DirectoryHandle {
+        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val child = secure.newDirectoryStream(nioRelativeDirectoryEntry(name), *linkOptions(symlinkPolicy.followsFinalComponent))
+                return JvmDirectoryHandle(childPath, delegate, child)
+            } catch (e: Exception) {
+                throw classifyJvmDirectoryOpenFailure(childPath, symlinkPolicy.followsFinalComponent, e)
+            }
+        }
+        return delegate.openDirectory(childPath, symlinkPolicy.followsFinalComponent)
+    }
+
+    override fun createDirectory(name: Path) {
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        jvmFilesystem(childPath, "mkdir") {
+            Files.createDirectory(nioPathOf(childPath))
+        }
+    }
+
+    override fun sync() {
+        checkOpen()
+        delegate.syncDirectory(path)
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            secureStream?.close()
+        }
+    }
+
+    private fun openRelative(
+        name: Path,
+        options: OpenOptions,
+    ): FileHandle {
+        requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val channel =
+                    secure.newByteChannel(
+                        nioRelativeDirectoryEntry(name),
+                        jvmOpenOptions(options),
+                    )
+                if (channel is FileChannel) {
+                    return JvmFileHandle(childPath, channel)
+                }
+                channel.close()
+            } catch (e: Exception) {
+                throw classifyJvmOpenException(childPath, options, e, "open")
+            }
+        }
+        return delegate.open(childPath, options)
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path, "Directory handle")
+    }
+}
+
 private class JvmFileHandle(
     override val path: Path,
     internal val channel: FileChannel,
@@ -189,6 +731,7 @@ private class JvmFileHandle(
         destinationOffset: Int,
         byteCount: Int,
     ): Int {
+        checkOpen()
         requireOffset(offset)
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
@@ -206,6 +749,7 @@ private class JvmFileHandle(
         sourceOffset: Int,
         byteCount: Int,
     ): Int {
+        checkOpen()
         requireOffset(offset)
         requireSlice(source.size, sourceOffset, byteCount)
         if (byteCount == 0) return 0
@@ -216,22 +760,34 @@ private class JvmFileHandle(
         }
     }
 
-    override fun size(): Long = jvmFilesystem(path, "size") { channel.size() }
+    override fun size(): Long {
+        checkOpen()
+        return jvmFilesystem(path, "size") { channel.size() }
+    }
 
     override fun truncate(size: Long) {
+        checkOpen()
         requireOffset(size)
         jvmFilesystem(path, "truncate") {
-            channel.truncate(size)
+            val current = channel.size()
+            if (size <= current) {
+                channel.truncate(size)
+            } else {
+                val oneByte = ByteBuffer.wrap(byteArrayOf(0))
+                channel.write(oneByte, size - 1)
+            }
         }
     }
 
     override fun sync(mode: SyncMode) {
+        checkOpen()
         jvmFilesystem(path, if (mode == SyncMode.DATA) "fdatasync" else "fsync") {
             channel.force(mode == SyncMode.FULL)
         }
     }
 
     override fun preallocate(size: Long): PreallocationResult {
+        checkOpen()
         requireOffset(size)
         return jvmFilesystem(path, "preallocate") {
             val current = channel.size()
@@ -248,6 +804,7 @@ private class JvmFileHandle(
         offset: Long,
         length: Long,
     ): HolePunchResult {
+        checkOpen()
         requireOffset(offset)
         requirePositiveLength(length)
         return HolePunchResult.UNSUPPORTED
@@ -258,6 +815,7 @@ private class JvmFileHandle(
         offset: Long,
         length: Long,
     ): FileRangeLock? {
+        checkOpen()
         requireOffset(offset)
         requireLength(length)
         val jvmLength = lockLength(offset, length)
@@ -277,6 +835,7 @@ private class JvmFileHandle(
         offset: Long,
         length: Long,
     ): FileRangeLock {
+        checkOpen()
         requireOffset(offset)
         requireLength(length)
         val jvmLength = lockLength(offset, length)
@@ -313,9 +872,10 @@ private class JvmFileHandle(
     ): MemoryMappedRegion = mapJvm(offset, length, MemoryMapMode.PRIVATE)
 
     override fun close() {
-        jvmFilesystem(path, "close") {
-            channel.close()
-            lifecycle.close()
+        closeHandleFailClosed(lifecycle) {
+            jvmFilesystem(path, "close") {
+                channel.close()
+            }
         }
     }
 
@@ -324,9 +884,83 @@ private class JvmFileHandle(
         length: Long,
         mode: MemoryMapMode,
     ): MemoryMappedRegion {
+        checkOpen()
+        emptyFileMappingOrNull(this, offset, length, mode)?.let { return it }
         prepareFileMapping(this, offset, length, mode)
         return jvmFilesystem(path, "mmap") {
             buildJvmMemoryMappedRegion(path, channel, offset, length, mode)
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+}
+
+private class JvmAtomicAppendingFileHandle(
+    override val path: Path,
+    private val channel: FileChannel,
+    private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
+) : AtomicAppendingFileHandle {
+    override fun size(): Long {
+        checkOpen()
+        return jvmFilesystem(path, "size") { channel.size() }
+    }
+
+    override fun append(
+        source: ByteArray,
+        sourceOffset: Int,
+        byteCount: Int,
+    ): Int {
+        checkOpen()
+        requireSlice(source.size, sourceOffset, byteCount)
+        if (byteCount == 0) return 0
+
+        return jvmFilesystem(path, "append") {
+            val buffer = ByteBuffer.wrap(source, sourceOffset, byteCount)
+            channel.write(buffer)
+        }
+    }
+
+    override fun sync(mode: SyncMode) {
+        checkOpen()
+        jvmFilesystem(path, if (mode == SyncMode.DATA) "fdatasync" else "fsync") {
+            channel.force(mode == SyncMode.FULL)
+        }
+    }
+
+    override fun close() {
+        closeHandleFailClosed(lifecycle) {
+            channel.close()
+        }
+    }
+
+    private fun checkOpen() {
+        lifecycle.checkOpen(path)
+    }
+}
+
+private class JvmAtomicReplaceTempFile(
+    private val delegate: FileHandle,
+    private val initialIdentity: FileIdentity?,
+) : AtomicReplaceTempFile, FileHandle by delegate {
+    override fun verifyPathStillMatches() {
+        val current = tryReadJvmOpenMetadata(path)
+        if (current == null || !current.exists) {
+            throw FilesystemException(
+                "Atomic replace temp file no longer exists at $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
+        }
+        if (initialIdentity != null && current.fileIdentity != initialIdentity) {
+            throw FilesystemException(
+                "Atomic replace temp path no longer refers to the opened file: $path",
+                path = path,
+                code = FilesystemErrorCode.IO,
+                operation = "atomic-replace-temp-verify",
+            )
         }
     }
 }
@@ -378,6 +1012,8 @@ internal fun interface JvmMappedBufferCleaner {
 }
 
 private val JVM_MAPPED_BUFFER_CLEANER: JvmMappedBufferCleaner? by lazy(::loadJvmMappedBufferCleaner)
+
+internal fun jvmMappedBufferCleanerAvailableForTesting(): Boolean = JVM_MAPPED_BUFFER_CLEANER != null
 
 private fun loadJvmMappedBufferCleaner(): JvmMappedBufferCleaner? =
     try {
@@ -807,17 +1443,22 @@ fun ReadableMemoryMappedRegion.asByteBuffer(
     offset: Long = 0L,
     length: Long = this.length - offset,
 ): ByteBuffer =
-    (this as? JvmDirectMemoryMappedRegion)?.byteBuffer(offset, length)
+    (this as? JvmDirectMemoryMappedRegion)?.takeIf { mappedWindowLength(this.length, offset, length) > 0L }?.byteBuffer(offset, length)
         ?: window(offset, length).asByteBuffer()
 
 fun ReadableMemoryMappedWindow.asByteBuffer(): ByteBuffer =
     (this as? JvmDirectMemoryMappedWindow)?.byteBuffer()
-        ?: throw FilesystemException(
-            "Mapped window does not expose a direct ByteBuffer for $path",
-            path = path,
-            code = FilesystemErrorCode.UNSUPPORTED,
-            operation = "mmap-direct-view",
-        )
+        ?: if (length == 0L) {
+            readInto(ByteArray(0))
+            ByteBuffer.allocate(0)
+        } else {
+            throw FilesystemException(
+                "Mapped window does not expose a direct ByteBuffer for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = "mmap-direct-view",
+            )
+        }
 
 private fun buildJvmMemoryMappedRegion(
     path: Path,
@@ -927,6 +1568,10 @@ private fun jvmSegmentForRange(
 
 private fun nioPathOf(path: Path): java.nio.file.Path = Paths.get(path.toString())
 
+private fun nioRelativeDirectoryEntry(name: Path): java.nio.file.Path = Paths.get(requireDirectoryEntryName(name))
+
+private fun jvmRandomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
+
 private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
     if (followSymlinks) {
         emptyArray()
@@ -934,7 +1579,10 @@ private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
         arrayOf(LinkOption.NOFOLLOW_LINKS)
     }
 
-private fun BasicFileAttributes.toFileMetadata(path: Path): FileMetadata =
+private fun BasicFileAttributes.toFileMetadata(
+    path: Path,
+    followSymlinks: Boolean = true,
+): FileMetadata =
     run {
         val type =
             when {
@@ -947,14 +1595,288 @@ private fun BasicFileAttributes.toFileMetadata(path: Path): FileMetadata =
             path = path,
             type = type,
             size = logicalMetadataSize(type, size()),
+            fileIdentity = jvmFileIdentity(path, this, followSymlinks),
             createdAt = creationTime().toInstantOrNull(),
             modifiedAt = lastModifiedTime().toInstantOrNull(),
             accessedAt = lastAccessTime().toInstantOrNull(),
         )
     }
 
+private data class JvmMetadataDetails(
+    val permissions: PosixPermissions? = null,
+    val dosAttributes: DosFileAttributes? = null,
+    val owner: FileOwner? = null,
+    val group: FileGroup? = null,
+    val linkCount: Long? = null,
+    val changedAt: Instant? = null,
+)
+
+private fun FileMetadata.withJvmMetadataDetails(
+    path: Path,
+    followSymlinks: Boolean,
+): FileMetadata {
+    val details = readJvmMetadataDetails(path, followSymlinks)
+    return copy(
+        changedAt = details.changedAt,
+        permissions = details.permissions,
+        dosAttributes = details.dosAttributes,
+        owner = details.owner,
+        group = details.group,
+        linkCount = details.linkCount,
+    )
+}
+
+private fun readJvmMetadataDetails(
+    path: Path,
+    followSymlinks: Boolean,
+): JvmMetadataDetails {
+    val nioPath = nioPathOf(path)
+    val linkOptions = linkOptions(followSymlinks)
+    var permissions: PosixPermissions? = null
+    var dosAttributes: DosFileAttributes? = null
+    var owner: FileOwner? = null
+    var group: FileGroup? = null
+    var linkCount: Long? = null
+    var changedAt: Instant? = null
+
+    try {
+        val unix = Files.readAttributes(nioPath, "unix:mode,uid,gid,nlink,ctime", *linkOptions)
+        val modeBits = (unix["mode"] as? Number)?.toInt()
+        if (modeBits != null) {
+            permissions = PosixPermissions(modeBits and 0x0FFF)
+        }
+        val ownerId = (unix["uid"] as? Number)?.toLong()
+        if (ownerId != null) {
+            owner = FileOwner(name = owner?.name, id = ownerId)
+        }
+        val groupId = (unix["gid"] as? Number)?.toLong()
+        if (groupId != null) {
+            group = FileGroup(name = group?.name, id = groupId)
+        }
+        linkCount = (unix["nlink"] as? Number)?.toLong()
+        changedAt = (unix["ctime"] as? FileTime)?.toInstantOrNull()
+    } catch (_: Exception) {
+    }
+
+    try {
+        val posix = Files.readAttributes(nioPath, "posix:permissions,owner,group", *linkOptions)
+        val permissionSet = posix["permissions"] as? Set<*>
+        if (permissions == null && permissionSet != null) {
+            permissions =
+                PosixPermissions(
+                    jvmModeBitsFromPosixPermissions(permissionSet.filterIsInstance<PosixFilePermission>().toSet()),
+                )
+        }
+        val ownerPrincipal = posix["owner"] as? UserPrincipal
+        if (ownerPrincipal != null) {
+            owner = FileOwner(name = ownerPrincipal.name, id = owner?.id)
+        }
+        val groupPrincipal = posix["group"] as? GroupPrincipal
+        if (groupPrincipal != null) {
+            group = FileGroup(name = groupPrincipal.name, id = group?.id)
+        }
+    } catch (_: Exception) {
+    }
+
+    try {
+        val dos = Files.readAttributes(nioPath, "dos:readonly,hidden,system,archive", *linkOptions)
+        dosAttributes =
+            DosFileAttributes(
+                readOnly = dos["readonly"] == true,
+                hidden = dos["hidden"] == true,
+                system = dos["system"] == true,
+                archive = dos["archive"] == true,
+            )
+    } catch (_: Exception) {
+    }
+
+    if (owner == null) {
+        try {
+            val ownerPrincipal = Files.getFileAttributeView(nioPath, FileOwnerAttributeView::class.java, *linkOptions)?.owner
+            if (ownerPrincipal != null) {
+                owner = FileOwner(name = ownerPrincipal.name)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    return JvmMetadataDetails(
+        permissions = permissions,
+        dosAttributes = dosAttributes,
+        owner = owner,
+        group = group,
+        linkCount = linkCount,
+        changedAt = changedAt,
+    )
+}
+
+internal fun jvmFileIdentity(
+    path: Path,
+    attributes: BasicFileAttributes,
+    followSymlinks: Boolean,
+    realPathProvider: (java.nio.file.Path) -> java.nio.file.Path = { it.toRealPath() },
+): FileIdentity? {
+    attributes.fileKey()?.let { return FileIdentity("fileKey:$it") }
+    if (!followSymlinks || !attributes.isDirectory) {
+        return null
+    }
+    return try {
+        FileIdentity("realPath:${realPathProvider(nioPathOf(path)).normalize()}")
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun validateOpenedJvmHandle(
+    path: Path,
+    options: OpenOptions,
+    channel: FileChannel,
+    operation: String,
+): FileHandle {
+    validateJvmOpenMetadata(path, options.followSymlinks, operation, close = channel::close)
+    return JvmFileHandle(path, channel)
+}
+
+private fun jvmOpenOptions(options: OpenOptions): Set<OpenOption> =
+    buildSet {
+        if (options.read) add(StandardOpenOption.READ)
+        if (options.write) add(StandardOpenOption.WRITE)
+        if (options.create) add(StandardOpenOption.CREATE)
+        if (options.createNew) add(StandardOpenOption.CREATE_NEW)
+        if (options.truncateExisting) add(StandardOpenOption.TRUNCATE_EXISTING)
+        if (!options.followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
+    }
+
+private inline fun validateJvmOpenMetadata(
+    path: Path,
+    followSymlinks: Boolean,
+    operation: String,
+    close: () -> Unit,
+) {
+    val metadata = tryReadJvmOpenMetadata(path)
+    if (metadata != null) {
+        if (!followSymlinks && metadata.isSymbolicLink) {
+            close()
+            throw FilesystemException(
+                "Path is a symbolic link and followSymlinks=false: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+            )
+        }
+        if (metadata.isDirectory) {
+            close()
+            throw FilesystemException(
+                "Path is a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.IS_DIRECTORY,
+                operation = operation,
+            )
+        }
+    }
+}
+
+private fun classifyJvmOpenException(
+    path: Path,
+    options: OpenOptions,
+    cause: Exception,
+    operation: String,
+): FilesystemException {
+    val metadata = tryReadJvmOpenMetadata(path)
+    if (metadata != null) {
+        if (!options.followSymlinks && metadata.isSymbolicLink) {
+            return FilesystemException(
+                "Path is a symbolic link and followSymlinks=false: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = operation,
+                cause = cause,
+            )
+        }
+        if (metadata.isDirectory) {
+            return FilesystemException(
+                "Path is a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.IS_DIRECTORY,
+                operation = operation,
+                cause = cause,
+            )
+        }
+    }
+    return jvmFilesystemException(operation, path, cause)
+}
+
+private fun classifyJvmDirectoryOpenFailure(
+    path: Path,
+    followSymlinks: Boolean,
+    cause: Exception,
+): FilesystemException {
+    val metadata = tryReadJvmOpenMetadata(path)
+    if (metadata != null) {
+        if (!followSymlinks && metadata.isSymbolicLink) {
+            return FilesystemException(
+                "Path is a symbolic link and followSymlinks=false: $path",
+                path = path,
+                code = FilesystemErrorCode.INVALID_ARGUMENT,
+                operation = "open-directory",
+                cause = cause,
+            )
+        }
+        if (!metadata.isDirectory) {
+            return FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = "open-directory",
+                cause = cause,
+            )
+        }
+    }
+    return jvmFilesystemException("open-directory", path, cause)
+}
+
+private fun tryReadJvmOpenMetadata(path: Path): FileMetadata? =
+    try {
+        Files.readAttributes(
+            nioPathOf(path),
+            BasicFileAttributes::class.java,
+            LinkOption.NOFOLLOW_LINKS,
+        ).toFileMetadata(path, followSymlinks = false)
+    } catch (_: Exception) {
+        null
+    }
+
 private fun java.nio.file.attribute.FileTime.toInstantOrNull(): Instant? =
     runCatching { Instant.fromEpochMilliseconds(toMillis()) }.getOrNull()
+
+private fun Instant.toFileTime(): FileTime = FileTime.fromMillis(toEpochMilliseconds())
+
+private fun jvmModeBitsFromPosixPermissions(permissions: Set<PosixFilePermission>): Int {
+    var modeBits = 0
+    if (PosixFilePermission.OWNER_READ in permissions) modeBits = modeBits or 0x100
+    if (PosixFilePermission.OWNER_WRITE in permissions) modeBits = modeBits or 0x080
+    if (PosixFilePermission.OWNER_EXECUTE in permissions) modeBits = modeBits or 0x040
+    if (PosixFilePermission.GROUP_READ in permissions) modeBits = modeBits or 0x020
+    if (PosixFilePermission.GROUP_WRITE in permissions) modeBits = modeBits or 0x010
+    if (PosixFilePermission.GROUP_EXECUTE in permissions) modeBits = modeBits or 0x008
+    if (PosixFilePermission.OTHERS_READ in permissions) modeBits = modeBits or 0x004
+    if (PosixFilePermission.OTHERS_WRITE in permissions) modeBits = modeBits or 0x002
+    if (PosixFilePermission.OTHERS_EXECUTE in permissions) modeBits = modeBits or 0x001
+    return modeBits
+}
+
+private fun jvmPosixPermissions(modeBits: Int): Set<PosixFilePermission> =
+    buildSet {
+        if ((modeBits and 0x100) != 0) add(PosixFilePermission.OWNER_READ)
+        if ((modeBits and 0x080) != 0) add(PosixFilePermission.OWNER_WRITE)
+        if ((modeBits and 0x040) != 0) add(PosixFilePermission.OWNER_EXECUTE)
+        if ((modeBits and 0x020) != 0) add(PosixFilePermission.GROUP_READ)
+        if ((modeBits and 0x010) != 0) add(PosixFilePermission.GROUP_WRITE)
+        if ((modeBits and 0x008) != 0) add(PosixFilePermission.GROUP_EXECUTE)
+        if ((modeBits and 0x004) != 0) add(PosixFilePermission.OTHERS_READ)
+        if ((modeBits and 0x002) != 0) add(PosixFilePermission.OTHERS_WRITE)
+        if ((modeBits and 0x001) != 0) add(PosixFilePermission.OTHERS_EXECUTE)
+    }
 
 private fun lockLength(
     offset: Long,
@@ -968,45 +1890,66 @@ private fun lockLength(
 
 internal fun desktopJvmFilesystemCapabilities(
     osName: String = System.getProperty("os.name") ?: "unknown",
+    mappedBufferCleanerAvailable: Boolean = JVM_MAPPED_BUFFER_CLEANER != null,
 ): FilesystemCapabilities =
     FilesystemCapabilities(
-        dataOnlySync = CapabilitySupport.EMULATED,
-        fullSync = CapabilitySupport.SUPPORTED,
+        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+        fullSync = CapabilityGuarantee.GUARANTEED,
         directorySync =
             if (osName.startsWith("Windows", ignoreCase = true)) {
-                CapabilitySupport.UNSUPPORTED
+                CapabilityGuarantee.UNAVAILABLE
             } else {
-                CapabilitySupport.EMULATED
+                CapabilityGuarantee.BEST_EFFORT
             },
-        atomicReplace = CapabilitySupport.EMULATED,
+        atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+        atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
         replaceDurability =
             if (osName.startsWith("Windows", ignoreCase = true)) {
                 ReplaceDurability.NO_DIRECTORY_DURABILITY
             } else {
                 ReplaceDurability.FULLY_DURABLE
             },
-        preallocation = CapabilitySupport.EMULATED,
-        holePunching = CapabilitySupport.UNSUPPORTED,
-        rangeLocks = CapabilitySupport.SUPPORTED,
-        memoryMap = CapabilitySupport.SUPPORTED,
-        directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.SUPPORTED,
+        preallocation = CapabilityGuarantee.BEST_EFFORT,
+        holePunching = CapabilityGuarantee.UNAVAILABLE,
+        rangeLocks = CapabilityGuarantee.GUARANTEED,
+        memoryMap =
+            if (mappedBufferCleanerAvailable) {
+                CapabilityGuarantee.GUARANTEED
+            } else {
+                CapabilityGuarantee.BEST_EFFORT
+            },
+        directMappedViews = CapabilityGuarantee.BEST_EFFORT,
+        creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
-internal val ANDROID_FILESYSTEM_CAPABILITIES =
+internal fun androidJvmFilesystemCapabilities(
+    mappedBufferCleanerAvailable: Boolean = JVM_MAPPED_BUFFER_CLEANER != null,
+): FilesystemCapabilities =
     FilesystemCapabilities(
-        dataOnlySync = CapabilitySupport.EMULATED,
-        fullSync = CapabilitySupport.SUPPORTED,
-        directorySync = CapabilitySupport.UNSUPPORTED,
-        atomicReplace = CapabilitySupport.EMULATED,
+        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+        fullSync = CapabilityGuarantee.GUARANTEED,
+        directorySync = CapabilityGuarantee.UNAVAILABLE,
+        atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+        atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-        preallocation = CapabilitySupport.EMULATED,
-        holePunching = CapabilitySupport.UNSUPPORTED,
-        rangeLocks = CapabilitySupport.SUPPORTED,
-        memoryMap = CapabilitySupport.SUPPORTED,
-        directMappedViews = CapabilitySupport.SUPPORTED,
-        creationTimestamp = CapabilitySupport.SUPPORTED,
+        preallocation = CapabilityGuarantee.BEST_EFFORT,
+        holePunching = CapabilityGuarantee.UNAVAILABLE,
+        rangeLocks = CapabilityGuarantee.GUARANTEED,
+        memoryMap =
+            if (mappedBufferCleanerAvailable) {
+                CapabilityGuarantee.GUARANTEED
+            } else {
+                CapabilityGuarantee.BEST_EFFORT
+            },
+        directMappedViews = CapabilityGuarantee.BEST_EFFORT,
+        creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
+
+internal val ANDROID_FILESYSTEM_CAPABILITIES = androidJvmFilesystemCapabilities()
 
 private inline fun <T> jvmFilesystem(
     path: Path,
@@ -1025,13 +1968,21 @@ private fun jvmFilesystemException(
     operation: String,
     path: Path,
     cause: Exception,
+    targetPath: Path? = null,
 ): FilesystemException {
     val code = jvmFilesystemErrorCode(cause)
 
     val detail = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.simpleName ?: "unknown error"
+    val subject =
+        if (targetPath != null) {
+            "$path -> $targetPath"
+        } else {
+            path.toString()
+        }
     return FilesystemException(
-        "$operation failed for $path: $detail",
+        "$operation failed for $subject: $detail",
         path = path,
+        targetPath = targetPath,
         code = code,
         operation = operation,
         cause = cause,

@@ -3,15 +3,31 @@
 `kotlin-filesystem` is a Kotlin Multiplatform library for durable local filesystem work where
 positional IO matters more than stream-style APIs.
 
+Public entry points:
+
+- `FileSystem` is the main abstraction for provider-backed implementations.
+- `LocalFileSystem` is the default platform implementation.
+- `Filesystem` remains as the source-compatible singleton facade over `LocalFileSystem`.
+- `DirectoryHandle` is the new relative-entry layer for directory-scoped work.
+
 Current feature set:
 
 - `pread`/`pwrite` style reads and writes with `Long` offsets
 - file sizing, truncation, and metadata queries
+- rich `FileMetadata` with timestamps, change time, POSIX mode bits, DOS attributes, owner/group hints, link count, weak file identity, and weak change stamps
+- weak file stamps and best-effort same-file detection
+- temp file and temp directory creation
+- open/create options that can refuse final-path symlink traversal, plus whole-path symlink rejection helpers and best-effort no-symlink preflight open helpers
+- convenience whole-file helpers for `readAllBytes`, `writeAllBytes`, append, atomic append, and copy
 - crash-safe temp-file replace with atomic rename where supported
 - file sync, data sync, and directory sync with explicit capability reporting
+- public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
 - replace durability reporting that distinguishes full crash durability from platforms without parent-directory durability
-- directory creation, listing, lazy walks, and recursive delete helpers
-- `mmap` regions plus common binary view APIs for bytes, `U16`, `U32`, `U64`, and copied byte ranges
+- directory creation, streaming and materialized listing helpers, lazy walks, and streaming recursive delete
+- `DirectoryHandle` APIs for single-entry relative open/stat/list/create/sync operations
+- POSIX raw-name APIs for byte-true directory traversal when filenames are not valid Unicode
+- symbolic-link and hard-link APIs
+- `mmap` regions plus whole-file helpers and common binary view APIs for bytes, `U16`, `U32`, `U64`, and copied byte ranges
 - explicit preallocation, advisory range locking, and sparse hole punching where supported
 - compression intentionally kept out of this library; pair it with a separate codec module
 
@@ -28,20 +44,93 @@ Current target set:
 
 Use `Filesystem.capabilities()` to branch on platform-specific durability and storage features.
 
+`atomicReplace(...)` and `atomicReplaceBytes(...)` may throw after the replacement move has already
+succeeded. For example, a later file or directory sync can fail after the target has already been
+updated. An exception from those APIs does not imply that the old target survived.
+
+By default, `atomicReplace(...)` also does a best-effort permission-preservation pass when the
+target already exists. That keeps basic mode bits such as executability from being reset to temp
+file defaults on POSIX filesystems. Set `ReplaceOptions(preservePermissions = false)` if you want
+temp-file defaults instead. `ReplaceOptions(preserveTimestamps = true)` adds best-effort timestamp
+preservation from the replaced target onto the temp file before the move. This still does not
+promise full ACL or owner cloning on every backend.
+
+`writeAllBytes(...)` and the simple append helpers are convenience operations. They do not provide
+crash-safe replace semantics. Use `openAtomicAppend(...)` or `appendBytesAtomically(...)` when you
+need provider-backed append semantics instead of “compute EOF in user code.”
+
+`copy(...)` now has a `CopyOptions(...)` overload for best-effort metadata preservation
+(`preservePermissions`, `preserveTimestamps`) and whole-path symlink rejection on source and target
+paths. Metadata preservation is intentionally basic and backend-dependent.
+
+`stat(...)` now exposes a larger common metadata shape:
+
+- `FileMetadata.permissions` for POSIX mode bits where the backend can read them
+- `FileMetadata.dosAttributes` for DOS read-only/hidden/system/archive flags where available
+- `FileMetadata.owner` and `FileMetadata.group` as read-only best-effort identity hints
+- `FileMetadata.linkCount` and `FileMetadata.changedAt` where the backend can report them
+- `FileMetadata.timestamps` as a grouped view over created/modified/accessed/changed time
+
+Public mutation is intentionally narrower than inspection:
+
+- `setTimestamps(...)` is available on all backends, but support for individual fields is backend-dependent
+- `setPosixPermissions(...)` is supported on POSIX and JVM/Android providers with a POSIX view
+- `setDosAttributes(...)` is supported on Windows and JVM/Android providers with a DOS view
+- ownership changes, ACLs, xattrs, and other advanced metadata remain future/extension work
+
+- `listEach(...)` is the low-level directory enumeration primitive. It streams unsorted entries
+  through a callback and avoids materializing large directories just to iterate them once.
+- `list(...)` is a materialized convenience that preserves backend enumeration order, which is not
+  specified across platforms or filesystems.
+- `listSorted(...)` is the deterministic helper for callers and tests that want lexical ordering.
+- `DirectoryHandle` accepts single entry names only: no separators, no roots, and no `.` / `..`.
+  Deeper traversal is explicit by opening child directories one level at a time.
+- POSIX-native targets now also expose a raw-name layer through `PosixRawDirectoryHandle`:
+  - open a normal anchor directory with `Filesystem.openDirectory(...)` and call `requirePosixRawDirectoryHandle()`
+  - or call the POSIX-only convenience `Filesystem.openPosixRawDirectory(...)`
+  - use `PosixRawName` for single directory entries and `readRawLink(...)` for byte-true symlink targets
+  - raw entry operations are backed by `openat`/`fstatat`/`mkdirat`/`readlinkat` wrappers so invalid UTF-8 names do not get lossy string-decoded on the way in or out
+- `createDirectory(...)` is strict single-level creation and now fails with `ALREADY_EXISTS` if the
+  path already exists. Use `createDirectories(...)` for idempotent parent creation.
+- Recursive `delete(...)` uses explicit post-order traversal instead of `walk(...).toList().reversed()`,
+  so large trees are deleted without first materializing the full descendant set in memory.
+
 - Linux is the strongest durability target today:
   - real `fdatasync`
   - directory sync
   - `statx`-backed creation timestamps where available
   - sparse hole punching
 - Native Windows reports directory sync as unsupported. `atomicReplace` is available there, but `replaceDurability` is `NO_DIRECTORY_DURABILITY` because native replace cannot be paired with an honest parent-directory sync.
+- Native Windows and Windows-hosted JVM preserve the DOS read-only bit during `atomicReplace` when `preservePermissions = true`, but they still do not promise full ACL cloning.
 - Native Windows `SyncMode.DATA` uses `NtFlushBuffersFileEx(FLUSH_FLAGS_FILE_DATA_ONLY)` when available and can be disabled with `KOTLIN_FILESYSTEM_WINDOWS_DISABLE_NT_DATA_SYNC=1`. It still does not imply POSIX-style directory durability.
 - Apple `SyncMode.DATA` is best-effort and currently maps to `fsync`. Full sync uses `F_FULLFSYNC`.
 - JVM and Android use Java/NIO for the main backend. `SyncMode.DATA` and preallocation are emulated there. Unix-hosted JVM reports `replaceDurability = FULLY_DURABLE`; Windows-hosted JVM and Android report `replaceDurability = NO_DIRECTORY_DURABILITY`.
+- `Filesystem.capabilities()` is a backend-wide guarantee summary, not a per-path probe. Capability values now mean `GUARANTEED`, `BEST_EFFORT`, or `UNAVAILABLE`. The old `CapabilitySupport.SUPPORTED`, `EMULATED`, and `UNSUPPORTED` names remain as deprecated aliases for compatibility.
+- `noReplaceMove` reports whether `move(..., replaceExisting = false)` is backed by a real no-clobber primitive on that backend.
+- `atomicAppend` reports whether append-only handles are backed by a real append mode or an emulated/provider-level path.
+- `noSymlinkPathResolution` reports whether whole-path symlink rejection is enforced natively or by a best-effort preflight walk.
+- JVM-like `memoryMap` capability is downgraded to `BEST_EFFORT` when deterministic mapped-buffer cleanup is not available through `sun.misc.Unsafe.invokeCleaner`. Mapping still works, but prompt unmap becomes best-effort.
 - `mmap` is segmented across JVM, POSIX, and Windows backends, so large mapped regions are no longer limited to a single 2 GiB view.
 - The common mmap API is binary-oriented and cross-platform, but truly direct zero-copy escape hatches remain platform-specific:
   - `asByteBuffer()` on JVM
   - `pointer()` on native backends
-- Sparse hole punching is currently supported on Linux and Windows, unsupported on Apple and JVM/Android.
+- JVM and Android report `directMappedViews = BEST_EFFORT`, not `GUARANTEED`, because segmented mappings only expose direct `ByteBuffer` views for slices that fit within a single mapped segment. Other slices fall back to the common copied-window path.
+- Sparse hole punching is currently `BEST_EFFORT` on Linux and Windows, `UNAVAILABLE` on Apple and JVM/Android.
+- `FileMetadata.fileIdentity` is an opaque best-effort same-file hint, not a content hash or durable serialized identity. Use `Filesystem.sameFile(...)` for pairwise comparison and `FileStamp` only as a cheap maybe-changed hint.
+- Path-based APIs now use explicit `SymlinkPolicy` values instead of overloading booleans with multiple meanings:
+  - `SymlinkPolicy.Follow`
+  - `SymlinkPolicy.NoFollowFinal`
+  - `SymlinkPolicy.RejectAnyInPath`
+  - `SymlinkPolicy.CopyLinkItself` for copy sources
+- Public path-inspection and traversal defaults remain conservative: `exists`, `stat`, `list`, `walk`, and recursive `delete` default to `SymlinkPolicy.NoFollowFinal`. Open and same-file helpers still default to `SymlinkPolicy.Follow`.
+- `SymlinkPolicy.NoFollowFinal` is still a final-path-component-only policy for the regular APIs. `SymlinkPolicy.RejectAnyInPath` adds the same best-effort user-space preflight as `requireNoSymlinksInPath(...)` and the `open*BestEffortNoSymlinks(...)` helpers, but it is still not a race-free `openat`-style traversal. Capability therefore still reports `noSymlinkPathResolution = BEST_EFFORT`.
+- `DirectoryHandle` is the first step toward handle-based traversal, but strong race-resistant path
+  security is not universal yet:
+  - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise falls back to path-based child operations.
+  - Native POSIX currently keeps a real directory handle for enumeration and sync, but child opens/stat/create still route through lexical child paths.
+  - Native Windows keeps a real directory handle, but child operations are still path-based until NT root-directory-relative opens are added.
+- `CopyOptions(sourceSymlinkPolicy = SymlinkPolicy.CopyLinkItself)` now copies the link entry itself instead of treating “no follow” as a path that usually fails at open time.
+- JVM/Android, POSIX, and native Windows all implement `createSymbolicLink(...)`, `readLink(...)`, and `createHardLink(...)`. Native Windows `readLink(...)` supports symbolic links and junctions by reading the underlying reparse-point target.
 
 ## Verification
 
