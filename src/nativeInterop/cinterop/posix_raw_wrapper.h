@@ -1,8 +1,13 @@
 #ifndef KOTLIN_FILESYSTEM_POSIX_RAW_WRAPPER_H
 #define KOTLIN_FILESYSTEM_POSIX_RAW_WRAPPER_H
 
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
+
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -54,6 +59,25 @@ static inline int kotlin_filesystem_posix_at_symlink_nofollow(void) {
 
 static inline int kotlin_filesystem_posix_at_fdcwd(void) {
     return AT_FDCWD;
+}
+
+static inline int kotlin_filesystem_posix_mkstemp(
+    uint8_t *path
+) {
+    return mkstemp((char *)path);
+}
+
+static inline int kotlin_filesystem_posix_mkstemps(
+    uint8_t *path,
+    int suffixlen
+) {
+    return mkstemps((char *)path, suffixlen);
+}
+
+static inline int kotlin_filesystem_posix_mkdtemp(
+    uint8_t *path
+) {
+    return mkdtemp((char *)path) != NULL ? 0 : -1;
 }
 
 #endif

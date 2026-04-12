@@ -1,0 +1,5 @@
+headers = windows_random_wrapper.h
+headerFilter = windows_random_wrapper.h
+package = one.wabbit.filesystem.windows_random
+linkerOpts = -lbcrypt
+staticFunctions = kotlin_filesystem_windows_fill_random

@@ -741,6 +741,29 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun tempApisCreateEntriesWithRequestedAffixes() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-temp-affixes-")
+        try {
+            val file = Filesystem.createTempFile(tempDir, prefix = "region-", suffix = ".tmp")
+            val directory = Filesystem.createTempDirectory(tempDir, prefix = "dimension-", suffix = ".cache")
+
+            assertTrue(Filesystem.stat(file).isRegularFile)
+            assertTrue(Filesystem.stat(directory).isDirectory)
+            assertTrue(fileNameOf(file).startsWith("region-"))
+            assertTrue(fileNameOf(file).endsWith(".tmp"))
+            assertTrue(fileNameOf(directory).startsWith("dimension-"))
+            assertTrue(fileNameOf(directory).endsWith(".cache"))
+
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+                assertTrue(fileNameOf(tempFile.path).startsWith("swap-"))
+                assertTrue(fileNameOf(tempFile.path).endsWith(".tmp"))
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun mappedRegionSyncStillWorksAfterParentHandleClose() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-map-sync-ownership-")
         try {

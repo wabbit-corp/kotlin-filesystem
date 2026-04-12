@@ -5,10 +5,12 @@ package one.wabbit.filesystem
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofollow
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdtemp
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemp
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemps
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_openat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_readlinkat
-import kotlin.random.Random
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -109,6 +111,7 @@ private val POSIX_DOT_BYTES = byteArrayOf('.'.code.toByte())
 private val POSIX_DOT_DOT_BYTES = byteArrayOf('.'.code.toByte(), '.'.code.toByte())
 private const val POSIX_PATH_SEPARATOR_BYTE: Byte = '/'.code.toByte()
 private const val POSIX_NUL_BYTE: Byte = 0
+private const val POSIX_TEMP_PLACEHOLDER = "XXXXXX"
 
 class PosixRawName private constructor(
     private val bytesBacking: ByteArray,
@@ -950,36 +953,13 @@ internal class PosixFilesystemDelegate(
         prefix: String,
         suffix: String,
     ): Path {
-        repeat(128) {
-            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd =
-                openPosixDescriptorWithCloseOnExec(
-                    candidate,
-                    O_RDWR or O_CREAT or O_EXCL,
-                    operation = "open-temp",
-                ) { openFlags ->
-                    posixOpen(candidate.toString(), openFlags, DEFAULT_FILE_MODE)
-                }
-            if (fd >= 0) {
-                if (posixClose(fd) != 0) {
-                    val err = errno
-                    retryPosixIntCall { remove(candidate.toString()) }
-                    throw errnoException("close", candidate, err)
-                }
-                return candidate
-            }
-
-            if (errno != EEXIST) {
-                throw errnoException("open-temp", candidate)
-            }
+        val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp")
+        if (posixClose(fd) != 0) {
+            val err = errno
+            retryPosixIntCall { remove(candidate.toString()) }
+            throw errnoException("close", candidate, err)
         }
-
-        throw FilesystemException(
-            "Failed to create a unique temp file in $directory after repeated attempts",
-            path = directory,
-            code = FilesystemErrorCode.IO,
-            operation = "create-temp",
-        )
+        return candidate
     }
 
     fun createAtomicReplaceTempFile(
@@ -987,40 +967,17 @@ internal class PosixFilesystemDelegate(
         prefix: String,
         suffix: String,
     ): AtomicReplaceTempFile {
-        repeat(128) {
-            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
-            val fd =
-                openPosixDescriptorWithCloseOnExec(
-                    candidate,
-                    O_RDWR or O_CREAT or O_EXCL,
-                    operation = "create-temp",
-                ) { openFlags ->
-                    posixOpen(candidate.toString(), openFlags, DEFAULT_FILE_MODE)
-                }
-            if (fd >= 0) {
-                try {
-                    val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
-                    return PosixAtomicReplaceTempFile(
-                        delegate = PosixFileHandle(candidate, fd, dataSync, fullSync, preallocate, punchHole),
-                        initialIdentity = identity,
-                    )
-                } catch (t: Throwable) {
-                    posixClose(fd)
-                    throw t
-                }
-            }
-
-            if (errno != EEXIST) {
-                throw errnoException("create-temp", candidate)
-            }
+        val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp")
+        try {
+            val identity = posixHandleIdentity(candidate, fd, metadataFromStat)
+            return PosixAtomicReplaceTempFile(
+                delegate = PosixFileHandle(candidate, fd, dataSync, fullSync, preallocate, punchHole),
+                initialIdentity = identity,
+            )
+        } catch (t: Throwable) {
+            posixClose(fd)
+            throw t
         }
-
-        throw FilesystemException(
-            "Failed to create a unique temp file in $directory after repeated attempts",
-            path = directory,
-            code = FilesystemErrorCode.IO,
-            operation = "create-temp",
-        )
     }
 
     fun createTempDirectory(
@@ -1028,8 +985,25 @@ internal class PosixFilesystemDelegate(
         prefix: String,
         suffix: String,
     ): Path {
+        if (suffix.isEmpty()) {
+            return createPosixTempDirectoryWithoutSuffix(directory, prefix)
+        }
+
         repeat(128) {
-            val candidate = childOf(directory, "$prefix${randomHexToken()}$suffix")
+            val (candidate, fd) = createPosixTempDescriptor(directory, prefix, suffix, operation = "create-temp-directory")
+            var closeError: FilesystemException? = null
+            if (posixClose(fd) != 0) {
+                closeError = errnoException("close", candidate, errno)
+            }
+            if (retryPosixIntCall { remove(candidate.toString()) } != 0) {
+                if (closeError != null) {
+                    closeError.addSuppressed(errnoException("remove", candidate, errno))
+                    throw closeError
+                }
+                throw errnoException("remove", candidate)
+            }
+            closeError?.let { throw it }
+
             if (retryPosixIntCall { posixMkdir(candidate.toString(), DEFAULT_DIRECTORY_MODE.convert()) } == 0) {
                 return candidate
             }
@@ -2771,7 +2745,76 @@ internal fun errnoException(
     )
 }
 
-private fun randomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
+private fun createPosixTempDescriptor(
+    directory: Path,
+    prefix: String,
+    suffix: String,
+    operation: String,
+): Pair<Path, Int> {
+    val template = posixTempTemplateBuffer(directory, prefix, suffix)
+    val templatePath = posixTempTemplatePath(directory, prefix, suffix)
+    val fd =
+        template.usePinned { pinned ->
+            retryPosixIntCall {
+                if (suffix.isEmpty()) {
+                    kotlin_filesystem_posix_mkstemp(pinned.addressOf(0).reinterpret())
+                } else {
+                    kotlin_filesystem_posix_mkstemps(
+                        pinned.addressOf(0).reinterpret(),
+                        suffix.encodeToByteArray().size,
+                    )
+                }
+            }
+        }
+    if (fd < 0) {
+        throw errnoException(operation, templatePath)
+    }
+
+    val candidate = posixTempTemplateResultPath(template)
+    try {
+        ensurePosixCloseOnExec(candidate, fd, operation)
+        return candidate to fd
+    } catch (t: Throwable) {
+        posixClose(fd)
+        retryPosixIntCall { remove(candidate.toString()) }
+        throw t
+    }
+}
+
+private fun createPosixTempDirectoryWithoutSuffix(
+    directory: Path,
+    prefix: String,
+): Path {
+    val template = posixTempTemplateBuffer(directory, prefix, suffix = "")
+    val templatePath = posixTempTemplatePath(directory, prefix, suffix = "")
+    val result =
+        template.usePinned { pinned ->
+            retryPosixIntCall {
+                kotlin_filesystem_posix_mkdtemp(pinned.addressOf(0).reinterpret())
+            }
+        }
+    if (result != 0) {
+        throw errnoException("create-temp-directory", templatePath)
+    }
+    return posixTempTemplateResultPath(template)
+}
+
+private fun posixTempTemplatePath(
+    directory: Path,
+    prefix: String,
+    suffix: String,
+): Path = childOf(directory, "$prefix$POSIX_TEMP_PLACEHOLDER$suffix")
+
+private fun posixTempTemplateBuffer(
+    directory: Path,
+    prefix: String,
+    suffix: String,
+): ByteArray = posixTempTemplatePath(directory, prefix, suffix).toString().encodeToByteArray() + POSIX_NUL_BYTE
+
+private fun posixTempTemplateResultPath(buffer: ByteArray): Path {
+    val nulIndex = buffer.indexOf(POSIX_NUL_BYTE).let { if (it >= 0) it else buffer.size }
+    return Path(buffer.copyOf(nulIndex).decodeToString())
+}
 
 private fun openedPosixType(
     path: Path,

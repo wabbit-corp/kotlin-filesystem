@@ -35,9 +35,9 @@ import java.nio.file.attribute.UserPrincipal
 import java.nio.channels.ClosedChannelException
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
+import java.security.SecureRandom
 import kotlinx.io.files.Path
 import kotlin.time.Instant
-import kotlin.random.Random
 
 internal class JvmFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
@@ -1647,7 +1647,22 @@ private fun nioPathOf(path: Path): java.nio.file.Path = Paths.get(path.toString(
 
 private fun nioRelativeDirectoryEntry(name: Path): java.nio.file.Path = Paths.get(requireDirectoryEntryName(name))
 
-private fun jvmRandomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
+private val JVM_SECURE_RANDOM: SecureRandom = SecureRandom()
+
+private fun jvmRandomHexToken(): String = ByteArray(16).also(JVM_SECURE_RANDOM::nextBytes).toHexLowercase()
+
+private fun ByteArray.toHexLowercase(): String {
+    val result = CharArray(size * 2)
+    var index = 0
+    for (byte in this) {
+        val value = byte.toInt() and 0xff
+        result[index++] = HEX_DIGITS[value ushr 4]
+        result[index++] = HEX_DIGITS[value and 0x0f]
+    }
+    return result.concatToString()
+}
+
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 
 private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
     if (followSymlinks) {

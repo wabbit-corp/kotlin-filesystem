@@ -478,6 +478,30 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun tempApisCreateEntriesWithRequestedAffixes() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-temp-affixes-")
+        try {
+            val file = Filesystem.createTempFile(tempDir, prefix = "region-", suffix = ".tmp")
+            val directory = Filesystem.createTempDirectory(tempDir, prefix = "dimension-", suffix = ".cache")
+
+            assertTrue(Filesystem.stat(file).isRegularFile)
+            assertTrue(Filesystem.stat(directory).isDirectory)
+            assertTrue(fileNameOf(file).startsWith("region-"))
+            assertTrue(fileNameOf(file).endsWith(".tmp"))
+            assertTrue(fileNameOf(directory).startsWith("dimension-"))
+            assertTrue(fileNameOf(directory).endsWith(".cache"))
+
+            PlatformFilesystem.createAtomicReplaceTempFile(tempDir, "swap-", ".tmp").use { tempFile ->
+                assertTrue(fileNameOf(tempFile.path).startsWith("swap-"))
+                assertTrue(fileNameOf(tempFile.path).endsWith(".tmp"))
+                assertFdHasCloseOnExec(tempFile.requirePosixFileDescriptor())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun recursiveDeleteOnTrailingSeparatorSymlinkDoesNotTraverseTargetDirectory() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-delete-")
         try {

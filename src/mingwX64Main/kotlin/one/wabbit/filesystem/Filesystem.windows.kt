@@ -6,6 +6,7 @@ import one.wabbit.filesystem.ntdll.kotlin_filesystem_windows_nt_flush_data
 import one.wabbit.filesystem.ntdll.kotlin_filesystem_windows_nt_flush_data_available
 import one.wabbit.filesystem.windows_file_id.kotlin_filesystem_windows_file_id_info_result
 import one.wabbit.filesystem.windows_file_id.kotlin_filesystem_windows_query_file_id_info
+import one.wabbit.filesystem.windows_random.kotlin_filesystem_windows_fill_random
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -27,7 +28,6 @@ import kotlinx.cinterop.toKStringFromUtf16
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.io.files.Path
-import kotlin.random.Random
 import kotlin.time.Instant
 import platform.posix.getenv
 import platform.posix.memcpy
@@ -2106,7 +2106,33 @@ internal fun windowsNtDataSyncAvailableForTesting(): Boolean = WINDOWS_NT_DATA_S
 
 internal fun windowsEnvDisabledValueForTesting(raw: String?): Boolean = windowsEnvDisabledValue(raw)
 
-private fun randomHexToken(): String = Random.nextLong().toULong().toString(16).padStart(16, '0')
+private fun randomHexToken(): String {
+    val randomBytes = ByteArray(16)
+    randomBytes.usePinned { pinned ->
+        val status = kotlin_filesystem_windows_fill_random(pinned.addressOf(0).reinterpret(), randomBytes.size.toUInt())
+        if (status != 0) {
+            throw FilesystemException(
+                "Failed to generate secure random bytes for a temp name",
+                code = FilesystemErrorCode.IO,
+                operation = "create-temp",
+            )
+        }
+    }
+    return randomBytes.toHexLowercase()
+}
+
+private fun ByteArray.toHexLowercase(): String {
+    val result = CharArray(size * 2)
+    var index = 0
+    for (byte in this) {
+        val value = byte.toInt() and 0xff
+        result[index++] = HEX_DIGITS[value ushr 4]
+        result[index++] = HEX_DIGITS[value and 0x0f]
+    }
+    return result.concatToString()
+}
+
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 
 private fun windowsEnvDisabled(name: String): Boolean {
     return windowsEnvDisabledValue(getenv(name)?.toKString())

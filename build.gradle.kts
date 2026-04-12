@@ -372,6 +372,7 @@ kotlin {
     val mingwX64Target = targets.getByName("mingwX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
     mingwX64Target.registerFilesystemInterop("ntdll", "ntdll.def")
     mingwX64Target.registerFilesystemInterop("windows_file_id", "windows_file_id.def")
+    mingwX64Target.registerFilesystemInterop("windows_random", "windows_random.def")
 
     listOf("linuxX64", "macosX64", "macosArm64", "iosArm64", "iosSimulatorArm64").forEach { targetName ->
         val target = targets.getByName(targetName) as KotlinNativeTarget
