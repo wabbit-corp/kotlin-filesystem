@@ -1344,6 +1344,10 @@ private class PosixDirectoryHandle(
     override val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.ANCHORED
 
+    override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        listRawEntriesEach { visitor(it) }
+    }
+
     override fun listEach(visitor: (Path) -> Unit) {
         listRawEach { name ->
             visitor(Path(name.toString()))
@@ -1351,6 +1355,10 @@ private class PosixDirectoryHandle(
     }
 
     override fun listRawEach(visitor: (PosixRawName) -> Unit) {
+        listRawEntriesEach { visitor(posixRawNameOf(it.name)) }
+    }
+
+    private fun listRawEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         checkOpen()
         val listingFd =
             memScoped {
@@ -1380,9 +1388,9 @@ private class PosixDirectoryHandle(
                     }
                     throw errnoException("list", path, err)
                 }
-                val name = readPosixDirentNameBytes(entry)
-                if (!name.contentEquals(POSIX_DOT_BYTES) && !name.contentEquals(POSIX_DOT_DOT_BYTES)) {
-                    visitor(PosixRawName.of(name))
+                val entryName = posixDirectoryEntry(entry)
+                if (entryName != null) {
+                    visitor(entryName)
                 }
             }
         } finally {
@@ -2762,6 +2770,26 @@ private fun readPosixDirentNameBytes(entry: CPointer<platform.posix.dirent>): By
     }
     return bytes
 }
+
+private fun posixDirectoryEntry(entry: CPointer<platform.posix.dirent>): DirectoryEntry? {
+    val name = readPosixDirentNameBytes(entry)
+    if (name.contentEquals(POSIX_DOT_BYTES) || name.contentEquals(POSIX_DOT_DOT_BYTES)) {
+        return null
+    }
+    return DirectoryEntry(
+        name = Path(PosixRawName.of(name).toString()),
+        typeHint = posixDirentTypeHint(entry),
+    )
+}
+
+private fun posixDirentTypeHint(entry: CPointer<platform.posix.dirent>): EntryType? =
+    when (entry.pointed.d_type.toInt() and 0xFF) {
+        platform.posix.DT_REG.toInt() -> EntryType.FILE
+        platform.posix.DT_DIR.toInt() -> EntryType.DIRECTORY
+        platform.posix.DT_LNK.toInt() -> EntryType.SYMLINK
+        platform.posix.DT_UNKNOWN.toInt() -> null
+        else -> EntryType.OTHER
+    }
 
 private fun readPosixCStringBytes(pointer: CPointer<ByteVar>): ByteArray {
     var length = 0

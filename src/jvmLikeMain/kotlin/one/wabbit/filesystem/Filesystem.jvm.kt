@@ -697,6 +697,68 @@ internal class JvmDirectoryHandle(
 
     private val anchorIdentity: FileIdentity? = openedMetadata?.fileIdentity
 
+    override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        checkOpen()
+        ensurePathFallbackStillMatches("list")
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val stream = listingStreamOpener()
+                try {
+                    stream.iterator().forEach { entry ->
+                        val name = (entry.fileName ?: entry).toString()
+                        if (name != "." && name != "..") {
+                            val entryName = Path(name)
+                            visitor(
+                                jvmDirectoryEntry(
+                                    directory = path,
+                                    name = entryName,
+                                    attributes =
+                                        try {
+                                            secure
+                                                .getFileAttributeView(
+                                                    nioRelativeDirectoryEntry(entryName),
+                                                    BasicFileAttributeView::class.java,
+                                                    LinkOption.NOFOLLOW_LINKS,
+                                                )?.readAttributes()
+                                        } catch (_: Exception) {
+                                            null
+                                        },
+                                ),
+                            )
+                        }
+                    }
+                } finally {
+                    stream.close()
+                }
+                return
+            } catch (e: Exception) {
+                throw unsupportedJvmAnchoredDirectoryOperation(path, "list", e)
+            }
+        }
+
+        try {
+            val directory = nioPathOf(path)
+            Files.find(
+                directory,
+                1,
+                java.util.function.BiPredicate<java.nio.file.Path, BasicFileAttributes> { current, attributes ->
+                    if (current == directory) {
+                        false
+                    } else {
+                        val name = Path(((current.fileName ?: current).toString()))
+                        visitor(jvmDirectoryEntry(path, name, attributes))
+                        false
+                    }
+                },
+            ).use { stream ->
+                stream.forEach { }
+            }
+        } catch (e: Exception) {
+            throw jvmFilesystemException("list", path, e)
+        }
+    }
+
     override fun listEach(visitor: (Path) -> Unit) {
         checkOpen()
         ensurePathFallbackStillMatches("list")
@@ -1795,6 +1857,23 @@ private fun BasicFileAttributes.toFileMetadata(
             accessedAt = lastAccessTime().toInstantOrNull(),
         )
     }
+
+private fun jvmDirectoryEntry(
+    directory: Path,
+    name: Path,
+    attributes: BasicFileAttributes?,
+): DirectoryEntry {
+    val childPath = directoryEntryPath(directory, name)
+    if (attributes == null) {
+        return DirectoryEntry(name)
+    }
+    val metadata = attributes.toFileMetadata(childPath, followSymlinks = false)
+    return DirectoryEntry(
+        name = name,
+        typeHint = metadata.type,
+        fileIdentity = metadata.fileIdentity,
+    )
+}
 
 private data class JvmMetadataDetails(
     val permissions: PosixPermissions? = null,

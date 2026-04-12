@@ -485,6 +485,49 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun directoryEntryApisExposeRelativeNamesAndTypeHints() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-directory-entries-")
+        try {
+            val regionDir = Path(tempDir.resolve("region").toString())
+            val nestedDir = Path(tempDir.resolve("region").resolve("nested").toString())
+            val file = Path(tempDir.resolve("region").resolve("r.4.4.mca").toString())
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(file, "payload".encodeToByteArray())
+
+            val listed = Filesystem.listEntries(regionDir)
+            assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), listed.map { it.name }.toSet())
+            assertEquals(
+                EntryType.DIRECTORY,
+                listed.single { it.name == Path("nested") }.typeHint,
+            )
+            assertEquals(
+                EntryType.FILE,
+                listed.single { it.name == Path("r.4.4.mca") }.typeHint,
+            )
+            assertEquals(
+                listOf("nested", "r.4.4.mca"),
+                Filesystem.listEntriesSorted(regionDir).map { it.name.toString() },
+            )
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                val streamed = mutableListOf<DirectoryEntry>()
+                directory.listEntriesEach(streamed::add)
+                assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), streamed.map { it.name }.toSet())
+                assertEquals(
+                    EntryType.DIRECTORY,
+                    streamed.single { it.name == Path("nested") }.typeHint,
+                )
+                assertEquals(
+                    EntryType.FILE,
+                    streamed.single { it.name == Path("r.4.4.mca") }.typeHint,
+                )
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun statAndExistsTreatNotDirectoryPathsAsMissing() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-enotdir-")
         try {

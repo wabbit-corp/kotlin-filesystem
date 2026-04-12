@@ -387,6 +387,37 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun directoryEntryApisExposeRelativeNamesAndBestEffortTypeHints() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-entries-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val regionFile = childOf(regionDir, "r.0.0.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
+
+            val listed = Filesystem.listEntries(regionDir)
+            assertEquals(setOf(Path("nested"), Path("r.0.0.mca")), listed.map { it.name }.toSet())
+            listed.single { it.name == Path("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
+            listed.single { it.name == Path("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
+            assertEquals(
+                listOf("nested", "r.0.0.mca"),
+                Filesystem.listEntriesSorted(regionDir).map { it.name.toString() },
+            )
+
+            Filesystem.openDirectory(regionDir).use { directory ->
+                val streamed = mutableListOf<DirectoryEntry>()
+                directory.listEntriesEach(streamed::add)
+                assertEquals(setOf(Path("nested"), Path("r.0.0.mca")), streamed.map { it.name }.toSet())
+                streamed.single { it.name == Path("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
+                streamed.single { it.name == Path("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun openDirectoryWithoutFollowingSymlinksRejectsFinalSymlink() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-open-dir-nofollow-")
         try {

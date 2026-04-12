@@ -913,6 +913,40 @@ private class WindowsDirectoryHandle(
     override val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
 
+    override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        checkOpen()
+        ensurePathFallbackStillMatches("list")
+        val pattern = directoryPattern(path)
+        memScoped {
+            val data = alloc<WIN32_FIND_DATAW>()
+            val findHandle = FindFirstFileW(pattern, data.ptr)
+            if (isInvalidHandle(findHandle)) {
+                val error = GetLastError()
+                if (error == ERROR_FILE_NOT_FOUND.toUInt()) {
+                    return@memScoped
+                }
+                throw windowsException("list", path, error)
+            }
+            try {
+                while (true) {
+                    val entry = windowsDirectoryEntry(data)
+                    if (entry != null) {
+                        visitor(entry)
+                    }
+                    if (FindNextFileW(findHandle, data.ptr) == 0) {
+                        val error = GetLastError()
+                        if (error == ERROR_NO_MORE_FILES.toUInt()) {
+                            break
+                        }
+                        throw windowsException("list", path, error)
+                    }
+                }
+            } finally {
+                FindClose(findHandle)
+            }
+        }
+    }
+
     override fun listEach(visitor: (Path) -> Unit) {
         checkOpen()
         ensurePathFallbackStillMatches("list")
@@ -2556,6 +2590,32 @@ private fun hasAttribute(
     attributes: UInt,
     flag: Int,
 ): Boolean = (attributes.toLong() and flag.toLong()) != 0L
+
+private fun windowsDirectoryEntry(data: WIN32_FIND_DATAW): DirectoryEntry? {
+    val name = data.cFileName.toKStringFromUtf16()
+    if (name == "." || name == "..") {
+        return null
+    }
+    return DirectoryEntry(
+        name = Path(name),
+        typeHint = windowsDirectoryEntryTypeHint(data.dwFileAttributes, data.dwReserved0),
+    )
+}
+
+private fun windowsDirectoryEntryTypeHint(
+    attributes: UInt,
+    reparseTag: UInt,
+): EntryType =
+    when {
+        hasAttribute(attributes, FILE_ATTRIBUTE_REPARSE_POINT) ->
+            if (isWindowsLinkLikeReparseTag(reparseTag)) {
+                EntryType.SYMLINK
+            } else {
+                EntryType.OTHER
+            }
+        hasAttribute(attributes, FILE_ATTRIBUTE_DIRECTORY) -> EntryType.DIRECTORY
+        else -> EntryType.FILE
+    }
 
 private fun windowsPath(path: Path): String {
     val raw = path.toString().replace('/', '\\')

@@ -26,7 +26,7 @@ Current feature set:
 - file sync, data sync, and directory sync with explicit capability reporting
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
 - replace durability reporting that distinguishes full crash durability from platforms without parent-directory durability
-- directory creation, streaming and materialized listing helpers, lazy walks, and streaming recursive delete
+- directory creation, streaming and materialized listing helpers, typed `DirectoryEntry` enumeration hints, lazy walks, and streaming recursive delete
 - `DirectoryHandle` APIs for single-entry relative open/stat/list/create/sync operations
 - `RootHandle` APIs for multi-segment rooted open/stat/list and nested directory traversal with explicit resolution policy
 - POSIX raw-name APIs for byte-true directory traversal when filenames are not valid Unicode
@@ -140,9 +140,15 @@ Public mutation is intentionally narrower than inspection:
 
 - `listEach(...)` is the low-level directory enumeration primitive. It streams unsorted entries
   through a callback and avoids materializing large directories just to iterate them once.
+- `listEntriesEach(...)` is the richer directory-enumeration primitive. It yields relative
+  `DirectoryEntry` names plus best-effort `typeHint` and `fileIdentity` fields when the backend
+  can expose them cheaply during enumeration.
 - `list(...)` is a materialized convenience that preserves backend enumeration order, which is not
   specified across platforms or filesystems.
 - `listSorted(...)` is the deterministic helper for callers and tests that want lexical ordering.
+- `listEntries(...)` and `listEntriesSorted(...)` are the materialized convenience forms for
+  `DirectoryEntry` enumeration. Entry names are always relative single-segment names, not full
+  child paths; use `entry.pathIn(directory)` when you want the resolved child path.
 - `DirectoryHandle` accepts single entry names only: no separators, no roots, and no `.` / `..`.
   Deeper traversal is explicit by opening child directories one level at a time.
 - `RelativePath` is the canonical multi-segment rooted path type. It rejects absolute paths,

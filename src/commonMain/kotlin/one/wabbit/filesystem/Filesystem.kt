@@ -1508,6 +1508,25 @@ interface OpenFileHandle {
 }
 
 /**
+ * Best-effort metadata hint returned by directory enumeration.
+ *
+ * [name] is always a single entry name relative to the listed directory, never a full path.
+ * [typeHint] and [fileIdentity] are optional because not every backend can expose them cheaply
+ * during enumeration.
+ */
+data class DirectoryEntry(
+    val name: Path,
+    val typeHint: EntryType? = null,
+    val fileIdentity: FileIdentity? = null,
+) {
+    init {
+        requireDirectoryEntryName(name)
+    }
+
+    fun pathIn(directory: Path): Path = childOf(directory, name.toString())
+}
+
+/**
  * Open directory handle for relative entry operations.
  *
  * Relative paths accepted by this API are intentionally limited to a single entry name:
@@ -1519,6 +1538,17 @@ interface DirectoryHandle {
 
     val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+
+    fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        listEach { visitor(DirectoryEntry(it)) }
+    }
+
+    fun listEntries(): List<DirectoryEntry> =
+        buildList {
+            listEntriesEach(::add)
+        }
+
+    fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
     fun listEach(visitor: (Path) -> Unit)
 
@@ -1643,6 +1673,17 @@ interface RootHandle {
     val path: Path
 
     val semantics: DirectoryHandleSemantics
+
+    fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        listEach { visitor(DirectoryEntry(it)) }
+    }
+
+    fun listEntries(): List<DirectoryEntry> =
+        buildList {
+            listEntriesEach(::add)
+        }
+
+    fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
     fun listEach(visitor: (Path) -> Unit)
 
@@ -2190,6 +2231,25 @@ interface FilesystemProvider {
         options: ListOptions = ListOptions(),
         visitor: (Path) -> Unit,
     )
+
+    fun listEntriesEach(
+        path: Path,
+        options: ListOptions = ListOptions(),
+        visitor: (DirectoryEntry) -> Unit,
+    )
+
+    fun listEntries(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<DirectoryEntry> =
+        buildList {
+            listEntriesEach(path, options, ::add)
+        }
+
+    fun listEntriesSorted(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<DirectoryEntry> = listEntries(path, options).sortedBy { it.name.toString() }
 
     fun list(
         path: Path,
@@ -3020,6 +3080,27 @@ object Filesystem {
         listEachImpl(path, options, visitor)
     }
 
+    fun listEntriesEach(
+        path: Path,
+        options: ListOptions = ListOptions(),
+        visitor: (DirectoryEntry) -> Unit,
+    ) {
+        listEntriesEachImpl(path, options, visitor)
+    }
+
+    fun listEntries(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<DirectoryEntry> =
+        buildList {
+            listEntriesEach(path, options, ::add)
+        }
+
+    fun listEntriesSorted(
+        path: Path,
+        options: ListOptions = ListOptions(),
+    ): List<DirectoryEntry> = listEntries(path, options).sortedBy { it.name.toString() }
+
     fun list(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -3636,6 +3717,24 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.listEach(path, options, visitor)
     }
 
+    override fun listEntriesEach(
+        path: Path,
+        options: ListOptions,
+        visitor: (DirectoryEntry) -> Unit,
+    ) {
+        Filesystem.listEntriesEach(path, options, visitor)
+    }
+
+    override fun listEntries(
+        path: Path,
+        options: ListOptions,
+    ): List<DirectoryEntry> = Filesystem.listEntries(path, options)
+
+    override fun listEntriesSorted(
+        path: Path,
+        options: ListOptions,
+    ): List<DirectoryEntry> = Filesystem.listEntriesSorted(path, options)
+
     override fun list(
         path: Path,
         options: ListOptions,
@@ -3955,6 +4054,10 @@ private class DirectoryRootHandle(
 
     override fun listEach(visitor: (Path) -> Unit) {
         directory.listEach(visitor)
+    }
+
+    override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+        directory.listEntriesEach(visitor)
     }
 
     override fun stat(
@@ -6512,6 +6615,35 @@ private fun listEachImpl(
             )
     }
     PlatformFilesystem.listEach(listingPath, visitor)
+}
+
+private fun listEntriesEachImpl(
+    path: Path,
+    options: ListOptions,
+    visitor: (DirectoryEntry) -> Unit,
+) {
+    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "list")
+    val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
+    when {
+        !metadata.exists ->
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = "list",
+            )
+        !metadata.isDirectory ->
+            throw FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = "list",
+            )
+    }
+
+    PlatformFilesystem.openDirectory(listingPath, options.followSymlinks).use { directory ->
+        directory.listEntriesEach(visitor)
+    }
 }
 
 private fun deleteImpl(
