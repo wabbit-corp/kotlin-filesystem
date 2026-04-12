@@ -4439,6 +4439,40 @@ private enum class CopyTransferStrategy {
     CLONE_OR_SPARSE,
 }
 
+private fun requireSupportedCopySourceEntry(
+    source: Path,
+    target: Path,
+    metadata: FileMetadata,
+    operation: String,
+) {
+    if (metadata.type == EntryType.OTHER) {
+        throw FilesystemException(
+            "$operation does not support streaming special filesystem entries without an explicit special-file policy: $source -> $target",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    }
+}
+
+private fun requireSupportedCopyTargetEntry(
+    source: Path,
+    target: Path,
+    metadata: FileMetadata,
+    operation: String,
+) {
+    if (metadata.exists && metadata.type == EntryType.OTHER) {
+        throw FilesystemException(
+            "$operation does not support writing through special filesystem entries without an explicit special-file policy: $source -> $target",
+            path = source,
+            targetPath = target,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
+    }
+}
+
 private enum class TreeTransferMode(
     val operation: String,
 ) {
@@ -4500,6 +4534,14 @@ private fun treeTransfer(
             operation = mode.operation,
         )
     }
+    if (!copiesSourceLinkItself) {
+        requireSupportedCopySourceEntry(
+            source = source,
+            target = target,
+            metadata = sourceMetadataEffective,
+            operation = mode.operation,
+        )
+    }
 
     if (
         copyWouldTargetSameFile(
@@ -4539,6 +4581,7 @@ private fun treeTransfer(
                 source = source,
                 target = target,
                 sourceMetadataNoFollow = sourceMetadataNoFollow,
+                sourceMetadataEffective = sourceMetadataEffective,
                 options = effectiveOptions,
                 mode = mode,
             )
@@ -4557,6 +4600,7 @@ private fun treeTransfer(
                 source = source,
                 target = target,
                 sourceMetadataNoFollow = sourceMetadataNoFollow,
+                sourceMetadataEffective = sourceMetadataEffective,
                 options = effectiveOptions,
                 mode = mode,
             )
@@ -4577,9 +4621,19 @@ private fun treeTransferLeaf(
     source: Path,
     target: Path,
     sourceMetadataNoFollow: FileMetadata,
+    sourceMetadataEffective: FileMetadata,
     options: TreeTransferOptions,
     mode: TreeTransferMode,
 ): TreeTransferResult {
+    val sourceCopiesLinkItself = options.copySourceLinksItself && sourceMetadataNoFollow.isSymbolicLink
+    if (!sourceCopiesLinkItself) {
+        requireSupportedCopySourceEntry(
+            source = source,
+            target = target,
+            metadata = sourceMetadataEffective,
+            operation = mode.operation,
+        )
+    }
     val targetMetadataNoFollow = Filesystem.stat(target, followSymlinks = false)
     val targetMetadataEffective =
         if (options.followTargetSymlinks) {
@@ -4618,7 +4672,6 @@ private fun treeTransferLeaf(
 
     var result = TreeTransferResult()
     var copyOptions = treeTransferCopyOptions(options)
-    val sourceCopiesLinkItself = options.copySourceLinksItself && sourceMetadataNoFollow.isSymbolicLink
     if (
         targetMetadataEffective.exists &&
         (
@@ -4783,6 +4836,7 @@ private fun treeTransferDirectory(
                             source = sourceChild,
                             target = childTarget,
                             sourceMetadataNoFollow = sourceChildMetadataNoFollow,
+                            sourceMetadataEffective = sourceChildMetadataEffective,
                             options = options,
                             mode = mode,
                         )
@@ -4800,6 +4854,7 @@ private fun treeTransferDirectory(
                             source = sourceChild,
                             target = childTarget,
                             sourceMetadataNoFollow = sourceChildMetadataNoFollow,
+                            sourceMetadataEffective = sourceChildMetadataEffective,
                             options = options,
                             mode = mode,
                         )
@@ -5091,12 +5146,31 @@ private fun copyPathResult(
         )
     }
     val metadataPreservation = options.effectiveMetadataPreservation
+    val sourceMetadataNoFollow = Filesystem.stat(source, followSymlinks = false)
+    if (options.copySourceLinkItself && sourceMetadataNoFollow.isSymbolicLink) {
+        return copySymbolicLinkResult(source, target, options)
+    }
+    val sourceMetadataEffective = Filesystem.stat(source, followSymlinks = options.followSourceSymlinks)
+    requireSupportedCopySourceEntry(
+        source = source,
+        target = target,
+        metadata = sourceMetadataEffective,
+        operation = "copy",
+    )
+    val targetMetadataEffective =
+        if (Filesystem.stat(target, followSymlinks = false).exists) {
+            Filesystem.stat(target, followSymlinks = options.followTargetSymlinks)
+        } else {
+            FileMetadata.missing(target)
+        }
+    requireSupportedCopyTargetEntry(
+        source = source,
+        target = target,
+        metadata = targetMetadataEffective,
+        operation = "copy",
+    )
     if (options.createParentDirectories) {
         parentOf(target)?.let(Filesystem::createDirectories)
-    }
-
-    if (options.copySourceLinkItself && Filesystem.stat(source, followSymlinks = false).isSymbolicLink) {
-        return copySymbolicLinkResult(source, target, options)
     }
 
     return Filesystem.openReadOnly(source, followSymlinks = options.followSourceSymlinks).use { input ->

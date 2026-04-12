@@ -218,6 +218,102 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun copyRejectsFifoSourcesBeforeStreaming() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-fifo-")
+        try {
+            val source = childOf(tempDir, "source.fifo")
+            val target = childOf(tempDir, "target.bin")
+            check(mkfifo(source.toString(), 0x180.convert()) == 0) { "mkfifo failed for $source" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(source, target)
+                }
+
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            assertEquals(FilesystemOperation.COPY, error.operationKind)
+            assertEquals(source, error.path)
+            assertEquals(target, error.targetPath)
+            assertFalse(Filesystem.exists(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyRejectsFifoTargetsBeforeWriting() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-target-fifo-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.fifo")
+            Filesystem.writeAllBytes(source, "region".encodeToByteArray())
+            check(mkfifo(target.toString(), 0x180.convert()) == 0) { "mkfifo failed for $target" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copy(source, target)
+                }
+
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            assertEquals(FilesystemOperation.COPY, error.operationKind)
+            assertEquals(source, error.path)
+            assertEquals(target, error.targetPath)
+            assertEquals("region", Filesystem.readAllBytes(source).decodeToString())
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyTreeRejectsFifoLeavesBeforeStreaming() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-tree-fifo-leaf-")
+        try {
+            val source = childOf(tempDir, "source")
+            val target = childOf(tempDir, "target")
+            val fifo = childOf(source, "pipe")
+            Filesystem.createDirectories(source)
+            check(mkfifo(fifo.toString(), 0x180.convert()) == 0) { "mkfifo failed for $fifo" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copyTree(source, target)
+                }
+
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            assertEquals(FilesystemOperation.COPY_TREE, error.operationKind)
+            assertEquals(fifo, error.path)
+            assertEquals(childOf(target, "pipe"), error.targetPath)
+            assertTrue(Filesystem.stat(target).isDirectory)
+            assertFalse(Filesystem.exists(childOf(target, "pipe")))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun copyTreeRejectsFifoRootsBeforeCreatingTargetState() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-tree-fifo-root-")
+        try {
+            val source = childOf(tempDir, "source.fifo")
+            val target = childOf(tempDir, "target")
+            check(mkfifo(source.toString(), 0x180.convert()) == 0) { "mkfifo failed for $source" }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.copyTree(source, target)
+                }
+
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            assertEquals(FilesystemOperation.COPY_TREE, error.operationKind)
+            assertEquals(source, error.path)
+            assertEquals(target, error.targetPath)
+            assertFalse(Filesystem.exists(target))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun atomicReplaceCanPreserveExistingTimestampsWithoutPermissionCopy() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-timestamps-")
         try {
