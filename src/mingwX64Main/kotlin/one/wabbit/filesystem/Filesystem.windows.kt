@@ -4,6 +4,8 @@ package one.wabbit.filesystem
 
 import one.wabbit.filesystem.ntdll.kotlin_filesystem_windows_nt_flush_data
 import one.wabbit.filesystem.ntdll.kotlin_filesystem_windows_nt_flush_data_available
+import one.wabbit.filesystem.windows_file_id.kotlin_filesystem_windows_file_id_info_result
+import one.wabbit.filesystem.windows_file_id.kotlin_filesystem_windows_query_file_id_info
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -2175,16 +2177,32 @@ private fun readWindowsHandleInfo(
         WindowsHandleInfo(
             attributes = info.dwFileAttributes,
             size = size.QuadPart,
-            identity =
-                FileIdentity(
-                    "windows:${info.dwVolumeSerialNumber}:${combineDwords(info.nFileIndexHigh, info.nFileIndexLow)}",
-                ),
+            identity = readWindowsFileIdentity(handle, info),
             createdAt = fileTimeToInstant(info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime),
             modifiedAt = fileTimeToInstant(info.ftLastWriteTime.dwLowDateTime, info.ftLastWriteTime.dwHighDateTime),
             accessedAt = fileTimeToInstant(info.ftLastAccessTime.dwLowDateTime, info.ftLastAccessTime.dwHighDateTime),
             linkCount = info.nNumberOfLinks.toLong(),
         )
     }
+
+private fun MemScope.readWindowsFileIdentity(
+    handle: platform.windows.HANDLE,
+    fallbackInfo: BY_HANDLE_FILE_INFORMATION,
+): FileIdentity {
+    val fileIdInfo = alloc<kotlin_filesystem_windows_file_id_info_result>()
+    if (kotlin_filesystem_windows_query_file_id_info(handle, fileIdInfo.ptr) != 0) {
+        return FileIdentity(
+            "windows:${fileIdInfo.volume_serial_number}:${windowsFileIdHex(fileIdInfo)}",
+        )
+    }
+
+    return FileIdentity(
+        "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow)}",
+    )
+}
+
+private fun windowsFileIdHex(info: kotlin_filesystem_windows_file_id_info_result): String =
+    info.file_id_hex.toKString()
 
 private fun findPathAttributes(path: String): UInt =
     memScoped {

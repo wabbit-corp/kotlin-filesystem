@@ -1,0 +1,4 @@
+headers = windows_file_id_wrapper.h
+headerFilter = windows_file_id_wrapper.h
+package = one.wabbit.filesystem.windows_file_id
+staticFunctions = kotlin_filesystem_windows_query_file_id_info

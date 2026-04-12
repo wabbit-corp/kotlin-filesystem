@@ -366,6 +366,9 @@ kotlin {
     val ntdllInterop = mingwX64Target.compilations.getByName("main").cinterops.maybeCreate("ntdll")
     ntdllInterop.defFile(project.file("src/nativeInterop/cinterop/ntdll.def"))
     ntdllInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
+    val windowsFileIdInterop = mingwX64Target.compilations.getByName("main").cinterops.maybeCreate("windows_file_id")
+    windowsFileIdInterop.defFile(project.file("src/nativeInterop/cinterop/windows_file_id.def"))
+    windowsFileIdInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
 }
 
 val extraBuildFile = file("build.extra.gradle.kts")
