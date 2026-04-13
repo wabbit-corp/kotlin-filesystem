@@ -41,6 +41,13 @@ internal const val POSIX_MODE_FILE: Int = 0x8000
 internal const val POSIX_MODE_SYMLINK: Int = 0xA000
 internal const val POSIX_MODE_SOCKET: Int = 0xC000
 
+internal enum class LexicalPathStyle {
+    POSIX,
+    WINDOWS,
+}
+
+internal expect fun platformLexicalPathStyle(): LexicalPathStyle
+
 internal fun entryTypeOfPosixModeBits(modeBits: Int): EntryType =
     when (modeBits and POSIX_MODE_TYPE_MASK) {
         POSIX_MODE_FILE -> EntryType.FILE
@@ -6839,7 +6846,7 @@ private fun lexicalTreePath(path: Path): LexicalTreePath {
             else -> "."
         }
     val remainder = if (rootLength > 0) raw.substring(rootLength) else raw
-    val style = lexicalPathStyle(raw)
+    val style = platformLexicalPathStyle()
     val normalizedSegments = ArrayList<String>()
     var segmentStart = 0
     while (segmentStart <= remainder.length) {
@@ -7764,7 +7771,7 @@ internal fun requireDirectoryEntryName(
     require(raw != "." && raw != "..") {
         "$label must not be . or .., got $raw"
     }
-    require(raw.indexOf('/') < 0 && raw.indexOf('\\') < 0) {
+    require(!containsPathSeparator(raw)) {
         "$label must be a single directory entry name, got $raw"
     }
     require(pathRootLength(raw) == 0) {
@@ -7799,7 +7806,7 @@ private fun parseRelativePath(path: String): RelativePath {
     require(pathRootLength(normalized) == 0) {
         "path must be relative and not drive-prefixed, UNC, or absolute, got $path"
     }
-    val segments = normalized.split('/', '\\')
+    val segments = splitPathSegments(normalized)
     require(segments.all { it.isNotEmpty() }) {
         "path must not contain empty segments, got $path"
     }
@@ -8352,7 +8359,7 @@ private fun relativePathFromFilesystemInput(path: String): RelativePath {
     require(pathRootLength(normalized) == 0) {
         "path must be relative and not drive-prefixed, UNC, or absolute, got $path"
     }
-    val segments = normalized.split('/', '\\').filter { it.isNotEmpty() }
+    val segments = splitPathSegments(normalized).filter { it.isNotEmpty() }
     segments.forEachIndexed { index, segment ->
         require(segment != "." && segment != "..") {
             "path must not contain . or .. segments, got $path at index $index"
@@ -8368,7 +8375,7 @@ private fun trimLeadingPathSeparators(path: String): String {
     if (path.isEmpty()) {
         return path
     }
-    val style = lexicalPathStyle(path)
+    val style = platformLexicalPathStyle()
     var start = 0
     while (start < path.length && isPathSeparator(path[start], style)) {
         start++
@@ -8380,24 +8387,26 @@ private fun isLexicallyAbsolutePath(path: String): Boolean {
     if (path.isEmpty()) {
         return false
     }
-    if (isWindowsDevicePrefix(path)) {
-        val prefixLength = 4
-        return (
-            path.length >= prefixLength + 4 &&
-                path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
-                isPathSeparator(path[prefixLength + 3], LexicalPathStyle.WINDOWS)
-        ) ||
-            (
-                path.length >= prefixLength + 3 &&
-                    path[prefixLength + 1] == ':' &&
-                    isPathSeparator(path[prefixLength + 2], LexicalPathStyle.WINDOWS)
-            )
-    }
-    return when (lexicalPathStyle(path)) {
-        LexicalPathStyle.POSIX -> isPathSeparator(path[0], LexicalPathStyle.POSIX)
-        LexicalPathStyle.WINDOWS ->
-            (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], LexicalPathStyle.WINDOWS)) ||
-                (path.length >= 2 && isWindowsUncPrefix(path))
+    return when (val style = platformLexicalPathStyle()) {
+        LexicalPathStyle.POSIX -> isPathSeparator(path[0], style)
+        LexicalPathStyle.WINDOWS -> {
+            if (isWindowsDevicePrefix(path)) {
+                val prefixLength = 4
+                (
+                    path.length >= prefixLength + 4 &&
+                        path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
+                        isPathSeparator(path[prefixLength + 3], style)
+                ) ||
+                    (
+                        path.length >= prefixLength + 3 &&
+                            path[prefixLength + 1] == ':' &&
+                            isPathSeparator(path[prefixLength + 2], style)
+                    )
+            } else {
+                (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], style)) ||
+                    (path.length >= 2 && isWindowsUncPrefix(path))
+            }
+        }
     }
 }
 
@@ -8406,7 +8415,7 @@ internal fun childOf(
     child: String,
 ): Path {
     val base = parent.toString()
-    val style = lexicalPathStyle(base)
+    val style = platformLexicalPathStyle()
     if (base.isEmpty() || endsWithPathSeparator(base, style)) {
         return Path(base + child)
     }
@@ -8420,7 +8429,7 @@ private fun trimTrailingSeparators(path: String): String {
     if (path.isEmpty()) {
         return path
     }
-    val style = lexicalPathStyle(path)
+    val style = platformLexicalPathStyle()
     val rootLength = pathRootLength(path)
     var end = path.length
     while (end > rootLength && isPathSeparator(path[end - 1], style)) {
@@ -8431,32 +8440,36 @@ private fun trimTrailingSeparators(path: String): String {
 
 private fun pathRootLength(path: String): Int {
     if (path.isEmpty()) return 0
-    val style = lexicalPathStyle(path)
-    if (path.length >= 4 && isWindowsDevicePrefix(path)) {
-        val prefixLength = 4
-        if (path.length >= prefixLength + 4 &&
-            path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
-            isPathSeparator(path[prefixLength + 3], LexicalPathStyle.WINDOWS)
-        ) {
-            return uncRootLength(path, prefixLength + 4)
-        }
-        if (path.length >= prefixLength + 3 && path[prefixLength + 1] == ':' && isPathSeparator(path[prefixLength + 2], LexicalPathStyle.WINDOWS)) {
-            return prefixLength + 3
+    return when (val style = platformLexicalPathStyle()) {
+        LexicalPathStyle.POSIX -> if (isPathSeparator(path[0], style)) 1 else 0
+        LexicalPathStyle.WINDOWS -> {
+            if (path.length >= 4 && isWindowsDevicePrefix(path)) {
+                val prefixLength = 4
+                if (path.length >= prefixLength + 4 &&
+                    path.regionMatches(prefixLength, "UNC", 0, 3, ignoreCase = true) &&
+                    isPathSeparator(path[prefixLength + 3], style)
+                ) {
+                    return uncRootLength(path, prefixLength + 4)
+                }
+                if (path.length >= prefixLength + 3 &&
+                    path[prefixLength + 1] == ':' &&
+                    isPathSeparator(path[prefixLength + 2], style)
+                ) {
+                    return prefixLength + 3
+                }
+            }
+            if (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], style)) {
+                return 3
+            }
+            if (path.length >= 2 && path[1] == ':') {
+                return 2
+            }
+            if (path.length >= 2 && isWindowsUncPrefix(path)) {
+                return uncRootLength(path, 2)
+            }
+            if (isPathSeparator(path[0], style)) 1 else 0
         }
     }
-    if (style == LexicalPathStyle.WINDOWS) {
-        if (path.length >= 3 && path[1] == ':' && isPathSeparator(path[2], style)) {
-            return 3
-        }
-        if (path.length >= 2 && path[1] == ':') {
-            return 2
-        }
-        if (path.length >= 2 && isWindowsUncPrefix(path)) {
-            return uncRootLength(path, 2)
-        }
-        return if (isPathSeparator(path[0], style)) 1 else 0
-    }
-    return if (isPathSeparator(path[0], style)) 1 else 0
 }
 
 private fun uncRootLength(
@@ -8486,25 +8499,8 @@ private fun uncRootLength(
 private fun isWindowsDevicePrefix(path: String): Boolean =
     (path.startsWith("\\\\?\\") || path.startsWith("//?/") || path.startsWith("\\\\.\\") || path.startsWith("//./"))
 
-private fun isWindowsUncPrefix(path: String): Boolean = path[0] == '\\' && path[1] == '\\'
-
-private enum class LexicalPathStyle {
-    POSIX,
-    WINDOWS,
-}
-
-private fun lexicalPathStyle(path: String): LexicalPathStyle =
-    if (looksLikeWindowsPath(path)) {
-        LexicalPathStyle.WINDOWS
-    } else {
-        LexicalPathStyle.POSIX
-    }
-
-private fun looksLikeWindowsPath(path: String): Boolean =
-    isWindowsDevicePrefix(path) ||
-        (path.length >= 2 && path[1] == ':') ||
-        (path.length >= 2 && isWindowsUncPrefix(path)) ||
-        path.startsWith('\\')
+private fun isWindowsUncPrefix(path: String): Boolean =
+    (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')
 
 private fun isPathSeparator(
     value: Char,
@@ -8516,9 +8512,21 @@ private fun isPathSeparator(
     }
 
 private fun lastSeparatorIndex(path: String): Int =
-    when (lexicalPathStyle(path)) {
+    when (platformLexicalPathStyle()) {
         LexicalPathStyle.POSIX -> path.lastIndexOf('/')
         LexicalPathStyle.WINDOWS -> maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+    }
+
+private fun containsPathSeparator(path: String): Boolean =
+    when (platformLexicalPathStyle()) {
+        LexicalPathStyle.POSIX -> path.indexOf('/') >= 0
+        LexicalPathStyle.WINDOWS -> path.indexOf('/') >= 0 || path.indexOf('\\') >= 0
+    }
+
+private fun splitPathSegments(path: String): List<String> =
+    when (platformLexicalPathStyle()) {
+        LexicalPathStyle.POSIX -> path.split('/')
+        LexicalPathStyle.WINDOWS -> path.split('/', '\\')
     }
 
 private fun endsWithPathSeparator(

@@ -562,6 +562,9 @@ class FilesystemJvmTest {
 
     @Test
     fun windowsDriveRootsKeepAbsoluteParents() {
+        if (!isWindowsHost()) {
+            return
+        }
         assertEquals("C:\\", parentOf(Path("C:\\foo"))?.toString())
         assertEquals("C:\\foo", parentOf(Path("C:\\foo\\bar"))?.toString())
         assertNull(parentOf(Path("C:\\")))
@@ -570,6 +573,9 @@ class FilesystemJvmTest {
 
     @Test
     fun uncShareRootsDoNotCollapsePastShareBoundary() {
+        if (!isWindowsHost()) {
+            return
+        }
         val shareRoot = Path("\\\\server\\share")
         val shareRootWithSeparator = Path("\\\\server\\share\\")
         assertEquals("\\\\server\\share", parentOf(Path("\\\\server\\share\\region"))?.toString())
@@ -582,6 +588,9 @@ class FilesystemJvmTest {
 
     @Test
     fun posixDoubleSlashPathsDoNotCollapseIntoUncRoots() {
+        if (isWindowsHost()) {
+            return
+        }
         assertEquals("//tmp", parentPathString("//tmp/foo"))
         assertEquals("foo", fileNameOfPathString("//tmp/foo"))
         assertEquals("/", parentPathString("//tmp"))
@@ -590,6 +599,9 @@ class FilesystemJvmTest {
 
     @Test
     fun posixBackslashesRemainLiteralPathCharacters() {
+        if (isWindowsHost()) {
+            return
+        }
         assertNull(parentPathString("region\\name"))
         assertEquals("region\\name", fileNameOfPathString("region\\name"))
         assertEquals("/tmp", parentPathString("/tmp/region\\name"))
@@ -599,6 +611,9 @@ class FilesystemJvmTest {
 
     @Test
     fun windowsStylePathsPreserveBackslashJoinsAndDriveRelativePrefixes() {
+        if (!isWindowsHost()) {
+            return
+        }
         assertEquals("C:\\tmp\\child", childOf(Path("C:\\tmp"), "child").toString())
         assertEquals("\\\\server\\share\\child", childOf(Path("\\\\server\\share"), "child").toString())
         assertEquals("C:bar", childOf(Path("C:"), "bar").toString())
@@ -609,6 +624,9 @@ class FilesystemJvmTest {
 
     @Test
     fun windowsRootRelativePathsKeepTheirRootBoundary() {
+        if (!isWindowsHost()) {
+            return
+        }
         assertEquals("\\", parentPathString("\\foo"))
         assertEquals("\\foo", parentPathString("\\foo\\bar"))
         assertNull(parentPathString("\\"))
@@ -619,6 +637,9 @@ class FilesystemJvmTest {
 
     @Test
     fun windowsExtendedLengthRootsDoNotCollapsePastTheirBoundary() {
+        if (!isWindowsHost()) {
+            return
+        }
         val driveRoot = "\\\\?\\C:\\"
         val uncRoot = "\\\\?\\UNC\\server\\share"
 
@@ -634,6 +655,9 @@ class FilesystemJvmTest {
 
     @Test
     fun windowsLexicalHelpersPreserveReservedNamesAndTrailingDotsAndSpaces() {
+        if (!isWindowsHost()) {
+            return
+        }
         val parents =
             listOf(
                 "C:\\region",
@@ -658,6 +682,23 @@ class FilesystemJvmTest {
                 assertEquals(".$leaf.", defaultReplaceTempPrefixPathString(path, explicitPrefix = null), "$parent + $leaf")
             }
         }
+    }
+
+    @Test
+    fun posixPathsDoNotAdoptWindowsLexicalSemantics() {
+        if (isWindowsHost()) {
+            return
+        }
+
+        assertNull(parentOf(Path("a:b")))
+        assertEquals("a:b", fileNameOf(Path("a:b")))
+        assertEquals("a:b/c", childOf(Path("a:b"), "c").toString())
+        assertEquals("foo\\bar", RelativePath.parse("foo\\bar").toString())
+        assertEquals("a:b", EntryName.parse("a:b").toString())
+
+        val plan = rootOpenPlan(Path("/tmp/a:b"))
+        assertEquals("/", plan.basePath.toString())
+        assertEquals("tmp/a:b", plan.relativePath.toString())
     }
 
     @Test
@@ -2194,8 +2235,12 @@ class FilesystemJvmTest {
         assertFailsWith<IllegalArgumentException> {
             RelativePath.parse("nested//child")
         }
-        assertFailsWith<IllegalArgumentException> {
-            RelativePath.parse("C:escape")
+        if (isWindowsHost()) {
+            assertFailsWith<IllegalArgumentException> {
+                RelativePath.parse("C:escape")
+            }
+        } else {
+            assertEquals("C:escape", RelativePath.parse("C:escape").toString())
         }
     }
 
