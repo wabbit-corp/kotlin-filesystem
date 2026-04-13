@@ -82,6 +82,22 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun windowsTempDirectoryPathTreatsEmptyEnvironmentValuesAsUnset() {
+        assertEquals(
+            normalizeWindowsPathString("C:\\Windows\\Temp"),
+            normalizeWindowsPathString(windowsTempDirectoryPath(null, null).toString()),
+        )
+        assertEquals(
+            normalizeWindowsPathString("D:\\fallback"),
+            normalizeWindowsPathString(windowsTempDirectoryPath("", "D:\\fallback").toString()),
+        )
+        assertEquals(
+            normalizeWindowsPathString("E:\\preferred"),
+            normalizeWindowsPathString(windowsTempDirectoryPath("E:\\preferred", "D:\\fallback").toString()),
+        )
+    }
+
+    @Test
     fun parseWindowsReadLinkSupportsSymbolicLinkAndJunctionBuffers() {
         val symlinkTarget = "..\\region\\r.0.0.mca"
         val junctionTarget = "C:\\world\\DIM0\\region"

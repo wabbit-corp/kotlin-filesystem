@@ -137,6 +137,13 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun posixTempDirectoryPathTreatsEmptyTmpdirAsUnset() {
+        assertEquals(Path("/tmp"), posixTempDirectoryPath(null))
+        assertEquals(Path("/tmp"), posixTempDirectoryPath(""))
+        assertEquals(Path("/var/tmp"), posixTempDirectoryPath("/var/tmp"))
+    }
+
+    @Test
     fun errnoExceptionPreservesExplicitTypedOperationKind() {
         val error =
             errnoException(

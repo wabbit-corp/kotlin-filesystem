@@ -3359,7 +3359,13 @@ object Filesystem {
             )
         }
         if (createParentDirectories) {
-            parentOf(path)?.let(::createDirectories)
+            parentOf(path)?.let { parent ->
+                createDirectories(
+                    path = parent,
+                    creationAttributes = creationAttributes,
+                    symlinkPolicy = symlinkPolicy,
+                )
+            }
         }
         openWriteOnly(
             path = path,
@@ -7826,12 +7832,18 @@ private fun createDirectoriesImpl(
     creationAttributes: CreationAttributes,
     symlinkPolicy: SymlinkPolicy,
 ) {
-    val preparedPath = preparedPathForEntryApi(path, symlinkPolicy, "mkdirs", MissingPathPolicy.TAIL_ALLOWED)
+    requireNoCopyLinkItself(symlinkPolicy, "mkdirs.symlinkPolicy")
+    val preparedPath =
+        if (symlinkPolicy == SymlinkPolicy.Follow) {
+            path
+        } else {
+            preparedPathForEntryApi(path, symlinkPolicy, "mkdirs", MissingPathPolicy.TAIL_ALLOWED)
+        }
     pathWithParents(preparedPath)
         .forEach { current ->
             val currentPolicy =
                 if (current == preparedPath) {
-                    SymlinkPolicy.NoFollowFinal
+                    symlinkPolicy
                 } else {
                     SymlinkPolicy.Follow
                 }

@@ -840,6 +840,65 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun writeAllBytesCreateParentDirectoriesHonorsFollowSymlinkParent() {
+        if (isWindowsHost()) {
+            return
+        }
+
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-write-all-bytes-follow-parent-")
+        try {
+            val realDir = tempDir.resolve("real-region")
+            val link = tempDir.resolve("region-link")
+            val file = Path(link.resolve("r.3.5.mca").toString())
+            Files.createDirectories(realDir)
+            try {
+                Files.createSymbolicLink(link, realDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            Filesystem.writeAllBytes(
+                path = file,
+                bytes = "payload".encodeToByteArray(),
+                createParentDirectories = true,
+                symlinkPolicy = SymlinkPolicy.Follow,
+            )
+
+            assertEquals("payload", Files.readString(realDir.resolve("r.3.5.mca")))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeAllBytesCreateParentDirectoriesPropagatesCreationAttributes() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-write-all-bytes-parent-create-attrs-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+            val parent = Path(tempDir.resolve("region").toString())
+            val file = Path(tempDir.resolve("region").resolve("r.3.5.mca").toString())
+
+            Filesystem.writeAllBytes(
+                path = file,
+                bytes = "payload".encodeToByteArray(),
+                createParentDirectories = true,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+            )
+
+            assertEquals(0x1C0, assertNotNull(Filesystem.stat(parent).permissions).modeBits and 0x1FF)
+            assertEquals("payload", Filesystem.readAllBytes(file).decodeToString())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun writeAllBytesRejectAnyInPathValidatesBeforeCreatingParents() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-write-all-bytes-reject-")
         try {

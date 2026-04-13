@@ -259,12 +259,7 @@ private inline fun <T> withWindowsCreationSecurityAttributes(
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
 
-    actual fun tempDirectory(): Path =
-        Path(
-            getenv("TEMP")?.toKString() ?:
-                getenv("TMP")?.toKString() ?:
-                "C:\\Windows\\Temp",
-        )
+    actual fun tempDirectory(): Path = windowsTempDirectoryPath(getenv("TEMP")?.toKString(), getenv("TMP")?.toKString())
 
     actual fun openDirectory(
         path: Path,
@@ -890,6 +885,16 @@ internal actual object PlatformFilesystem {
         }
     }
 }
+
+internal fun windowsTempDirectoryPath(
+    temp: String?,
+    tmp: String?,
+): Path =
+    Path(
+        temp?.takeUnless { it.isEmpty() } ?:
+            tmp?.takeUnless { it.isEmpty() } ?:
+            "C:\\Windows\\Temp",
+    )
 
 internal data class WindowsHandleInfo(
     val attributes: UInt,

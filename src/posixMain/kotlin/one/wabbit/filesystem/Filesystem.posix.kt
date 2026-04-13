@@ -700,7 +700,7 @@ internal class PosixFilesystemDelegate(
 ) {
     fun capabilities(): FilesystemCapabilities = capabilities
 
-    fun tempDirectory(): Path = Path(getenv("TMPDIR")?.toKString() ?: "/tmp")
+    fun tempDirectory(): Path = posixTempDirectoryPath(getenv("TMPDIR")?.toKString())
 
     fun openDirectory(
         path: Path,
@@ -1473,6 +1473,8 @@ internal fun <T> forEachDirectoryEntry(
         }
     }
 }
+
+internal fun posixTempDirectoryPath(tmpDir: String?): Path = Path(tmpDir?.ifEmpty { "/tmp" } ?: "/tmp")
 
 internal class PosixDirectoryHandle(
     override val path: Path,
