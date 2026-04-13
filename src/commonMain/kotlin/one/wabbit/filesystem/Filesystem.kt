@@ -3982,6 +3982,7 @@ object Filesystem {
         setDosAttributes(path, attributes, symlinkPolicy = symlinkPolicy(followSymlinks))
     }
 
+    @Throws(FilesystemException::class)
     fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
