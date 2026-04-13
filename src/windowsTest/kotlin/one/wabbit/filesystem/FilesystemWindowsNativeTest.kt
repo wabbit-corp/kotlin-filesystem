@@ -41,6 +41,8 @@ import platform.windows.INVALID_HANDLE_VALUE
 import platform.windows.OPEN_EXISTING
 import platform.windows.SetFileTime
 
+private fun entryName(value: String): EntryName = EntryName.parse(value)
+
 class FilesystemWindowsNativeTest {
     @Test
     fun windowsExceptionIncludesSystemMessage() {
@@ -412,18 +414,18 @@ class FilesystemWindowsNativeTest {
             Filesystem.atomicReplaceBytes(nestedFile, "region-1".encodeToByteArray())
 
             Filesystem.openDirectory(regionDir).use { directory ->
-                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
-                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+                assertEquals(listOf(entryName("nested"), entryName("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(entryName("r.0.0.mca")).isRegularFile)
 
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     val bytes = ByteArray("region-0".length)
                     assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                     assertEquals("region-0", bytes.decodeToString())
                 }
 
-                directory.openDirectory(Path("nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
-                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                directory.openDirectory(entryName("nested")).use { nested ->
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(entryName("r.0.1.mca")).use { handle ->
                         val bytes = ByteArray("region-1".length)
                         assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                         assertEquals("region-1", bytes.decodeToString())
@@ -473,7 +475,7 @@ class FilesystemWindowsNativeTest {
 
             Filesystem.openRoot(tempDir).use { root ->
                 assertEquals(DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK, root.semantics)
-                assertEquals(listOf(Path("region")), root.listSorted())
+                assertEquals(listOf(entryName("region")), root.listSorted())
                 assertTrue(root.stat(RelativePath.parse("region/r.0.0.mca")).isRegularFile)
 
                 root.openReadOnly(RelativePath.parse("region/r.0.0.mca")).use { handle ->
@@ -483,7 +485,7 @@ class FilesystemWindowsNativeTest {
                 }
 
                 root.openDirectory(RelativePath.parse("region/nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
                 }
             }
         } finally {
@@ -536,22 +538,22 @@ class FilesystemWindowsNativeTest {
             Filesystem.openDirectory(sourceDir).use { sourceHandle ->
                 Filesystem.openDirectory(targetDir).use { targetHandle ->
                     sourceHandle.createHardLink(
-                        name = Path("source-hard.bin"),
+                        name = entryName("source-hard.bin"),
                         existingDirectory = sourceHandle,
-                        existingName = Path("source.bin"),
+                        existingName = entryName("source.bin"),
                     )
 
                     sourceHandle.move(
-                        name = Path("source.bin"),
+                        name = entryName("source.bin"),
                         targetDirectory = targetHandle,
-                        targetName = Path("moved.bin"),
+                        targetName = entryName("moved.bin"),
                         replaceExisting = false,
                         atomic = false,
                     )
 
                     if (createWindowsFileSymlink(symlink, movedFile)) {
-                        assertEquals(Path(movedFile.toString()), sourceHandle.readLink(Path("source-link")))
-                        sourceHandle.delete(Path("source-link"))
+                        assertEquals(Path(movedFile.toString()), sourceHandle.readLink(entryName("source-link")))
+                        sourceHandle.delete(entryName("source-link"))
                         assertFalse(Filesystem.exists(symlink))
                     }
                 }

@@ -768,8 +768,8 @@ private fun linuxMetadata(
         accessedAt = instantOrNull(stat.st_atim.tv_sec, stat.st_atim.tv_nsec),
         changedAt = instantOrNull(stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec),
         permissions = PosixPermissions(stat.st_mode.toInt() and 0x0FFF),
-        owner = FileOwner(id = stat.st_uid.toLong()),
-        group = FileGroup(id = stat.st_gid.toLong()),
+        owner = FileOwner(id = Uid(stat.st_uid.toULong())),
+        group = FileGroup(id = Gid(stat.st_gid.toULong())),
         linkCount = stat.st_nlink.toLong(),
     )
 }

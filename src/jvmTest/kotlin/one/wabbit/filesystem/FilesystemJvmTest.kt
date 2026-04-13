@@ -35,6 +35,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.io.files.Path
 
+private fun entryName(value: String): EntryName = EntryName.parse(value)
+
 class FilesystemJvmTest {
     @Test
     fun posixModeBitsClassifySpecialEntryKinds() {
@@ -93,6 +95,40 @@ class FilesystemJvmTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun typedEntryAndWindowsValueObjectsDefensivelyCopyAndPreserveIdentity() {
+        val entry = EntryName.parse("region")
+        assertEquals("region", entry.toString())
+        assertEquals(Path("region"), entry.toPath())
+        assertFailsWith<IllegalArgumentException> {
+            EntryName.parse("nested/child")
+        }
+
+        val descriptorBytes = byteArrayOf(1, 2, 3, 4)
+        val descriptor = WindowsSecurityDescriptor(descriptorBytes)
+        descriptorBytes[0] = 9
+        assertContentEquals(byteArrayOf(1, 2, 3, 4), descriptor.selfRelativeBytes)
+        val leaked = descriptor.selfRelativeBytes
+        leaked[1] = 8
+        assertContentEquals(byteArrayOf(1, 2, 3, 4), descriptor.selfRelativeBytes)
+        assertEquals(descriptor, WindowsSecurityDescriptor(byteArrayOf(1, 2, 3, 4)))
+        assertEquals(descriptor.hashCode(), WindowsSecurityDescriptor(byteArrayOf(1, 2, 3, 4)).hashCode())
+
+        val fileId = WindowsFileId.fromHex("00ff10")
+        assertEquals("00ff10", fileId.toHexString())
+        val fileIdBytes = fileId.toByteArray()
+        fileIdBytes[0] = 0x7f
+        assertEquals("00ff10", fileId.toHexString())
+        assertEquals(fileId, WindowsFileId.fromBytes(byteArrayOf(0x00, 0xff.toByte(), 0x10)))
+        assertEquals(fileId, WindowsFileObjectId(volumeSerialNumber = 7uL, fileId = fileId).fileId)
+
+        assertTrue(FileOwner(id = Uid(42uL)).id is Uid)
+        assertTrue(FileGroup(id = Gid(7uL)).id is Gid)
+        val sid = Sid("S-1-5-18")
+        assertTrue(FileOwner(id = sid).id is Sid)
+        assertTrue(FileGroup(id = sid).id is Sid)
     }
 
     @Test
@@ -618,7 +654,7 @@ class FilesystemJvmTest {
             Filesystem.atomicReplaceBytes(file, "payload".encodeToByteArray())
 
             val listed = Filesystem.listEntries(regionDir)
-            assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), listed.map { it.name }.toSet())
+            assertEquals(setOf(entryName("nested"), entryName("r.4.4.mca")), listed.map { it.name }.toSet())
             assertEquals(
                 setOf(
                     Path(tempDir.resolve("region").resolve("nested").toString()),
@@ -628,14 +664,14 @@ class FilesystemJvmTest {
             )
             assertEquals(
                 EntryType.DIRECTORY,
-                listed.single { it.name == Path("nested") }.typeHint,
+                listed.single { it.name == entryName("nested") }.typeHint,
             )
             assertEquals(
                 EntryType.FILE,
-                listed.single { it.name == Path("r.4.4.mca") }.typeHint,
+                listed.single { it.name == entryName("r.4.4.mca") }.typeHint,
             )
-            assertNotNull(listed.single { it.name == Path("nested") }.metadata)
-            assertNotNull(listed.single { it.name == Path("r.4.4.mca") }.metadata)
+            assertNotNull(listed.single { it.name == entryName("nested") }.metadata)
+            assertNotNull(listed.single { it.name == entryName("r.4.4.mca") }.metadata)
             assertEquals(
                 listOf("nested", "r.4.4.mca"),
                 Filesystem.listEntriesSorted(regionDir).map { it.name.toString() },
@@ -644,7 +680,7 @@ class FilesystemJvmTest {
             Filesystem.openDirectory(regionDir).use { directory ->
                 val streamed = mutableListOf<DirectoryEntry>()
                 directory.listEntriesEach(streamed::add)
-                assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), streamed.map { it.name }.toSet())
+                assertEquals(setOf(entryName("nested"), entryName("r.4.4.mca")), streamed.map { it.name }.toSet())
                 assertEquals(
                     setOf(
                         Path(tempDir.resolve("region").resolve("nested").toString()),
@@ -654,14 +690,14 @@ class FilesystemJvmTest {
                 )
                 assertEquals(
                     EntryType.DIRECTORY,
-                    streamed.single { it.name == Path("nested") }.typeHint,
+                    streamed.single { it.name == entryName("nested") }.typeHint,
                 )
                 assertEquals(
                     EntryType.FILE,
-                    streamed.single { it.name == Path("r.4.4.mca") }.typeHint,
+                    streamed.single { it.name == entryName("r.4.4.mca") }.typeHint,
                 )
-                assertNotNull(streamed.single { it.name == Path("nested") }.metadata)
-                assertNotNull(streamed.single { it.name == Path("r.4.4.mca") }.metadata)
+                assertNotNull(streamed.single { it.name == entryName("nested") }.metadata)
+                assertNotNull(streamed.single { it.name == entryName("r.4.4.mca") }.metadata)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -1633,18 +1669,18 @@ class FilesystemJvmTest {
             Filesystem.writeAllBytes(nestedFile, "region-1".encodeToByteArray())
 
             Filesystem.openDirectory(regionDir).use { directory ->
-                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
-                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+                assertEquals(listOf(entryName("nested"), entryName("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(entryName("r.0.0.mca")).isRegularFile)
 
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     val bytes = ByteArray("region-0".length)
                     assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                     assertEquals("region-0", bytes.decodeToString())
                 }
 
-                directory.openDirectory(Path("nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
-                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                directory.openDirectory(entryName("nested")).use { nested ->
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(entryName("r.0.1.mca")).use { handle ->
                         val bytes = ByteArray("region-1".length)
                         assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                         assertEquals("region-1", bytes.decodeToString())
@@ -1674,7 +1710,7 @@ class FilesystemJvmTest {
             )
 
         handle.use {
-            val expected = listOf(Path("nested"), Path("r.0.0.mca"))
+            val expected = listOf(entryName("nested"), entryName("r.0.0.mca"))
             assertEquals(expected, it.listSorted())
             assertEquals(expected, it.listSorted())
         }
@@ -1698,7 +1734,7 @@ class FilesystemJvmTest {
         handle.use {
             val exception =
                 assertFailsWith<FilesystemException> {
-                    it.openReadOnly(Path("r.0.0.mca"))
+                    it.openReadOnly(entryName("r.0.0.mca"))
                 }
             assertEquals(FilesystemErrorCode.UNSUPPORTED, exception.code)
             assertEquals(FilesystemOperation.OPEN, exception.operationKind)
@@ -1751,16 +1787,16 @@ class FilesystemJvmTest {
 
             Filesystem.openDirectory(regionDir).use { directory ->
                 assertFailsWith<IllegalArgumentException> {
-                    directory.stat(Path("nested/child"))
+                    directory.stat(entryName("nested/child"))
                 }
                 assertFailsWith<IllegalArgumentException> {
-                    directory.stat(Path(".."))
+                    directory.stat(entryName(".."))
                 }
                 assertFailsWith<IllegalArgumentException> {
-                    directory.openReadOnly(Path("."))
+                    directory.openReadOnly(entryName("."))
                 }
                 assertFailsWith<IllegalArgumentException> {
-                    directory.openDirectory(Path("C:escape"))
+                    directory.openDirectory(entryName("C:escape"))
                 }
             }
         } finally {
@@ -1801,23 +1837,23 @@ class FilesystemJvmTest {
             sourceHandle.use { sourceDirectory ->
                 targetHandle.use { targetDirectory ->
                     sourceDirectory.createHardLink(
-                        name = Path("source-hard.bin"),
+                        name = entryName("source-hard.bin"),
                         existingDirectory = sourceDirectory,
-                        existingName = Path("source.bin"),
+                        existingName = entryName("source.bin"),
                     )
 
                     sourceDirectory.move(
-                        name = Path("source.bin"),
+                        name = entryName("source.bin"),
                         targetDirectory = targetDirectory,
-                        targetName = Path("moved.bin"),
+                        targetName = entryName("moved.bin"),
                         replaceExisting = false,
                         atomic = false,
                     )
 
                     try {
-                        sourceDirectory.createSymbolicLink(Path("source-link"), Path("../target/moved.bin"))
-                        assertEquals(Path("../target/moved.bin"), sourceDirectory.readLink(Path("source-link")))
-                        sourceDirectory.delete(Path("source-link"))
+                        sourceDirectory.createSymbolicLink(entryName("source-link"), Path("../target/moved.bin"))
+                        assertEquals(Path("../target/moved.bin"), sourceDirectory.readLink(entryName("source-link")))
+                        sourceDirectory.delete(entryName("source-link"))
                         assertFalse(Files.exists(sourceDir.resolve("source-link")))
                     } catch (_: FilesystemException) {
                     }
@@ -1859,12 +1895,12 @@ class FilesystemJvmTest {
 
         sourceHandle.use {
             targetHandle.use { target ->
-                it.delete(Path("child.bin"))
-                it.delete(Path("nested"))
+                it.delete(entryName("child.bin"))
+                it.delete(entryName("nested"))
                 it.move(
-                    name = Path("child.bin"),
+                    name = entryName("child.bin"),
                     targetDirectory = target,
-                    targetName = Path("moved.bin"),
+                    targetName = entryName("moved.bin"),
                     replaceExisting = true,
                     atomic = false,
                 )
@@ -1896,28 +1932,28 @@ class FilesystemJvmTest {
             assertEquals(
                 FilesystemErrorCode.UNSUPPORTED,
                 assertFailsWith<FilesystemException> {
-                    it.createSymbolicLink(Path("source-link"), Path("target.bin"))
+                    it.createSymbolicLink(entryName("source-link"), Path("target.bin"))
                 }.code,
             )
             assertEquals(
                 FilesystemErrorCode.UNSUPPORTED,
                 assertFailsWith<FilesystemException> {
-                    it.readLink(Path("source-link"))
+                    it.readLink(entryName("source-link"))
                 }.code,
             )
             assertEquals(
                 FilesystemErrorCode.UNSUPPORTED,
                 assertFailsWith<FilesystemException> {
-                    it.createHardLink(Path("source-hard.bin"), it, Path("source.bin"))
+                    it.createHardLink(entryName("source-hard.bin"), it, entryName("source.bin"))
                 }.code,
             )
             assertEquals(
                 FilesystemErrorCode.UNSUPPORTED,
                 assertFailsWith<FilesystemException> {
                     it.move(
-                        name = Path("source.bin"),
+                        name = entryName("source.bin"),
                         targetDirectory = it,
-                        targetName = Path("moved.bin"),
+                        targetName = entryName("moved.bin"),
                         replaceExisting = false,
                         atomic = false,
                     )
@@ -1939,7 +1975,7 @@ class FilesystemJvmTest {
             Files.writeString(nestedFile, "region-1")
 
             Filesystem.openRoot(Path(tempDir.toString())).use { root ->
-                assertEquals(listOf(Path("region")), root.listSorted())
+                assertEquals(listOf(entryName("region")), root.listSorted())
                 assertTrue(root.stat(RelativePath.parse("region/r.0.0.mca")).isRegularFile)
 
                 root.openReadOnly(RelativePath.parse("region/r.0.0.mca")).use { handle ->
@@ -1949,7 +1985,7 @@ class FilesystemJvmTest {
                 }
 
                 root.openDirectory(RelativePath.parse("region/nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
                     nested.openReadOnly(RelativePath.parse("r.0.1.mca")).use { handle ->
                         val bytes = ByteArray("region-1".length)
                         assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
@@ -2073,7 +2109,7 @@ class FilesystemJvmTest {
             }
 
             Filesystem.openDirectory(Path(link.toString()), followSymlinks = true).use { directory ->
-                assertEquals(listOf(Path("r.0.0.mca")), directory.listSorted())
+                assertEquals(listOf(entryName("r.0.0.mca")), directory.listSorted())
             }
 
             val error =

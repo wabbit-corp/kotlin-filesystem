@@ -651,13 +651,33 @@ data class PosixPermissions(
         get() = (modeBits and 0x001) != 0
 }
 
-data class WindowsSecurityDescriptor(
-    val selfRelativeBytes: ByteArray,
+class WindowsSecurityDescriptor private constructor(
+    private val bytes: ByteArray,
 ) {
     init {
-        require(selfRelativeBytes.isNotEmpty()) {
+        require(bytes.isNotEmpty()) {
             "Windows security descriptor must not be empty"
         }
+    }
+
+    val selfRelativeBytes: ByteArray
+        get() = bytes.copyOf()
+
+    val size: Int
+        get() = bytes.size
+
+    fun toByteArray(): ByteArray = bytes.copyOf()
+
+    override fun equals(other: Any?): Boolean =
+        other is WindowsSecurityDescriptor && bytes.contentEquals(other.bytes)
+
+    override fun hashCode(): Int = bytes.contentHashCode()
+
+    override fun toString(): String = "WindowsSecurityDescriptor(size=$size)"
+
+    companion object {
+        operator fun invoke(selfRelativeBytes: ByteArray): WindowsSecurityDescriptor =
+            WindowsSecurityDescriptor(selfRelativeBytes.copyOf())
     }
 }
 
@@ -689,9 +709,49 @@ data class DosFileAttributes(
     val archive: Boolean = false,
 )
 
+@JvmInline
+value class EntryName private constructor(
+    private val raw: String,
+) {
+    fun toPath(): Path = Path(raw)
+
+    override fun toString(): String = raw
+
+    companion object {
+        fun parse(name: String): EntryName = EntryName(requireDirectoryEntryName(Path(name)))
+
+        fun parse(name: Path): EntryName = EntryName(requireDirectoryEntryName(name))
+    }
+}
+
+sealed interface FileOwnerId
+
+sealed interface FileGroupId
+
+@JvmInline
+value class Uid(
+    val value: ULong,
+) : FileOwnerId
+
+@JvmInline
+value class Gid(
+    val value: ULong,
+) : FileGroupId
+
+@JvmInline
+value class Sid(
+    val value: String,
+) : FileOwnerId, FileGroupId {
+    init {
+        require(value.isNotEmpty()) {
+            "SID must not be empty"
+        }
+    }
+}
+
 data class FileOwner(
     val name: String? = null,
-    val id: Long? = null,
+    val id: FileOwnerId? = null,
 ) {
     init {
         require(name != null || id != null) {
@@ -702,7 +762,7 @@ data class FileOwner(
 
 data class FileGroup(
     val name: String? = null,
-    val id: Long? = null,
+    val id: FileGroupId? = null,
 ) {
     init {
         require(name != null || id != null) {
@@ -777,8 +837,63 @@ data class PosixFileObjectId(
 
 data class WindowsFileObjectId(
     val volumeSerialNumber: ULong,
-    val fileIdHex: String,
+    val fileId: WindowsFileId,
 ) : FileObjectId
+
+class WindowsFileId private constructor(
+    private val bytes: ByteArray,
+) {
+    init {
+        require(bytes.isNotEmpty()) {
+            "Windows file id must not be empty"
+        }
+    }
+
+    val size: Int
+        get() = bytes.size
+
+    fun toByteArray(): ByteArray = bytes.copyOf()
+
+    fun toHexString(): String = buildString(bytes.size * 2) { bytes.forEach { appendHexByte(it) } }
+
+    override fun equals(other: Any?): Boolean = other is WindowsFileId && bytes.contentEquals(other.bytes)
+
+    override fun hashCode(): Int = bytes.contentHashCode()
+
+    override fun toString(): String = toHexString()
+
+    companion object {
+        fun fromBytes(bytes: ByteArray): WindowsFileId = WindowsFileId(bytes.copyOf())
+
+        fun fromHex(hex: String): WindowsFileId {
+            require(hex.isNotEmpty()) {
+                "Windows file id hex must not be empty"
+            }
+            require(hex.all(::isHexDigitChar)) {
+                "Windows file id hex must contain only hexadecimal digits, got $hex"
+            }
+            val normalized =
+                if ((hex.length and 1) == 0) {
+                    hex
+                } else {
+                    "0$hex"
+                }
+            val parsed = ByteArray(normalized.length / 2)
+            var sourceIndex = 0
+            var targetIndex = 0
+            while (sourceIndex < normalized.length) {
+                val high = hexDigitValue(normalized[sourceIndex])
+                val low = hexDigitValue(normalized[sourceIndex + 1])
+                parsed[targetIndex] = ((high shl 4) or low).toByte()
+                sourceIndex += 2
+                targetIndex++
+            }
+            return fromBytes(parsed)
+        }
+
+        fun fromULong(value: ULong): WindowsFileId = fromHex(value.toString(16).padStart(16, '0'))
+    }
+}
 
 data class FileAllocationInfo(
     val allocatedSize: Long? = null,
@@ -1808,14 +1923,13 @@ interface OpenFileHandle {
  * them cheaply during enumeration.
  */
 data class DirectoryEntry(
-    val name: Path,
+    val name: EntryName,
     val typeHint: EntryType? = null,
     val fileIdentity: FileIdentity? = null,
     val path: Path? = null,
     val metadata: FileMetadata? = null,
 ) {
     init {
-        requireDirectoryEntryName(name)
         path?.let {
             require(fileNameOf(it) == name.toString()) {
                 "DirectoryEntry.path must end with name $name, got $it"
@@ -1892,37 +2006,37 @@ interface DirectoryHandle {
 
     fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
-    fun listEach(visitor: (Path) -> Unit)
+    fun listEach(visitor: (EntryName) -> Unit)
 
-    fun list(): List<Path> =
+    fun list(): List<EntryName> =
         buildList {
             listEach(::add)
         }
 
-    fun listSorted(): List<Path> = list().sortedBy { it.toString() }
+    fun listSorted(): List<EntryName> = list().sortedBy { it.toString() }
 
     fun stat(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
     fun statResult(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): StatResult = stat(name, symlinkPolicy).toStatResult()
 
     fun exists(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Boolean = statResult(name, symlinkPolicy).exists
 
     fun openReadOnly(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): ReadableFileHandle
 
     fun openReadWrite(
-        name: Path,
+        name: EntryName,
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
@@ -1930,7 +2044,7 @@ interface DirectoryHandle {
     ): FileHandle
 
     fun openWriteOnly(
-        name: Path,
+        name: EntryName,
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
@@ -1938,38 +2052,38 @@ interface DirectoryHandle {
     ): WritableFileHandle
 
     fun openDirectory(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle
 
-    fun createDirectory(name: Path)
+    fun createDirectory(name: EntryName)
 
     fun delete(
-        name: Path,
+        name: EntryName,
         ignoreMissing: Boolean = false,
     )
 
     fun move(
-        name: Path,
+        name: EntryName,
         targetDirectory: DirectoryHandle,
-        targetName: Path,
+        targetName: EntryName,
         replaceExisting: Boolean = false,
         atomic: Boolean = false,
     )
 
     fun createHardLink(
-        name: Path,
+        name: EntryName,
         existingDirectory: DirectoryHandle,
-        existingName: Path,
+        existingName: EntryName,
     )
 
     fun createSymbolicLink(
-        name: Path,
+        name: EntryName,
         target: Path,
         targetIsDirectory: Boolean? = null,
     )
 
-    fun readLink(name: Path): Path
+    fun readLink(name: EntryName): Path
 
     fun sync()
 
@@ -2009,8 +2123,8 @@ value class RelativePath private constructor(
             if (segments.isEmpty()) {
                 return EMPTY
             }
-            segments.forEachIndexed { index, segment ->
-                requireDirectoryEntryName(Path(segment), label = "segments[$index]")
+            segments.forEach { segment ->
+                EntryName.parse(segment)
             }
             return RelativePath(segments.joinToString("/"))
         }
@@ -2059,14 +2173,14 @@ interface RootHandle {
 
     fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
-    fun listEach(visitor: (Path) -> Unit)
+    fun listEach(visitor: (EntryName) -> Unit)
 
-    fun list(): List<Path> =
+    fun list(): List<EntryName> =
         buildList {
             listEach(::add)
         }
 
-    fun listSorted(): List<Path> = list().sortedBy { it.toString() }
+    fun listSorted(): List<EntryName> = list().sortedBy { it.toString() }
 
     fun stat(
         path: RelativePath,
@@ -4750,7 +4864,7 @@ private class DirectoryRootHandle(
     override val semantics: DirectoryHandleSemantics
         get() = directory.semantics
 
-    override fun listEach(visitor: (Path) -> Unit) {
+    override fun listEach(visitor: (EntryName) -> Unit) {
         directory.listEach(visitor)
     }
 
@@ -4829,13 +4943,13 @@ private inline fun <T> withResolvedParentDirectory(
     directory: DirectoryHandle,
     path: RelativePath,
     resolutionPolicy: ResolutionPolicy,
-    block: (DirectoryHandle, Path) -> T,
+    block: (DirectoryHandle, EntryName) -> T,
 ): T {
     require(!path.isEmpty) {
         "path must not be empty"
     }
     val segments = path.segments
-    val leaf = Path(segments.last())
+    val leaf = EntryName.parse(segments.last())
     if (segments.size == 1) {
         return block(directory, leaf)
     }
@@ -4872,7 +4986,7 @@ private fun openResolvedRelativeDirectory(
                 } else {
                     intermediatePolicy
                 }
-            val next = current.openDirectory(Path(segment), symlinkPolicy = policy)
+            val next = current.openDirectory(EntryName.parse(segment), symlinkPolicy = policy)
             if (currentOwned) {
                 current.close()
             }
@@ -6953,6 +7067,11 @@ internal fun directoryEntryPath(
     name: Path,
 ): Path = childOf(directory, requireDirectoryEntryName(name))
 
+internal fun directoryEntryPath(
+    directory: Path,
+    name: EntryName,
+): Path = childOf(directory, name.toString())
+
 internal fun requirePositiveLength(length: Long) {
     require(length > 0L) {
         "length must be > 0, got $length"
@@ -7302,6 +7421,25 @@ internal fun remainingByteCount(
 private fun unsignedByte(value: Byte): Long = value.toLong() and 0xffL
 
 private fun unsignedByteULong(value: Byte): ULong = (value.toLong() and 0xffL).toULong()
+
+private fun StringBuilder.appendHexByte(value: Byte) {
+    val unsigned = value.toInt() and 0xff
+    append(HEX_DIGITS[unsigned ushr 4])
+    append(HEX_DIGITS[unsigned and 0x0f])
+}
+
+private fun isHexDigitChar(value: Char): Boolean =
+    (value in '0'..'9') || (value in 'a'..'f') || (value in 'A'..'F')
+
+private fun hexDigitValue(value: Char): Int =
+    when (value) {
+        in '0'..'9' -> value.code - '0'.code
+        in 'a'..'f' -> value.code - 'a'.code + 10
+        in 'A'..'F' -> value.code - 'A'.code + 10
+        else -> throw IllegalArgumentException("Invalid hexadecimal digit: $value")
+    }
+
+private const val HEX_DIGITS: String = "0123456789abcdef"
 
 internal fun fileNameOf(path: Path): String {
     val normalized = trimTrailingSeparators(path.toString())

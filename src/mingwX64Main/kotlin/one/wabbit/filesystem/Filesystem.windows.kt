@@ -249,7 +249,7 @@ private inline fun <T> withWindowsCreationSecurityAttributes(
         val securityAttributes = alloc<SECURITY_ATTRIBUTES>()
         securityAttributes.nLength = sizeOf<SECURITY_ATTRIBUTES>().convert()
         securityAttributes.bInheritHandle = 0
-        descriptor.selfRelativeBytes.usePinned { pinned ->
+        descriptor.toByteArray().usePinned { pinned ->
             securityAttributes.lpSecurityDescriptor = pinned.addressOf(0).reinterpret()
             block(securityAttributes.ptr)
         }
@@ -1040,7 +1040,7 @@ private class WindowsDirectoryHandle(
         }
     }
 
-    override fun listEach(visitor: (Path) -> Unit) {
+    override fun listEach(visitor: (EntryName) -> Unit) {
         checkOpen()
         ensurePathFallbackStillMatches("list")
         val pattern = directoryPattern(path)
@@ -1058,7 +1058,7 @@ private class WindowsDirectoryHandle(
                 while (true) {
                     val name = data.cFileName.toKStringFromUtf16()
                     if (name != "." && name != "..") {
-                        visitor(Path(name))
+                        visitor(EntryName.parse(name))
                     }
                     if (FindNextFileW(findHandle, data.ptr) == 0) {
                         val error = GetLastError()
@@ -1075,7 +1075,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun stat(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): FileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
@@ -1085,7 +1085,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun openReadOnly(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): ReadableFileHandle {
         checkOpen()
@@ -1094,7 +1094,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun openReadWrite(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -1114,7 +1114,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun openWriteOnly(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -1134,7 +1134,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun openDirectory(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): DirectoryHandle {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
@@ -1147,14 +1147,14 @@ private class WindowsDirectoryHandle(
         )
     }
 
-    override fun createDirectory(name: Path) {
+    override fun createDirectory(name: EntryName) {
         checkOpen()
         ensurePathFallbackStillMatches("mkdir")
         PlatformFilesystem.createDirectory(directoryEntryPath(path, name), CreationAttributes.NONE)
     }
 
     override fun delete(
-        name: Path,
+        name: EntryName,
         ignoreMissing: Boolean,
     ) {
         checkOpen()
@@ -1163,9 +1163,9 @@ private class WindowsDirectoryHandle(
     }
 
     override fun move(
-        name: Path,
+        name: EntryName,
         targetDirectory: DirectoryHandle,
-        targetName: Path,
+        targetName: EntryName,
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
@@ -1184,9 +1184,9 @@ private class WindowsDirectoryHandle(
     }
 
     override fun createHardLink(
-        name: Path,
+        name: EntryName,
         existingDirectory: DirectoryHandle,
-        existingName: Path,
+        existingName: EntryName,
     ) {
         checkOpen()
         ensurePathFallbackStillMatches("hardlink")
@@ -1200,7 +1200,7 @@ private class WindowsDirectoryHandle(
     }
 
     override fun createSymbolicLink(
-        name: Path,
+        name: EntryName,
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
@@ -1209,7 +1209,7 @@ private class WindowsDirectoryHandle(
         PlatformFilesystem.createSymbolicLink(directoryEntryPath(path, name), target, targetIsDirectory)
     }
 
-    override fun readLink(name: Path): Path {
+    override fun readLink(name: EntryName): Path {
         checkOpen()
         ensurePathFallbackStillMatches("readlink")
         return PlatformFilesystem.readLink(directoryEntryPath(path, name))
@@ -2723,23 +2723,27 @@ private fun MemScope.readWindowsFileIdentity(
 ): FileIdentity {
     val fileIdInfo = alloc<kotlin_filesystem_windows_file_id_info_result>()
     if (kotlin_filesystem_windows_query_file_id_info(handle, fileIdInfo.ptr) != 0) {
+        val fileId = WindowsFileId.fromHex(windowsFileIdHex(fileIdInfo))
         return FileIdentity(
-            key = "windows:${fileIdInfo.volume_serial_number}:${windowsFileIdHex(fileIdInfo)}",
+            key = "windows:${fileIdInfo.volume_serial_number}:${fileId.toHexString()}",
             objectId =
                 WindowsFileObjectId(
                     volumeSerialNumber = fileIdInfo.volume_serial_number.toULong(),
-                    fileIdHex = windowsFileIdHex(fileIdInfo),
+                    fileId = fileId,
                 ),
         )
     }
 
-    val fallbackFileIdHex = combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow).toULong().toString(16)
+    val fallbackFileId =
+        WindowsFileId.fromULong(
+            combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow).toULong(),
+        )
     return FileIdentity(
-        key = "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow)}",
+        key = "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${fallbackFileId.toHexString()}",
         objectId =
             WindowsFileObjectId(
                 volumeSerialNumber = fallbackInfo.dwVolumeSerialNumber.toULong(),
-                fileIdHex = fallbackFileIdHex,
+                fileId = fallbackFileId,
             ),
     )
 }
@@ -2790,7 +2794,7 @@ private fun windowsDirectoryEntry(
     if (name == "." || name == "..") {
         return null
     }
-    val entryName = Path(name)
+    val entryName = EntryName.parse(name)
     return DirectoryEntry(
         name = entryName,
         typeHint = windowsDirectoryEntryTypeHint(data.dwFileAttributes, data.dwReserved0),

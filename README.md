@@ -110,6 +110,10 @@ aspects were actually applied. The current implementation can preserve POSIX mod
 DOS attribute set, modified/access timestamps, and creation time where the backend can actually set
 them.
 
+Single-entry relative directory operations now use `EntryName` instead of raw `Path` values.
+That keeps `DirectoryHandle` / `RootHandle` leaf names distinct from full filesystem paths and
+matches the actual contract the APIs were already enforcing.
+
 `copyResult(...)`, `copySparseResult(...)`, and `cloneOrCopyResult(...)` return a `CopyResult` that
 reports whether the data path was:
 
@@ -146,13 +150,20 @@ best-effort CoW clone attempt.
 
 - `FileMetadata.permissions` for POSIX mode bits where the backend can read them
 - `FileMetadata.dosAttributes` for DOS read-only/hidden/system/archive flags where available
-- `FileMetadata.owner` and `FileMetadata.group` as read-only best-effort identity hints
+- `FileMetadata.owner` and `FileMetadata.group` as read-only best-effort identity hints, with
+  typed ids such as `Uid`, `Gid`, and `Sid` instead of naked integers
 - `FileMetadata.linkCount` and `FileMetadata.changedAt` where the backend can report them
 - `FileMetadata.timestamps` as a grouped view over created/modified/accessed/changed time
-- `FileMetadata.fileIdentity.objectId` for structured POSIX device/inode and Windows volume/file-id pairs where the backend can expose them
+- `FileMetadata.fileIdentity.objectId` for structured POSIX device/inode and Windows volume/file-id
+  pairs where the backend can expose them. Native Windows now carries a typed `WindowsFileId`
+  instead of a re-parsed hex string.
 - `FileMetadata.allocation` for allocated-size/block-count and sparse/compressed hints where the backend can expose them
 - `FileMetadata.posixFileFlags` on Apple platforms
 - `FileMetadata.windowsReparseMetadata` on native Windows
+
+`CreationAttributes.windowsSecurityDescriptor` is an immutable value object. It now defensive-copies
+its self-relative bytes and uses content-based equality/hash semantics instead of exposing a mutable
+`ByteArray` directly.
 
 `statResult(...)` is the honest lookup-result API. It returns a sealed `StatResult`:
 
@@ -191,8 +202,10 @@ domain-plus-nullables bag:
 - `walkEntriesSequence(...)` and `walkEntries(...)` are the rich traversal forms. They return
   `WalkEntry(path, depth, metadata)` so callers do not have to re-stat every visited node just to
   learn its type, identity, or traversal depth.
-- `DirectoryHandle` accepts single entry names only: no separators, no roots, and no `.` / `..`.
+- `DirectoryHandle` accepts `EntryName` values only: no separators, no roots, and no `.` / `..`.
   Deeper traversal is explicit by opening child directories one level at a time.
+- `DirectoryEntry.name`, `DirectoryHandle.list*()`, and `RootHandle.list*()` also use `EntryName`
+  so single-segment names are no longer confused with full paths.
 - `RelativePath` is the canonical multi-segment rooted path type. It rejects absolute paths,
   drive prefixes, UNC paths, empty segments, and `.` / `..` traversal.
 - `Filesystem.openRoot(...)` and `DirectoryHandle.asRoot()` build a `RootHandle` for multi-segment

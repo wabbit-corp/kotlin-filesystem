@@ -797,7 +797,7 @@ internal class JvmDirectoryHandle(
                     stream.iterator().forEach { entry ->
                         val name = (entry.fileName ?: entry).toString()
                         if (name != "." && name != "..") {
-                            val entryName = Path(name)
+                            val entryName = EntryName.parse(name)
                             visitor(
                                 jvmDirectoryEntry(
                                     directory = path,
@@ -835,7 +835,7 @@ internal class JvmDirectoryHandle(
                     if (current == directory) {
                         false
                     } else {
-                        val name = Path(((current.fileName ?: current).toString()))
+                        val name = EntryName.parse((current.fileName ?: current).toString())
                         visitor(jvmDirectoryEntry(path, name, attributes))
                         false
                     }
@@ -848,7 +848,7 @@ internal class JvmDirectoryHandle(
         }
     }
 
-    override fun listEach(visitor: (Path) -> Unit) {
+    override fun listEach(visitor: (EntryName) -> Unit) {
         checkOpen()
         ensurePathFallbackStillMatches("list")
         try {
@@ -857,7 +857,7 @@ internal class JvmDirectoryHandle(
                 stream.iterator().forEach { entry ->
                     val name = (entry.fileName ?: entry).toString()
                     if (name != "." && name != "..") {
-                        visitor(Path(name))
+                        visitor(EntryName.parse(name))
                     }
                 }
             } finally {
@@ -872,7 +872,7 @@ internal class JvmDirectoryHandle(
     }
 
     override fun stat(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): FileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
@@ -907,12 +907,12 @@ internal class JvmDirectoryHandle(
     }
 
     override fun openReadOnly(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): ReadableFileHandle = openRelative(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
     override fun openReadWrite(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -929,7 +929,7 @@ internal class JvmDirectoryHandle(
         )
 
     override fun openWriteOnly(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -946,7 +946,7 @@ internal class JvmDirectoryHandle(
         )
 
     override fun openDirectory(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): DirectoryHandle {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
@@ -970,7 +970,7 @@ internal class JvmDirectoryHandle(
         return delegate.openDirectory(childPath, symlinkPolicy.followsFinalComponent)
     }
 
-    override fun createDirectory(name: Path) {
+    override fun createDirectory(name: EntryName) {
         checkOpen()
         ensurePathFallbackStillMatches("mkdir")
         val childPath = directoryEntryPath(path, name)
@@ -983,7 +983,7 @@ internal class JvmDirectoryHandle(
     }
 
     override fun delete(
-        name: Path,
+        name: EntryName,
         ignoreMissing: Boolean,
     ) {
         checkOpen()
@@ -1025,9 +1025,9 @@ internal class JvmDirectoryHandle(
     }
 
     override fun move(
-        name: Path,
+        name: EntryName,
         targetDirectory: DirectoryHandle,
-        targetName: Path,
+        targetName: EntryName,
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
@@ -1065,9 +1065,9 @@ internal class JvmDirectoryHandle(
     }
 
     override fun createHardLink(
-        name: Path,
+        name: EntryName,
         existingDirectory: DirectoryHandle,
-        existingName: Path,
+        existingName: EntryName,
     ) {
         checkOpen()
         val linkPath = directoryEntryPath(path, name)
@@ -1084,7 +1084,7 @@ internal class JvmDirectoryHandle(
     }
 
     override fun createSymbolicLink(
-        name: Path,
+        name: EntryName,
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
@@ -1097,7 +1097,7 @@ internal class JvmDirectoryHandle(
         delegate.createSymbolicLink(linkPath, target, targetIsDirectory)
     }
 
-    override fun readLink(name: Path): Path {
+    override fun readLink(name: EntryName): Path {
         checkOpen()
         val childPath = directoryEntryPath(path, name)
         if (secureStream != null) {
@@ -1123,7 +1123,7 @@ internal class JvmDirectoryHandle(
     }
 
     private fun openRelative(
-        name: Path,
+        name: EntryName,
         options: OpenOptions,
     ): FileHandle {
         requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
@@ -2023,7 +2023,7 @@ private fun jvmSegmentForRange(
 
 private fun nioPathOf(path: Path): java.nio.file.Path = Paths.get(path.toString())
 
-private fun nioRelativeDirectoryEntry(name: Path): java.nio.file.Path = Paths.get(requireDirectoryEntryName(name))
+private fun nioRelativeDirectoryEntry(name: EntryName): java.nio.file.Path = Paths.get(name.toString())
 
 private val JVM_SECURE_RANDOM: SecureRandom = SecureRandom()
 
@@ -2074,7 +2074,7 @@ private fun BasicFileAttributes.toFileMetadata(
 
 private fun jvmDirectoryEntry(
     directory: Path,
-    name: Path,
+    name: EntryName,
     attributes: BasicFileAttributes?,
 ): DirectoryEntry {
     val childPath = directoryEntryPath(directory, name)
@@ -2142,11 +2142,11 @@ private fun readJvmMetadataDetails(
         }
         val ownerId = (unix["uid"] as? Number)?.toLong()
         if (ownerId != null) {
-            owner = FileOwner(name = owner?.name, id = ownerId)
+            owner = FileOwner(name = owner?.name, id = Uid(ownerId.toULong()))
         }
         val groupId = (unix["gid"] as? Number)?.toLong()
         if (groupId != null) {
-            group = FileGroup(name = group?.name, id = groupId)
+            group = FileGroup(name = group?.name, id = Gid(groupId.toULong()))
         }
         linkCount = (unix["nlink"] as? Number)?.toLong()
         changedAt = (unix["ctime"] as? FileTime)?.toInstantOrNull()

@@ -58,6 +58,8 @@ import platform.posix.usleep
 import platform.posix.waitpid
 import platform.posix.write
 
+private fun entryName(value: String): EntryName = EntryName.parse(value)
+
 class FilesystemPosixTest {
     @Test
     fun retryPosixIntCallRetriesEintrUntilSuccess() {
@@ -181,7 +183,7 @@ class FilesystemPosixTest {
                     entries.map { it.rawName },
                 )
                 assertEquals(
-                    listOf(Path("nested"), Path("r.0.0.mca")),
+                    listOf(entryName("nested"), entryName("r.0.0.mca")),
                     entries.map { it.name },
                 )
                 assertEquals(
@@ -640,18 +642,18 @@ class FilesystemPosixTest {
             Filesystem.atomicReplaceBytes(nestedFile, "region-1".encodeToByteArray())
 
             Filesystem.openDirectory(regionDir).use { directory ->
-                assertEquals(listOf(Path("nested"), Path("r.0.0.mca")), directory.listSorted())
-                assertTrue(directory.stat(Path("r.0.0.mca")).isRegularFile)
+                assertEquals(listOf(entryName("nested"), entryName("r.0.0.mca")), directory.listSorted())
+                assertTrue(directory.stat(entryName("r.0.0.mca")).isRegularFile)
 
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     val bytes = ByteArray("region-0".length)
                     assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                     assertEquals("region-0", bytes.decodeToString())
                 }
 
-                directory.openDirectory(Path("nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
-                    nested.openReadOnly(Path("r.0.1.mca")).use { handle ->
+                directory.openDirectory(entryName("nested")).use { nested ->
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
+                    nested.openReadOnly(entryName("r.0.1.mca")).use { handle ->
                         val bytes = ByteArray("region-1".length)
                         assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                         assertEquals("region-1", bytes.decodeToString())
@@ -674,7 +676,7 @@ class FilesystemPosixTest {
             Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
 
             Filesystem.openDirectory(regionDir).use { directory ->
-                val expected = listOf(Path("nested"), Path("r.0.0.mca"))
+                val expected = listOf(entryName("nested"), entryName("r.0.0.mca"))
                 assertEquals(expected, directory.listSorted())
                 assertEquals(expected, directory.listSorted())
                 assertEquals(expected.toSet(), directory.list().toSet())
@@ -695,9 +697,9 @@ class FilesystemPosixTest {
             Filesystem.atomicReplaceBytes(regionFile, "region-0".encodeToByteArray())
 
             val listed = Filesystem.listEntries(regionDir)
-            assertEquals(setOf(Path("nested"), Path("r.0.0.mca")), listed.map { it.name }.toSet())
-            listed.single { it.name == Path("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
-            listed.single { it.name == Path("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
+            assertEquals(setOf(entryName("nested"), entryName("r.0.0.mca")), listed.map { it.name }.toSet())
+            listed.single { it.name == entryName("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
+            listed.single { it.name == entryName("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
             assertEquals(
                 listOf("nested", "r.0.0.mca"),
                 Filesystem.listEntriesSorted(regionDir).map { it.name.toString() },
@@ -706,9 +708,9 @@ class FilesystemPosixTest {
             Filesystem.openDirectory(regionDir).use { directory ->
                 val streamed = mutableListOf<DirectoryEntry>()
                 directory.listEntriesEach(streamed::add)
-                assertEquals(setOf(Path("nested"), Path("r.0.0.mca")), streamed.map { it.name }.toSet())
-                streamed.single { it.name == Path("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
-                streamed.single { it.name == Path("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
+                assertEquals(setOf(entryName("nested"), entryName("r.0.0.mca")), streamed.map { it.name }.toSet())
+                streamed.single { it.name == entryName("nested") }.typeHint?.let { assertEquals(EntryType.DIRECTORY, it) }
+                streamed.single { it.name == entryName("r.0.0.mca") }.typeHint?.let { assertEquals(EntryType.FILE, it) }
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -751,7 +753,7 @@ class FilesystemPosixTest {
 
             Filesystem.openRoot(tempDir).use { root ->
                 assertEquals(DirectoryHandleSemantics.ANCHORED, root.semantics)
-                assertEquals(listOf(Path("region")), root.listSorted())
+                assertEquals(listOf(entryName("region")), root.listSorted())
                 assertTrue(root.stat(RelativePath.parse("region/r.0.0.mca")).isRegularFile)
 
                 root.openReadOnly(RelativePath.parse("region/r.0.0.mca")).use { handle ->
@@ -761,7 +763,7 @@ class FilesystemPosixTest {
                 }
 
                 root.openDirectory(RelativePath.parse("region/nested")).use { nested ->
-                    assertEquals(listOf(Path("r.0.1.mca")), nested.listSorted())
+                    assertEquals(listOf(entryName("r.0.1.mca")), nested.listSorted())
                 }
             }
         } finally {
@@ -785,8 +787,8 @@ class FilesystemPosixTest {
                 Filesystem.createDirectories(regionDir)
                 Filesystem.atomicReplaceBytes(replacementFile, "replacement".encodeToByteArray())
 
-                assertEquals(listOf(Path("r.0.0.mca")), directory.listSorted())
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                assertEquals(listOf(entryName("r.0.0.mca")), directory.listSorted())
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     val bytes = ByteArray("original".length)
                     assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
                     assertEquals("original", bytes.decodeToString())
@@ -824,24 +826,24 @@ class FilesystemPosixTest {
                     Filesystem.atomicReplaceBytes(replacementSourceFile, "replacement-source".encodeToByteArray())
                     Filesystem.atomicReplaceBytes(replacementTargetFile, "replacement-target".encodeToByteArray())
 
-                    sourceHandle.createSymbolicLink(Path("source-link"), Path("source.bin"))
-                    assertEquals(Path("source.bin"), sourceHandle.readLink(Path("source-link")))
+                    sourceHandle.createSymbolicLink(entryName("source-link"), Path("source.bin"))
+                    assertEquals(Path("source.bin"), sourceHandle.readLink(entryName("source-link")))
 
                     sourceHandle.createHardLink(
-                        name = Path("source-hard.bin"),
+                        name = entryName("source-hard.bin"),
                         existingDirectory = sourceHandle,
-                        existingName = Path("source.bin"),
+                        existingName = entryName("source.bin"),
                     )
 
                     sourceHandle.move(
-                        name = Path("source.bin"),
+                        name = entryName("source.bin"),
                         targetDirectory = targetHandle,
-                        targetName = Path("moved.bin"),
+                        targetName = entryName("moved.bin"),
                         replaceExisting = false,
                         atomic = false,
                     )
 
-                    sourceHandle.delete(Path("source-link"))
+                    sourceHandle.delete(entryName("source-link"))
                 }
             }
 
@@ -880,10 +882,10 @@ class FilesystemPosixTest {
             Filesystem.openDirectory(regionDir).use { directory ->
                 assertFdHasCloseOnExec(directory.requirePosixDirectoryDescriptor())
 
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     assertFdHasCloseOnExec(handle.requirePosixFileDescriptor())
                 }
-                directory.openDirectory(Path("nested")).use { nested ->
+                directory.openDirectory(entryName("nested")).use { nested ->
                     assertFdHasCloseOnExec(nested.requirePosixDirectoryDescriptor())
                 }
             }
@@ -923,10 +925,10 @@ class FilesystemPosixTest {
             Filesystem.openDirectory(regionDir).use { directory ->
                 assertFdClosedAcrossExec(directory.requirePosixDirectoryDescriptor(), regionDir)
 
-                directory.openReadOnly(Path("r.0.0.mca")).use { handle ->
+                directory.openReadOnly(entryName("r.0.0.mca")).use { handle ->
                     assertFdClosedAcrossExec(handle.requirePosixFileDescriptor(), regionFile)
                 }
-                directory.openDirectory(Path("nested")).use { nested ->
+                directory.openDirectory(entryName("nested")).use { nested ->
                     assertFdClosedAcrossExec(nested.requirePosixDirectoryDescriptor(), nestedDir)
                 }
             }

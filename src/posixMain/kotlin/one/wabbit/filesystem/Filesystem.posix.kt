@@ -225,7 +225,7 @@ data class PosixRawDirectoryEntry(
     val rawName: PosixRawName,
     val rawPath: PosixRawPath,
 ) {
-    val name: Path
+    val name: EntryName
         get() = entry.name
 
     val path: Path?
@@ -1491,8 +1491,8 @@ internal class PosixDirectoryHandle(
         listRawEntriesEach { visitor(it.entry) }
     }
 
-    override fun listEach(visitor: (Path) -> Unit) {
-        listRawEntriesEach { visitor(it.name) }
+    override fun listEach(visitor: (EntryName) -> Unit) {
+        listRawEntriesEach { visitor(it.entry.name) }
     }
 
     override fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit) {
@@ -1536,7 +1536,7 @@ internal class PosixDirectoryHandle(
     }
 
     override fun stat(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): FileMetadata = stat(posixRawNameOf(name), symlinkPolicy)
 
@@ -1564,7 +1564,7 @@ internal class PosixDirectoryHandle(
     }
 
     override fun openReadOnly(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): ReadableFileHandle = openReadOnly(posixRawNameOf(name), symlinkPolicy)
 
@@ -1574,7 +1574,7 @@ internal class PosixDirectoryHandle(
     ): PosixRawReadableFileHandle = openRelativeRaw(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
     override fun openReadWrite(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -1599,7 +1599,7 @@ internal class PosixDirectoryHandle(
         )
 
     override fun openWriteOnly(
-        name: Path,
+        name: EntryName,
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
@@ -1624,7 +1624,7 @@ internal class PosixDirectoryHandle(
         )
 
     override fun openDirectory(
-        name: Path,
+        name: EntryName,
         symlinkPolicy: SymlinkPolicy,
     ): DirectoryHandle = openDirectory(posixRawNameOf(name), symlinkPolicy)
 
@@ -1686,7 +1686,7 @@ internal class PosixDirectoryHandle(
         }
     }
 
-    override fun createDirectory(name: Path) {
+    override fun createDirectory(name: EntryName) {
         createDirectory(posixRawNameOf(name))
     }
 
@@ -1704,7 +1704,7 @@ internal class PosixDirectoryHandle(
     }
 
     override fun delete(
-        name: Path,
+        name: EntryName,
         ignoreMissing: Boolean,
     ) {
         delete(posixRawNameOf(name), ignoreMissing)
@@ -1755,9 +1755,9 @@ internal class PosixDirectoryHandle(
     }
 
     override fun move(
-        name: Path,
+        name: EntryName,
         targetDirectory: DirectoryHandle,
-        targetName: Path,
+        targetName: EntryName,
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
@@ -1801,9 +1801,9 @@ internal class PosixDirectoryHandle(
     }
 
     override fun createHardLink(
-        name: Path,
+        name: EntryName,
         existingDirectory: DirectoryHandle,
-        existingName: Path,
+        existingName: EntryName,
     ) {
         createHardLink(posixRawNameOf(name), existingDirectory.requirePosixRawDirectoryHandle(), posixRawNameOf(existingName))
     }
@@ -1838,7 +1838,7 @@ internal class PosixDirectoryHandle(
     }
 
     override fun createSymbolicLink(
-        name: Path,
+        name: EntryName,
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
@@ -1864,7 +1864,7 @@ internal class PosixDirectoryHandle(
         }
     }
 
-    override fun readLink(name: Path): Path = Path(readRawLink(posixRawNameOf(name)).toString())
+    override fun readLink(name: EntryName): Path = Path(readRawLink(posixRawNameOf(name)).toString())
 
     override fun readRawLink(name: PosixRawName): PosixRawPath {
         checkOpen()
@@ -2970,7 +2970,7 @@ private fun posixHandleIdentity(
         metadataFromStat(path, info, true).fileIdentity
     }
 
-private fun posixRawNameOf(name: Path): PosixRawName = PosixRawName.utf8(requireDirectoryEntryName(name))
+private fun posixRawNameOf(name: EntryName): PosixRawName = PosixRawName.utf8(name.toString())
 
 private fun normalizeNofollowRawPath(path: PosixRawPath): PosixRawPath {
     val normalized = normalizeNofollowRawPathBytes(path.rawBytes())
@@ -3109,7 +3109,7 @@ private fun posixRawDirectoryEntry(
         return null
     }
     val rawName = PosixRawName.of(nameBytes)
-    val entryName = Path(rawName.toString())
+    val entryName = EntryName.parse(rawName.toString())
     return PosixRawDirectoryEntry(
         entry =
             DirectoryEntry(
