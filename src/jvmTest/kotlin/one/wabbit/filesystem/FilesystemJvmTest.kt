@@ -4,6 +4,9 @@ import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.DirectoryStream
 import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -38,6 +41,29 @@ import kotlin.time.Instant
 import kotlinx.io.files.Path
 
 private fun entryName(value: String): EntryName = EntryName.parse(value)
+
+private fun runConcurrentRace(
+    participants: Int,
+    action: () -> Unit,
+) {
+    val ready = CountDownLatch(participants)
+    val start = CountDownLatch(1)
+    val done = CountDownLatch(participants)
+    repeat(participants) {
+        Thread {
+            ready.countDown()
+            start.await()
+            try {
+                action()
+            } finally {
+                done.countDown()
+            }
+        }.start()
+    }
+    assertTrue(ready.await(5, TimeUnit.SECONDS))
+    start.countDown()
+    assertTrue(done.await(5, TimeUnit.SECONDS))
+}
 
 private fun isCaseInsensitiveDirectory(directory: java.nio.file.Path): Boolean {
     val probeName = "CaseProbe-${System.nanoTime()}.tmp"
@@ -3946,6 +3972,45 @@ class FilesystemJvmTest {
         }
 
         assertEquals(1, closes)
+    }
+
+    @Test
+    fun handleLifecycleCloseIsAtomicUnderConcurrentRaces() {
+        repeat(256) {
+            val lifecycle = HandleLifecycleState()
+            val successCount = AtomicInteger(0)
+
+            runConcurrentRace(participants = 16) {
+                if (lifecycle.close()) {
+                    successCount.incrementAndGet()
+                }
+            }
+
+            assertEquals(1, successCount.get())
+            assertTrue(lifecycle.isClosed)
+        }
+    }
+
+    @Test
+    fun memoryMapLifecycleCloseIsAtomicUnderConcurrentRaces() {
+        repeat(256) {
+            val lifecycle = MemoryMapLifecycleState()
+            val successCount = AtomicInteger(0)
+
+            runConcurrentRace(participants = 16) {
+                if (lifecycle.close()) {
+                    successCount.incrementAndGet()
+                }
+            }
+
+            assertEquals(1, successCount.get())
+            val closedError =
+                assertFailsWith<FilesystemException> {
+                    lifecycle.checkOpen(Path("/tmp/mapped.bin"))
+                }
+            assertEquals(FilesystemErrorCode.IO, closedError.code)
+            assertEquals(FilesystemOperation.CLOSED, closedError.operationKind)
+        }
     }
 
     @Test

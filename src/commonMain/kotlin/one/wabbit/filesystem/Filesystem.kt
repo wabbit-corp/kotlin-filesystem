@@ -1,6 +1,9 @@
+@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+
 package one.wabbit.filesystem
 
 import kotlinx.io.files.Path
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.jvm.JvmInline
 import kotlin.time.Instant
 
@@ -8072,14 +8075,20 @@ internal fun requirePositiveLength(length: Long) {
     }
 }
 
-internal class MemoryMapLifecycleState {
-    private var closed: Boolean = false
+private const val LIFECYCLE_OPEN = 0
+private const val LIFECYCLE_CLOSED = 1
+
+internal class AtomicLifecycleState {
+    private val state = AtomicInt(LIFECYCLE_OPEN)
+
+    val isClosed: Boolean
+        get() = state.load() == LIFECYCLE_CLOSED
 
     fun checkOpen(
         path: Path,
-        label: String = "Mapped region",
+        label: String,
     ) {
-        if (closed) {
+        if (isClosed) {
             throw FilesystemException(
                 "$label is already closed for $path",
                 path = path,
@@ -8089,13 +8098,18 @@ internal class MemoryMapLifecycleState {
         }
     }
 
-    fun close(): Boolean {
-        if (closed) {
-            return false
-        }
-        closed = true
-        return true
-    }
+    fun close(): Boolean = state.compareAndSet(LIFECYCLE_OPEN, LIFECYCLE_CLOSED)
+}
+
+internal class MemoryMapLifecycleState {
+    private val state = AtomicLifecycleState()
+
+    fun checkOpen(
+        path: Path,
+        label: String = "Mapped region",
+    ) = state.checkOpen(path, label)
+
+    fun close(): Boolean = state.close()
 }
 
 internal class EmptyMemoryMappedRegion(
@@ -8211,32 +8225,17 @@ internal class EmptyMemoryMappedWindow(
 }
 
 internal class HandleLifecycleState {
-    private var closed: Boolean = false
+    private val state = AtomicLifecycleState()
 
     val isClosed: Boolean
-        get() = closed
+        get() = state.isClosed
 
     fun checkOpen(
         path: Path,
         label: String = "File handle",
-    ) {
-        if (closed) {
-            throw FilesystemException(
-                "$label is already closed for $path",
-                path = path,
-                code = FilesystemErrorCode.IO,
-                operation = "closed",
-            )
-        }
-    }
+    ) = state.checkOpen(path, label)
 
-    fun close(): Boolean {
-        if (closed) {
-            return false
-        }
-        closed = true
-        return true
-    }
+    fun close(): Boolean = state.close()
 }
 
 internal inline fun closeHandleFailClosed(
