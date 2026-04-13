@@ -61,6 +61,18 @@ rejects that atomic move for the current path or filesystem:
 - `FALLBACK_TO_NON_ATOMIC` retries as a plain replace move
 - `FAIL` surfaces the atomic-move failure instead of falling back
 
+`ReplaceOptions` also has execution requirements for callers that want the API to enforce their
+minimum bar instead of inspecting capabilities out-of-band:
+
+- `requireAtomicMoveAttempt = true` fails before any side effects if the backend cannot even try an atomic rename
+- `requireDirectorySyncAvailability = true` fails before any side effects if directory sync is unavailable
+- `minimumReplaceDurability = ReplaceDurability.FULLY_DURABLE` fails before any side effects unless the backend can honestly provide fully durable replace semantics
+
+Use `requireAtomicMoveAttempt = true` with `atomicMoveFallback = FALLBACK_TO_NON_ATOMIC` when
+“attempt atomic first, but fallback is acceptable after a real attempt” is the desired policy.
+Use `atomicMoveFallback = FAIL` when the caller requires actual atomic-move success rather than
+just an attempt.
+
 Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the caller needs to know
 which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
 was atomic or whether a non-atomic fallback was used after an atomic attempt, and also reports the

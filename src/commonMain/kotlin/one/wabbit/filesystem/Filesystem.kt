@@ -245,6 +245,13 @@ enum class ReplaceDurability {
     UNSUPPORTED,
 }
 
+private fun ReplaceDurability.satisfiesMinimum(required: ReplaceDurability): Boolean =
+    when (required) {
+        ReplaceDurability.FULLY_DURABLE -> this == ReplaceDurability.FULLY_DURABLE
+        ReplaceDurability.NO_DIRECTORY_DURABILITY -> this != ReplaceDurability.UNSUPPORTED
+        ReplaceDurability.UNSUPPORTED -> true
+    }
+
 enum class FilesystemErrorCode {
     NOT_FOUND,
     ALREADY_EXISTS,
@@ -1119,6 +1126,9 @@ data class ReplaceOptions(
     val fileSyncMode: SyncMode = SyncMode.FULL,
     val syncFile: Boolean = true,
     val syncDirectory: Boolean = true,
+    val requireAtomicMoveAttempt: Boolean = false,
+    val requireDirectorySyncAvailability: Boolean = false,
+    val minimumReplaceDurability: ReplaceDurability? = null,
     val createParentDirectories: Boolean = true,
     @Deprecated(
         message = "Use metadataPreservation instead.",
@@ -1147,6 +1157,17 @@ data class ReplaceOptions(
         require(targetSymlinkPolicy != SymlinkPolicy.Follow) {
             "ReplaceOptions.targetSymlinkPolicy=Follow is unsupported because atomicReplace always " +
                 "replaces the target path entry; use targetPathPolicy instead."
+        }
+        require(!requireDirectorySyncAvailability || syncDirectory) {
+            "ReplaceOptions.requireDirectorySyncAvailability=true requires syncDirectory=true"
+        }
+        if (minimumReplaceDurability == ReplaceDurability.FULLY_DURABLE) {
+            require(syncFile) {
+                "ReplaceOptions.minimumReplaceDurability=FULLY_DURABLE requires syncFile=true"
+            }
+            require(syncDirectory) {
+                "ReplaceOptions.minimumReplaceDurability=FULLY_DURABLE requires syncDirectory=true"
+            }
         }
         if (targetSymlinkPolicy == SymlinkPolicy.RejectAnyInPath) {
             require(targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH) {
@@ -4801,6 +4822,7 @@ internal fun atomicReplaceImpl(
     val metadataPreservation = options.effectiveMetadataPreservation
     validateTempNameFragment(tempPrefix, "tempPrefix")
     validateTempNameFragment(options.tempSuffix, "tempSuffix")
+    validateAtomicReplaceRequirements(target, options, filesystemCapabilities)
     if (options.rejectSymlinksInTargetPath) {
         validateNoSymlinksInPath(
             path = target,
@@ -4982,6 +5004,40 @@ private fun directoriesToSyncForAtomicReplace(
         syncChain += parent
     }
     return syncChain
+}
+
+private fun validateAtomicReplaceRequirements(
+    target: Path,
+    options: ReplaceOptions,
+    capabilities: FilesystemCapabilities,
+) {
+    if (options.requireAtomicMoveAttempt && capabilities.atomicReplace.isUnavailable) {
+        throw FilesystemException(
+            "Atomic rename attempt is unavailable for atomic replace: $target",
+            path = target,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "rename-atomic",
+        )
+    }
+
+    if (options.requireDirectorySyncAvailability && capabilities.directorySync.isUnavailable) {
+        throw FilesystemException(
+            "Directory sync is unavailable for atomic replace: $target",
+            path = target,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "sync-directory",
+        )
+    }
+
+    val requiredDurability = options.minimumReplaceDurability ?: return
+    if (!capabilities.replaceDurability.satisfiesMinimum(requiredDurability)) {
+        throw FilesystemException(
+            "Replace durability ${capabilities.replaceDurability} is weaker than required $requiredDurability for $target",
+            path = target,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "atomic-replace",
+        )
+    }
 }
 
 private enum class CopyTransferStrategy {
