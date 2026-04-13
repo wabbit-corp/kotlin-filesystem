@@ -89,6 +89,86 @@ internal actual object PlatformFilesystem {
         delegate.setDosAttributes(path, attributes, followSymlinks)
     }
 
+    actual fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setOwner(path, owner, followSymlinks)
+    }
+
+    actual fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setGroup(path, group, followSymlinks)
+    }
+
+    actual fun readAcl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl = delegate.acl(path, followSymlinks)
+
+    actual fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setAcl(path, acl, followSymlinks)
+    }
+
+    actual fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> = delegate.listExtendedAttributes(path, followSymlinks)
+
+    actual fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? = delegate.readExtendedAttribute(path, name, followSymlinks)
+
+    actual fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    ) {
+        delegate.writeExtendedAttribute(path, name, value, mode, followSymlinks)
+    }
+
+    actual fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        delegate.removeExtendedAttribute(path, name, ignoreMissing, followSymlinks)
+    }
+
+    actual fun readWindowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor = delegate.readWindowsSecurityDescriptor(path, followSymlinks)
+
+    actual fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setWindowsSecurityDescriptor(path, descriptor, followSymlinks)
+    }
+
+    actual fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setPosixFileFlags(path, flags, followSymlinks)
+    }
+
     actual fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes,

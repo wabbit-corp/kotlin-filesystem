@@ -25,6 +25,10 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
@@ -34,6 +38,7 @@ import java.nio.file.attribute.GroupPrincipal
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserDefinedFileAttributeView
 import java.nio.file.attribute.UserPrincipal
 import java.nio.channels.ClosedChannelException
 import java.io.IOException
@@ -371,6 +376,316 @@ internal class JvmFilesystemDelegate(
             view.setSystem(attributes.system)
             view.setArchive(attributes.archive)
         }
+    }
+
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-owner", FilesystemOperation.SET_OWNER) {
+            val nioPath = nioPathOf(path)
+            val linkOptions = linkOptions(followSymlinks)
+            when (val id = owner.id) {
+                is Uid -> {
+                    Files.setAttribute(nioPath, "unix:uid", jvmUnixIdAttributeValue(path, id), *linkOptions)
+                    return@jvmFilesystem
+                }
+                null -> Unit
+                else -> {
+                    throw FilesystemException(
+                        "Owner updates require a POSIX uid or resolvable principal name for $path",
+                        path = path,
+                        code = FilesystemErrorCode.UNSUPPORTED,
+                        operationKind = FilesystemOperation.SET_OWNER,
+                        operationDetail = "set-owner",
+                    )
+                }
+            }
+
+            val ownerName = owner.name ?: throw FilesystemException(
+                "Owner updates require a resolvable principal name or POSIX uid for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operationKind = FilesystemOperation.SET_OWNER,
+                operationDetail = "set-owner",
+            )
+            val lookup = nioPath.fileSystem.userPrincipalLookupService
+            val principal = lookup.lookupPrincipalByName(ownerName)
+            val view =
+                Files.getFileAttributeView(
+                    nioPath,
+                    FileOwnerAttributeView::class.java,
+                    *linkOptions,
+                ) ?: throw FilesystemException(
+                    "Owner updates are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.SET_OWNER,
+                    operationDetail = "set-owner",
+                )
+            view.setOwner(principal)
+        }
+    }
+
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-group", FilesystemOperation.SET_GROUP) {
+            val nioPath = nioPathOf(path)
+            val linkOptions = linkOptions(followSymlinks)
+            when (val id = group.id) {
+                is Gid -> {
+                    Files.setAttribute(nioPath, "unix:gid", jvmUnixIdAttributeValue(path, id), *linkOptions)
+                    return@jvmFilesystem
+                }
+                null -> Unit
+                else -> {
+                    throw FilesystemException(
+                        "Group updates require a POSIX gid or resolvable principal name for $path",
+                        path = path,
+                        code = FilesystemErrorCode.UNSUPPORTED,
+                        operationKind = FilesystemOperation.SET_GROUP,
+                        operationDetail = "set-group",
+                    )
+                }
+            }
+
+            val groupName = group.name ?: throw FilesystemException(
+                "Group updates require a resolvable principal name or POSIX gid for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operationKind = FilesystemOperation.SET_GROUP,
+                operationDetail = "set-group",
+            )
+            val lookup = nioPath.fileSystem.userPrincipalLookupService
+            val principal = lookup.lookupPrincipalByGroupName(groupName)
+            val view =
+                Files.getFileAttributeView(
+                    nioPath,
+                    PosixFileAttributeView::class.java,
+                    *linkOptions,
+                ) ?: throw FilesystemException(
+                    "Group updates are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.SET_GROUP,
+                    operationDetail = "set-group",
+                )
+            view.setGroup(principal)
+        }
+    }
+
+    fun acl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl =
+        jvmFilesystem(path, "get-acl", FilesystemOperation.GET_ACL) {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    AclFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "ACL queries are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.GET_ACL,
+                    operationDetail = "get-acl",
+                )
+            FileAcl(view.acl.map(::jvmAclEntry))
+        }
+
+    fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-acl", FilesystemOperation.SET_ACL) {
+            val nioPath = nioPathOf(path)
+            val lookup = nioPath.fileSystem.userPrincipalLookupService
+            val view =
+                Files.getFileAttributeView(
+                    nioPath,
+                    AclFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "ACL updates are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.SET_ACL,
+                    operationDetail = "set-acl",
+                )
+            view.setAcl(acl.entries.map { commonAclEntry -> jvmAclEntry(commonAclEntry, lookup) })
+        }
+    }
+
+    fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> =
+        jvmFilesystem(path, "list-extended-attributes", FilesystemOperation.LIST_EXTENDED_ATTRIBUTES) {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    UserDefinedFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "Extended attributes are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.LIST_EXTENDED_ATTRIBUTES,
+                    operationDetail = "list-extended-attributes",
+                )
+            view.list().map(ExtendedAttributeName::parse)
+        }
+
+    fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? =
+        jvmFilesystem(path, "read-extended-attribute", FilesystemOperation.READ_EXTENDED_ATTRIBUTE) {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    UserDefinedFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "Extended attributes are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.READ_EXTENDED_ATTRIBUTE,
+                    operationDetail = "read-extended-attribute",
+                )
+            val attributeName = name.toString()
+            if (!view.list().contains(attributeName)) {
+                return@jvmFilesystem null
+            }
+            val size = view.size(attributeName)
+            val buffer = ByteBuffer.allocate(size)
+            view.read(attributeName, buffer)
+            buffer.flip()
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            bytes
+        }
+
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "set-extended-attribute", FilesystemOperation.SET_EXTENDED_ATTRIBUTE) {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    UserDefinedFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "Extended attributes are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+                    operationDetail = "set-extended-attribute",
+                )
+            val attributeName = name.toString()
+            val exists = view.list().contains(attributeName)
+            when (mode) {
+                ExtendedAttributeWriteMode.CREATE_ONLY ->
+                    if (exists) {
+                        throw FilesystemException(
+                            "Extended attribute already exists: $attributeName on $path",
+                            path = path,
+                            code = FilesystemErrorCode.ALREADY_EXISTS,
+                            operationKind = FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+                            operationDetail = "set-extended-attribute",
+                        )
+                    }
+
+                ExtendedAttributeWriteMode.REPLACE_ONLY ->
+                    if (!exists) {
+                        throw FilesystemException(
+                            "Extended attribute not found: $attributeName on $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operationKind = FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+                            operationDetail = "set-extended-attribute",
+                        )
+                    }
+
+                ExtendedAttributeWriteMode.UPSERT -> Unit
+            }
+            view.write(attributeName, ByteBuffer.wrap(value.copyOf()))
+        }
+    }
+
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        jvmFilesystem(path, "remove-extended-attribute", FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE) {
+            val view =
+                Files.getFileAttributeView(
+                    nioPathOf(path),
+                    UserDefinedFileAttributeView::class.java,
+                    *linkOptions(followSymlinks),
+                ) ?: throw FilesystemException(
+                    "Extended attributes are not supported for $path",
+                    path = path,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operationKind = FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE,
+                    operationDetail = "remove-extended-attribute",
+                )
+            val attributeName = name.toString()
+            if (!view.list().contains(attributeName)) {
+                if (ignoreMissing) {
+                    return@jvmFilesystem
+                }
+                throw FilesystemException(
+                    "Extended attribute not found: $attributeName on $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operationKind = FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE,
+                    operationDetail = "remove-extended-attribute",
+                )
+            }
+            view.delete(attributeName)
+        }
+    }
+
+    fun readWindowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor =
+        jvmUnsupportedWindowsSecurityDescriptor(path, FilesystemOperation.READ_WINDOWS_SECURITY_DESCRIPTOR, "read-windows-security-descriptor")
+
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) {
+        jvmUnsupportedWindowsSecurityDescriptor(path, FilesystemOperation.SET_WINDOWS_SECURITY_DESCRIPTOR, "set-windows-security-descriptor")
+    }
+
+    fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "POSIX file flags are not supported on this JVM backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operationKind = FilesystemOperation.SET_POSIX_FILE_FLAGS,
+            operationDetail = "set-posix-file-flags",
+        )
     }
 
     fun sameFile(
@@ -2656,6 +2971,20 @@ private fun jvmPosixPermissions(modeBits: Int): Set<PosixFilePermission> =
         if ((modeBits and 0x001) != 0) add(PosixFilePermission.OTHERS_EXECUTE)
     }
 
+private fun jvmUnixIdAttributeValue(path: Path, ownerId: Uid): Int {
+    require(ownerId.value <= UInt.MAX_VALUE.toULong()) {
+        "UID ${ownerId.value} is out of range for JVM unix:uid attribute on $path"
+    }
+    return ownerId.value.toUInt().toInt()
+}
+
+private fun jvmUnixIdAttributeValue(path: Path, groupId: Gid): Int {
+    require(groupId.value <= UInt.MAX_VALUE.toULong()) {
+        "GID ${groupId.value} is out of range for JVM unix:gid attribute on $path"
+    }
+    return groupId.value.toUInt().toInt()
+}
+
 private fun lockLength(
     offset: Long,
     length: Long,
@@ -2753,6 +3082,120 @@ internal fun androidJvmMetadataPreservationCapabilities(): MetadataPreservationC
 
 internal val ANDROID_FILESYSTEM_CAPABILITIES = androidJvmFilesystemCapabilities()
 internal val ANDROID_METADATA_PRESERVATION_CAPABILITIES = androidJvmMetadataPreservationCapabilities()
+
+private fun jvmUnsupportedWindowsSecurityDescriptor(
+    path: Path,
+    operationKind: FilesystemOperation,
+    operationDetail: String,
+): Nothing {
+    throw FilesystemException(
+        "Windows security descriptors are not supported on this JVM backend for $path",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operationKind = operationKind,
+        operationDetail = operationDetail,
+    )
+}
+
+private fun jvmAclEntry(entry: AclEntry): FileAclEntry =
+    FileAclEntry(
+        principal =
+            AclPrincipal(
+                name = entry.principal().name,
+                kind =
+                    when (entry.principal()) {
+                        is GroupPrincipal -> AclPrincipalKind.GROUP
+                        is UserPrincipal -> AclPrincipalKind.USER
+                        else -> AclPrincipalKind.UNKNOWN
+                    },
+            ),
+        type =
+            when (entry.type()) {
+                AclEntryType.ALLOW -> FileAclEntryType.ALLOW
+                AclEntryType.DENY -> FileAclEntryType.DENY
+                AclEntryType.AUDIT -> FileAclEntryType.AUDIT
+                AclEntryType.ALARM -> FileAclEntryType.ALARM
+            },
+        permissions = entry.permissions().mapTo(linkedSetOf(), ::commonAclPermission),
+        flags = entry.flags().mapTo(linkedSetOf(), ::commonAclFlag),
+    )
+
+private fun jvmAclEntry(
+    entry: FileAclEntry,
+    lookup: java.nio.file.attribute.UserPrincipalLookupService,
+): AclEntry {
+    val principal =
+        when (entry.principal.kind) {
+            AclPrincipalKind.GROUP -> lookup.lookupPrincipalByGroupName(entry.principal.name)
+            else -> lookup.lookupPrincipalByName(entry.principal.name)
+        }
+    val builder = AclEntry.newBuilder()
+    builder.setPrincipal(principal)
+    builder.setType(jvmAclType(entry.type))
+    builder.setPermissions(entry.permissions.mapTo(linkedSetOf(), ::jvmAclPermission))
+    builder.setFlags(entry.flags.mapTo(linkedSetOf(), ::jvmAclFlag))
+    return builder.build()
+}
+
+private fun commonAclPermission(permission: AclEntryPermission): FileAclPermission =
+    when (permission) {
+        AclEntryPermission.READ_DATA -> FileAclPermission.READ_DATA
+        AclEntryPermission.WRITE_DATA -> FileAclPermission.WRITE_DATA
+        AclEntryPermission.APPEND_DATA -> FileAclPermission.APPEND_DATA
+        AclEntryPermission.READ_NAMED_ATTRS -> FileAclPermission.READ_NAMED_ATTRIBUTES
+        AclEntryPermission.WRITE_NAMED_ATTRS -> FileAclPermission.WRITE_NAMED_ATTRIBUTES
+        AclEntryPermission.EXECUTE -> FileAclPermission.EXECUTE
+        AclEntryPermission.DELETE_CHILD -> FileAclPermission.DELETE_CHILD
+        AclEntryPermission.READ_ATTRIBUTES -> FileAclPermission.READ_ATTRIBUTES
+        AclEntryPermission.WRITE_ATTRIBUTES -> FileAclPermission.WRITE_ATTRIBUTES
+        AclEntryPermission.DELETE -> FileAclPermission.DELETE
+        AclEntryPermission.READ_ACL -> FileAclPermission.READ_ACL
+        AclEntryPermission.WRITE_ACL -> FileAclPermission.WRITE_ACL
+        AclEntryPermission.WRITE_OWNER -> FileAclPermission.WRITE_OWNER
+        AclEntryPermission.SYNCHRONIZE -> FileAclPermission.SYNCHRONIZE
+    }
+
+private fun jvmAclPermission(permission: FileAclPermission): AclEntryPermission =
+    when (permission) {
+        FileAclPermission.READ_DATA -> AclEntryPermission.READ_DATA
+        FileAclPermission.WRITE_DATA -> AclEntryPermission.WRITE_DATA
+        FileAclPermission.APPEND_DATA -> AclEntryPermission.APPEND_DATA
+        FileAclPermission.READ_NAMED_ATTRIBUTES -> AclEntryPermission.READ_NAMED_ATTRS
+        FileAclPermission.WRITE_NAMED_ATTRIBUTES -> AclEntryPermission.WRITE_NAMED_ATTRS
+        FileAclPermission.EXECUTE -> AclEntryPermission.EXECUTE
+        FileAclPermission.DELETE_CHILD -> AclEntryPermission.DELETE_CHILD
+        FileAclPermission.READ_ATTRIBUTES -> AclEntryPermission.READ_ATTRIBUTES
+        FileAclPermission.WRITE_ATTRIBUTES -> AclEntryPermission.WRITE_ATTRIBUTES
+        FileAclPermission.DELETE -> AclEntryPermission.DELETE
+        FileAclPermission.READ_ACL -> AclEntryPermission.READ_ACL
+        FileAclPermission.WRITE_ACL -> AclEntryPermission.WRITE_ACL
+        FileAclPermission.WRITE_OWNER -> AclEntryPermission.WRITE_OWNER
+        FileAclPermission.SYNCHRONIZE -> AclEntryPermission.SYNCHRONIZE
+    }
+
+private fun commonAclFlag(flag: AclEntryFlag): FileAclFlag =
+    when (flag) {
+        AclEntryFlag.FILE_INHERIT -> FileAclFlag.FILE_INHERIT
+        AclEntryFlag.DIRECTORY_INHERIT -> FileAclFlag.DIRECTORY_INHERIT
+        AclEntryFlag.NO_PROPAGATE_INHERIT -> FileAclFlag.NO_PROPAGATE_INHERIT
+        AclEntryFlag.INHERIT_ONLY -> FileAclFlag.INHERIT_ONLY
+    }
+
+private fun jvmAclFlag(flag: FileAclFlag): AclEntryFlag =
+    when (flag) {
+        FileAclFlag.FILE_INHERIT -> AclEntryFlag.FILE_INHERIT
+        FileAclFlag.DIRECTORY_INHERIT -> AclEntryFlag.DIRECTORY_INHERIT
+        FileAclFlag.NO_PROPAGATE_INHERIT -> AclEntryFlag.NO_PROPAGATE_INHERIT
+        FileAclFlag.INHERIT_ONLY -> AclEntryFlag.INHERIT_ONLY
+    }
+
+private fun jvmAclType(type: FileAclEntryType): AclEntryType =
+    when (type) {
+        FileAclEntryType.ALLOW -> AclEntryType.ALLOW
+        FileAclEntryType.DENY -> AclEntryType.DENY
+        FileAclEntryType.AUDIT -> AclEntryType.AUDIT
+        FileAclEntryType.ALARM -> AclEntryType.ALARM
+    }
 
 private inline fun <T> jvmFilesystem(
     path: Path,

@@ -54,6 +54,7 @@ import platform.windows.ERROR_HANDLE_DISK_FULL
 import platform.windows.ERROR_HANDLE_EOF
 import platform.windows.ERROR_INVALID_FUNCTION
 import platform.windows.ERROR_INVALID_HANDLE
+import platform.windows.ERROR_INSUFFICIENT_BUFFER
 import platform.windows.ERROR_INVALID_PARAMETER
 import platform.windows.ERROR_LOCK_VIOLATION
 import platform.windows.ERROR_MORE_DATA
@@ -80,6 +81,7 @@ import platform.windows.FILE_MAP_WRITE
 import platform.windows.FILETIME
 import platform.windows.FILE_READ_ATTRIBUTES
 import platform.windows.FILE_WRITE_ATTRIBUTES
+import platform.windows.GetKernelObjectSecurity
 import platform.windows.FILE_SHARE_DELETE
 import platform.windows.FILE_SHARE_READ
 import platform.windows.FILE_SHARE_WRITE
@@ -126,6 +128,7 @@ import platform.windows.SetEndOfFile
 import platform.windows.SetFileInformationByHandle
 import platform.windows.SetFilePointerEx
 import platform.windows.SetFileTime
+import platform.windows.SetKernelObjectSecurity
 import platform.windows.SYSTEM_INFO
 import platform.windows.TRUNCATE_EXISTING
 import platform.windows.UnlockFileEx
@@ -134,6 +137,12 @@ import platform.windows.WIN32_FIND_DATAW
 import platform.windows.WriteFile
 import platform.windows.CREATE_ALWAYS
 import platform.windows.CREATE_NEW
+import platform.windows.DACL_SECURITY_INFORMATION
+import platform.windows.GROUP_SECURITY_INFORMATION
+import platform.windows.OWNER_SECURITY_INFORMATION
+import platform.windows.READ_CONTROL
+import platform.windows.WRITE_DAC
+import platform.windows.WRITE_OWNER
 
 fun FilesystemProvider.importReadableWindowsHandle(
     path: Path,
@@ -568,6 +577,149 @@ internal actual object PlatformFilesystem {
             val updated = applyWindowsDosAttributes(current, attributes)
             writeWindowsHandleBasicAttributes(handle, path, updated, operation = "set-dos-attributes")
         }
+    }
+
+    actual fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Direct owner updates are not yet supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-owner",
+        )
+    }
+
+    actual fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Direct group updates are not yet supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-group",
+        )
+    }
+
+    actual fun readAcl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl =
+        throw FilesystemException(
+            "ACL queries are not yet supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "get-acl",
+        )
+
+    actual fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "ACL updates are not yet supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-acl",
+        )
+    }
+
+    actual fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> =
+        throw FilesystemException(
+            "Extended attributes are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "list-extended-attributes",
+        )
+
+    actual fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? =
+        throw FilesystemException(
+            "Extended attributes are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "read-extended-attribute",
+        )
+
+    actual fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Extended attributes are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-extended-attribute",
+        )
+    }
+
+    actual fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Extended attributes are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "remove-extended-attribute",
+        )
+    }
+
+    actual fun readWindowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor =
+        withWindowsMetadataHandle(
+            path = path,
+            followSymlinks = followSymlinks,
+            desiredAccess = READ_CONTROL.toUInt(),
+            operation = "read-windows-security-descriptor",
+        ) { handle ->
+            readWindowsSecurityDescriptor(handle, path)
+        }
+
+    actual fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) {
+        withWindowsMetadataHandle(
+            path = path,
+            followSymlinks = followSymlinks,
+            desiredAccess = (WRITE_DAC.toLong() or WRITE_OWNER.toLong()).toUInt(),
+            operation = "set-windows-security-descriptor",
+        ) { handle ->
+            writeWindowsSecurityDescriptor(handle, path, descriptor)
+        }
+    }
+
+    actual fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "POSIX file flags are not supported on native Windows for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-posix-file-flags",
+        )
     }
 
     actual fun createDirectory(
@@ -2645,6 +2797,71 @@ private fun openWindowsMetadataHandle(
         throw windowsException(operation, path, GetLastError())
     }
     return handle!!
+}
+
+private val WINDOWS_BASIC_SECURITY_INFORMATION: UInt =
+    OWNER_SECURITY_INFORMATION.toUInt() or
+        GROUP_SECURITY_INFORMATION.toUInt() or
+        DACL_SECURITY_INFORMATION.toUInt()
+
+private fun readWindowsSecurityDescriptor(
+    handle: platform.windows.HANDLE,
+    path: Path,
+): WindowsSecurityDescriptor =
+    memScoped {
+        val requiredSize = alloc<platform.windows.DWORDVar>()
+        if (
+            GetKernelObjectSecurity(
+                handle,
+                WINDOWS_BASIC_SECURITY_INFORMATION,
+                null,
+                0u,
+                requiredSize.ptr,
+            ) == 0
+        ) {
+            val error = GetLastError()
+            if (error != ERROR_INSUFFICIENT_BUFFER.toUInt()) {
+                throw windowsException("read-windows-security-descriptor", path, error)
+            }
+        }
+        val byteCount = requiredSize.value.toInt()
+        if (byteCount <= 0) {
+            throw windowsException("read-windows-security-descriptor", path, ERROR_INSUFFICIENT_BUFFER.toUInt())
+        }
+        val buffer = ByteArray(byteCount)
+        val success =
+            buffer.usePinned { pinned ->
+                GetKernelObjectSecurity(
+                    handle,
+                    WINDOWS_BASIC_SECURITY_INFORMATION,
+                    pinned.addressOf(0).reinterpret(),
+                    byteCount.toUInt(),
+                    requiredSize.ptr,
+                )
+            }
+        if (success == 0) {
+            throw windowsException("read-windows-security-descriptor", path, GetLastError())
+        }
+        WindowsSecurityDescriptor(buffer.copyOf(requiredSize.value.toInt()))
+    }
+
+private fun writeWindowsSecurityDescriptor(
+    handle: platform.windows.HANDLE,
+    path: Path,
+    descriptor: WindowsSecurityDescriptor,
+) {
+    val bytes = descriptor.toByteArray()
+    val success =
+        bytes.usePinned { pinned ->
+            SetKernelObjectSecurity(
+                handle,
+                WINDOWS_BASIC_SECURITY_INFORMATION,
+                pinned.addressOf(0).reinterpret(),
+            )
+        }
+    if (success == 0) {
+        throw windowsException("set-windows-security-descriptor", path, GetLastError())
+    }
 }
 
 private fun readWindowsHandleInfo(

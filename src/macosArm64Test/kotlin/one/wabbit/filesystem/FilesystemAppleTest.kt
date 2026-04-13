@@ -13,6 +13,7 @@ import kotlin.test.assertNotNull
 import platform.posix.EBADF
 import platform.posix.EINVAL
 import platform.posix.EIO
+import platform.posix.UF_HIDDEN
 import platform.posix.stat
 import platform.posix.stat as PosixStat
 
@@ -108,6 +109,26 @@ class FilesystemAppleTest {
 
                 assertEquals(expectedCreatedAt, metadata.createdAt)
             }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun setPosixFileFlagsRoundTripsOnApple() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-apple-flags-", suffix = "")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val original = assertNotNull(Filesystem.posixFileFlags(file))
+            val updated = PosixFileFlags(original.rawBits xor UF_HIDDEN.toULong())
+
+            Filesystem.setPosixFileFlags(file, updated)
+            assertEquals(updated, Filesystem.posixFileFlags(file))
+
+            Filesystem.setPosixFileFlags(file, original)
+            assertEquals(original, Filesystem.posixFileFlags(file))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

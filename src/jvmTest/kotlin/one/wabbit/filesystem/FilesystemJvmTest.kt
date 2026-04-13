@@ -22,6 +22,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.FileOwnerAttributeView
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
@@ -30,6 +31,7 @@ import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserDefinedFileAttributeView
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -7004,6 +7006,158 @@ private class TestFailureMappedRegion(
             Filesystem.setDosAttributes(file, updated)
 
             assertEquals(updated, Filesystem.stat(file).dosAttributes)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ownerGroupAndPosixFlagHelpersReflectStatMetadata() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-metadata-helpers-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val metadata = Filesystem.stat(file, symlinkPolicy = LookupSymlinkPolicy.Follow)
+            assertEquals(metadata.owner, Filesystem.owner(file))
+            assertEquals(metadata.group, Filesystem.group(file))
+            assertEquals(metadata.posixFileFlags, Filesystem.posixFileFlags(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmOwnerAndGroupSettersCanReapplyExistingPrincipalsWhenSupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-owner-group-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            val file = Path(nioPath.toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val ownerView = Files.getFileAttributeView(nioPath, FileOwnerAttributeView::class.java)
+            val posixView = Files.getFileAttributeView(nioPath, PosixFileAttributeView::class.java)
+            val owner = Filesystem.owner(file)
+            val group = Filesystem.group(file)
+
+            if (ownerView != null && owner != null) {
+                Filesystem.setOwner(file, owner)
+                assertEquals(owner, Filesystem.owner(file))
+            }
+            if (posixView != null && group != null) {
+                Filesystem.setGroup(file, group)
+                assertEquals(group, Filesystem.group(file))
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmAclApisRoundTripWhenSupportedOtherwiseReportUnsupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-acl-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            val file = Path(nioPath.toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            if (Files.getFileAttributeView(nioPath, AclFileAttributeView::class.java) == null) {
+                val readError =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.acl(file)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, readError.code)
+                val writeError =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.setAcl(file, FileAcl.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, writeError.code)
+                return
+            }
+
+            val acl = Filesystem.acl(file)
+            Filesystem.setAcl(file, acl)
+            assertEquals(acl, Filesystem.acl(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmExtendedAttributeApisRoundTripWhenSupportedOtherwiseReportUnsupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-xattr-")
+        try {
+            val nioPath = tempDir.resolve("region.bin")
+            val file = Path(nioPath.toString())
+            val attributeName = ExtendedAttributeName.parse("user.kotlin-filesystem")
+            val expected = "payload".encodeToByteArray()
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            if (Files.getFileAttributeView(nioPath, UserDefinedFileAttributeView::class.java) == null) {
+                val listError =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.listExtendedAttributes(file)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, listError.code)
+                val readError =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.readExtendedAttribute(file, attributeName)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, readError.code)
+                val writeError =
+                    assertFailsWith<FilesystemException> {
+                        Filesystem.writeExtendedAttribute(file, attributeName, expected)
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, writeError.code)
+                return
+            }
+
+            Filesystem.writeExtendedAttribute(file, attributeName, expected)
+            assertTrue(attributeName in Filesystem.listExtendedAttributes(file))
+            assertContentEquals(expected, assertNotNull(Filesystem.readExtendedAttribute(file, attributeName)))
+
+            Filesystem.removeExtendedAttribute(file, attributeName)
+            assertNull(Filesystem.readExtendedAttribute(file, attributeName))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmWindowsSecurityDescriptorApisReportUnsupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-security-descriptor-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val readError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.windowsSecurityDescriptor(file)
+                }
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, readError.code)
+
+            val writeError =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.setWindowsSecurityDescriptor(file, WindowsSecurityDescriptor(byteArrayOf(1, 2, 3, 4)))
+                }
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, writeError.code)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun jvmPosixFileFlagsSetterReportsUnsupported() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-posix-flags-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.setPosixFileFlags(file, PosixFileFlags(1uL))
+                }
+            assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
         } finally {
             tempDir.toFile().deleteRecursively()
         }

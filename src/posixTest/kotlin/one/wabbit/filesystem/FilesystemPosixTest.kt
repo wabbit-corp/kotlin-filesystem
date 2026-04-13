@@ -1738,6 +1738,26 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun setOwnerAndGroupCanReapplyExistingPosixIdentity() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-owner-group-")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.atomicReplaceBytes(file, "metadata".encodeToByteArray())
+
+            val owner = assertNotNull(Filesystem.owner(file))
+            val group = assertNotNull(Filesystem.group(file))
+
+            Filesystem.setOwner(file, owner)
+            Filesystem.setGroup(file, group)
+
+            assertEquals(owner, Filesystem.owner(file))
+            assertEquals(group, Filesystem.group(file))
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun setTimestampsAndPermissionsUpdatePosixMetadata() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-metadata-setters-")
         try {

@@ -1294,6 +1294,66 @@ internal class PosixFilesystemDelegate(
         )
     }
 
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        val ownerId = requirePosixOwnerId(path, owner, "set-owner")
+        val rc =
+            if (followSymlinks) {
+                retryPosixIntCall {
+                    chown(
+                        path.toString(),
+                        ownerId,
+                        (-1).convert(),
+                    )
+                }
+            } else {
+                val nofollowPath = normalizeNofollowPath(path)
+                retryPosixIntCall {
+                    lchown(
+                        nofollowPath.toString(),
+                        ownerId,
+                        (-1).convert(),
+                    )
+                }
+            }
+        if (rc != 0) {
+            throw errnoException("set-owner", path, errno)
+        }
+    }
+
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        val groupId = requirePosixGroupId(path, group, "set-group")
+        val rc =
+            if (followSymlinks) {
+                retryPosixIntCall {
+                    chown(
+                        path.toString(),
+                        (-1).convert(),
+                        groupId,
+                    )
+                }
+            } else {
+                val nofollowPath = normalizeNofollowPath(path)
+                retryPosixIntCall {
+                    lchown(
+                        nofollowPath.toString(),
+                        (-1).convert(),
+                        groupId,
+                    )
+                }
+            }
+        if (rc != 0) {
+            throw errnoException("set-group", path, errno)
+        }
+    }
+
     fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes,
@@ -3871,6 +3931,52 @@ private fun validatePosixCreationAttributes(
     }
     return creationAttributes.posixPermissions
 }
+
+private fun requirePosixOwnerId(
+    path: Path,
+    owner: FileOwner,
+    operation: String,
+): platform.posix.uid_t =
+    when (val id = owner.id) {
+        is Uid -> id.value.toLong().convert()
+        null ->
+            throw FilesystemException(
+                "POSIX owner updates require a numeric uid for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = operation,
+            )
+        else ->
+            throw FilesystemException(
+                "POSIX owner updates require a uid for $path, got ${id::class.simpleName}",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = operation,
+            )
+    }
+
+private fun requirePosixGroupId(
+    path: Path,
+    group: FileGroup,
+    operation: String,
+): platform.posix.gid_t =
+    when (val id = group.id) {
+        is Gid -> id.value.toLong().convert()
+        null ->
+            throw FilesystemException(
+                "POSIX group updates require a numeric gid for $path",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = operation,
+            )
+        else ->
+            throw FilesystemException(
+                "POSIX group updates require a gid for $path, got ${id::class.simpleName}",
+                path = path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = operation,
+            )
+    }
 
 private fun createPosixTempDirectoryWithoutSuffix(
     directory: Path,

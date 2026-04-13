@@ -35,7 +35,9 @@ import platform.posix.F_PEOFPOSMODE
 import platform.posix.F_PREALLOCATE
 import platform.posix.UTIME_OMIT
 import platform.posix.errno
+import platform.posix.chflags
 import platform.posix.fcntl
+import platform.posix.lchflags
 import platform.posix.fsync
 import platform.posix.fstore_t
 import platform.posix.ftruncate
@@ -137,6 +139,139 @@ internal actual object PlatformFilesystem {
         followSymlinks: Boolean,
     ) {
         delegate.setDosAttributes(path, attributes, followSymlinks)
+    }
+
+    actual fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setOwner(path, owner, followSymlinks)
+    }
+
+    actual fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        delegate.setGroup(path, group, followSymlinks)
+    }
+
+    actual fun readAcl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl =
+        throw FilesystemException(
+            "ACL queries are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "get-acl",
+        )
+
+    actual fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "ACL updates are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-acl",
+        )
+    }
+
+    actual fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> =
+        throw FilesystemException(
+            "Extended attributes are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "list-extended-attributes",
+        )
+
+    actual fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? =
+        throw FilesystemException(
+            "Extended attributes are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "read-extended-attribute",
+        )
+
+    actual fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Extended attributes are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-extended-attribute",
+        )
+    }
+
+    actual fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Extended attributes are not yet supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "remove-extended-attribute",
+        )
+    }
+
+    actual fun readWindowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor =
+        throw FilesystemException(
+            "Windows security descriptors are not supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "read-windows-security-descriptor",
+        )
+
+    actual fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) {
+        throw FilesystemException(
+            "Windows security descriptors are not supported on this Apple backend for $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "set-windows-security-descriptor",
+        )
+    }
+
+    actual fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) {
+        val rc =
+            if (followSymlinks) {
+                retryPosixIntCall { chflags(path.toString(), flags.rawBits.toUInt()) }
+            } else {
+                val nofollowPath = normalizeNofollowPath(path)
+                retryPosixIntCall { lchflags(nofollowPath.toString(), flags.rawBits.toUInt()) }
+            }
+        if (rc != 0) {
+            throw errnoException("set-posix-file-flags", path, errno)
+        }
     }
 
     actual fun createDirectory(

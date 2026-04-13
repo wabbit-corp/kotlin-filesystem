@@ -411,9 +411,15 @@ enum class FilesystemOperation {
     REPLACE_TREE,
     REPLACE_FILE,
     SAME_FILE,
+    SET_ACL,
     SET_DOS_ATTRIBUTES,
+    SET_EXTENDED_ATTRIBUTE,
+    SET_GROUP,
+    SET_OWNER,
     SET_POSIX_PERMISSIONS,
+    SET_POSIX_FILE_FLAGS,
     SET_TIMESTAMPS,
+    SET_WINDOWS_SECURITY_DESCRIPTOR,
     SIZE,
     STAT,
     SYNC_TREE,
@@ -426,6 +432,11 @@ enum class FilesystemOperation {
     WALK,
     WINDOWS_HANDLE,
     WRITE_ALL_BYTES,
+    GET_ACL,
+    LIST_EXTENDED_ATTRIBUTES,
+    READ_EXTENDED_ATTRIBUTE,
+    READ_WINDOWS_SECURITY_DESCRIPTOR,
+    REMOVE_EXTENDED_ATTRIBUTE,
     UNMAP_VIEW_OF_FILE,
     UNKNOWN,
     ;
@@ -500,8 +511,19 @@ enum class FilesystemOperation {
                 "replace-tree" -> REPLACE_TREE
                 "replace-file" -> REPLACE_FILE
                 "same-file" -> SAME_FILE
+                "get-acl" -> GET_ACL
+                "set-acl" -> SET_ACL
+                "list-extended-attributes" -> LIST_EXTENDED_ATTRIBUTES
+                "read-extended-attribute" -> READ_EXTENDED_ATTRIBUTE
+                "set-extended-attribute" -> SET_EXTENDED_ATTRIBUTE
+                "remove-extended-attribute" -> REMOVE_EXTENDED_ATTRIBUTE
+                "read-windows-security-descriptor" -> READ_WINDOWS_SECURITY_DESCRIPTOR
+                "set-windows-security-descriptor" -> SET_WINDOWS_SECURITY_DESCRIPTOR
                 "set-dos-attributes" -> SET_DOS_ATTRIBUTES
+                "set-group" -> SET_GROUP
+                "set-owner" -> SET_OWNER
                 "set-posix-permissions" -> SET_POSIX_PERMISSIONS
+                "set-posix-file-flags" -> SET_POSIX_FILE_FLAGS
                 "set-timestamps" -> SET_TIMESTAMPS
                 "size" -> SIZE
                 "stat" -> STAT
@@ -1028,6 +1050,94 @@ data class WindowsReparseMetadata(
     val tag: Long,
     val isLinkLike: Boolean,
 )
+
+enum class AclPrincipalKind {
+    USER,
+    GROUP,
+    UNKNOWN,
+}
+
+data class AclPrincipal(
+    val name: String,
+    val kind: AclPrincipalKind? = null,
+) {
+    init {
+        require(name.isNotEmpty()) {
+            "ACL principal name must not be empty"
+        }
+    }
+}
+
+enum class FileAclEntryType {
+    ALLOW,
+    DENY,
+    AUDIT,
+    ALARM,
+}
+
+enum class FileAclPermission {
+    READ_DATA,
+    WRITE_DATA,
+    APPEND_DATA,
+    READ_NAMED_ATTRIBUTES,
+    WRITE_NAMED_ATTRIBUTES,
+    EXECUTE,
+    DELETE_CHILD,
+    READ_ATTRIBUTES,
+    WRITE_ATTRIBUTES,
+    DELETE,
+    READ_ACL,
+    WRITE_ACL,
+    WRITE_OWNER,
+    SYNCHRONIZE,
+}
+
+enum class FileAclFlag {
+    FILE_INHERIT,
+    DIRECTORY_INHERIT,
+    NO_PROPAGATE_INHERIT,
+    INHERIT_ONLY,
+}
+
+data class FileAclEntry(
+    val principal: AclPrincipal,
+    val type: FileAclEntryType,
+    val permissions: Set<FileAclPermission>,
+    val flags: Set<FileAclFlag> = emptySet(),
+)
+
+data class FileAcl(
+    val entries: List<FileAclEntry>,
+) {
+    companion object {
+        val EMPTY: FileAcl = FileAcl(emptyList())
+    }
+}
+
+@JvmInline
+value class ExtendedAttributeName private constructor(
+    private val raw: String,
+) {
+    override fun toString(): String = raw
+
+    companion object {
+        fun parse(name: String): ExtendedAttributeName {
+            require(name.isNotEmpty()) {
+                "Extended attribute name must not be empty"
+            }
+            require('\u0000' !in name) {
+                "Extended attribute name must not contain NUL characters"
+            }
+            return ExtendedAttributeName(name)
+        }
+    }
+}
+
+enum class ExtendedAttributeWriteMode {
+    UPSERT,
+    CREATE_ONLY,
+    REPLACE_ONLY,
+}
 
 enum class LinkKind {
     SYMBOLIC_LINK,
@@ -2762,6 +2872,21 @@ private fun unsupportedProviderCreationAttributes(
     )
 }
 
+private fun unsupportedProviderMetadataOperation(
+    path: Path?,
+    operationKind: FilesystemOperation,
+    operationDetail: String,
+    featureDescription: String,
+): Nothing {
+    throw FilesystemException(
+        message = "This FilesystemProvider implementation does not support $featureDescription for $operationDetail",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operationKind = operationKind,
+        operationDetail = operationDetail,
+    )
+}
+
 /**
  * Public filesystem abstraction for local or provider-backed implementations.
  *
@@ -3436,6 +3561,249 @@ interface FilesystemProvider {
         attributes: DosFileAttributes,
         followSymlinks: Boolean,
     )
+
+    @Throws(FilesystemException::class)
+    fun owner(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileOwner? = stat(path, symlinkPolicy).owner
+
+    @Throws(FilesystemException::class)
+    fun owner(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileOwner? = owner(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun group(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileGroup? = stat(path, symlinkPolicy).group
+
+    @Throws(FilesystemException::class)
+    fun group(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileGroup? = group(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun posixFileFlags(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): PosixFileFlags? = stat(path, symlinkPolicy).posixFileFlags
+
+    @Throws(FilesystemException::class)
+    fun posixFileFlags(
+        path: Path,
+        followSymlinks: Boolean,
+    ): PosixFileFlags? = posixFileFlags(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(path, FilesystemOperation.SET_OWNER, "set-owner", "owner updates")
+    }
+
+    @Throws(FilesystemException::class)
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) = setOwner(path, owner, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(path, FilesystemOperation.SET_GROUP, "set-group", "group updates")
+    }
+
+    @Throws(FilesystemException::class)
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) = setGroup(path, group, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun acl(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileAcl =
+        unsupportedProviderMetadataOperation(path, FilesystemOperation.GET_ACL, "get-acl", "ACL queries")
+
+    @Throws(FilesystemException::class)
+    fun acl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl = acl(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(path, FilesystemOperation.SET_ACL, "set-acl", "ACL updates")
+    }
+
+    @Throws(FilesystemException::class)
+    fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) = setAcl(path, acl, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun listExtendedAttributes(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): List<ExtendedAttributeName> =
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.LIST_EXTENDED_ATTRIBUTES,
+            "list-extended-attributes",
+            "extended attribute enumeration",
+        )
+
+    @Throws(FilesystemException::class)
+    fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> = listExtendedAttributes(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): ByteArray? =
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.READ_EXTENDED_ATTRIBUTE,
+            "read-extended-attribute",
+            "extended attribute reads",
+        )
+
+    @Throws(FilesystemException::class)
+    fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? = readExtendedAttribute(path, name, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode = ExtendedAttributeWriteMode.UPSERT,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+            "set-extended-attribute",
+            "extended attribute updates",
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode = ExtendedAttributeWriteMode.UPSERT,
+        followSymlinks: Boolean,
+    ) = writeExtendedAttribute(path, name, value, mode, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean = false,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE,
+            "remove-extended-attribute",
+            "extended attribute removal",
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean = false,
+        followSymlinks: Boolean,
+    ) = removeExtendedAttribute(path, name, ignoreMissing, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun windowsSecurityDescriptor(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): WindowsSecurityDescriptor =
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.READ_WINDOWS_SECURITY_DESCRIPTOR,
+            "read-windows-security-descriptor",
+            "Windows security descriptor queries",
+        )
+
+    @Throws(FilesystemException::class)
+    fun windowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor = windowsSecurityDescriptor(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.SET_WINDOWS_SECURITY_DESCRIPTOR,
+            "set-windows-security-descriptor",
+            "Windows security descriptor updates",
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) = setWindowsSecurityDescriptor(path, descriptor, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        unsupportedProviderMetadataOperation(
+            path,
+            FilesystemOperation.SET_POSIX_FILE_FLAGS,
+            "set-posix-file-flags",
+            "POSIX file-flag updates",
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) = setPosixFileFlags(path, flags, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
 
     @Throws(FilesystemException::class)
     fun createDirectory(
@@ -4566,6 +4934,258 @@ object Filesystem {
     }
 
     @Throws(FilesystemException::class)
+    fun owner(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileOwner? = stat(path, symlinkPolicy).owner
+
+    @Throws(FilesystemException::class)
+    fun owner(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileOwner? = owner(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun group(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileGroup? = stat(path, symlinkPolicy).group
+
+    @Throws(FilesystemException::class)
+    fun group(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileGroup? = group(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun posixFileFlags(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): PosixFileFlags? = stat(path, symlinkPolicy).posixFileFlags
+
+    @Throws(FilesystemException::class)
+    fun posixFileFlags(
+        path: Path,
+        followSymlinks: Boolean,
+    ): PosixFileFlags? = posixFileFlags(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.setOwner(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-owner"),
+            owner,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) = setOwner(path, owner, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.setGroup(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-group"),
+            group,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) = setGroup(path, group, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun acl(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): FileAcl =
+        PlatformFilesystem.readAcl(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "get-acl"),
+            symlinkPolicy.followsFinalComponent,
+        )
+
+    @Throws(FilesystemException::class)
+    fun acl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl = acl(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.setAcl(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-acl"),
+            acl,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) = setAcl(path, acl, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun listExtendedAttributes(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): List<ExtendedAttributeName> =
+        PlatformFilesystem.listExtendedAttributes(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "list-extended-attributes"),
+            symlinkPolicy.followsFinalComponent,
+        )
+
+    @Throws(FilesystemException::class)
+    fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> = listExtendedAttributes(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): ByteArray? =
+        PlatformFilesystem.readExtendedAttribute(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "read-extended-attribute"),
+            name,
+            symlinkPolicy.followsFinalComponent,
+        )
+
+    @Throws(FilesystemException::class)
+    fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? = readExtendedAttribute(path, name, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode = ExtendedAttributeWriteMode.UPSERT,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.writeExtendedAttribute(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-extended-attribute"),
+            name,
+            value,
+            mode,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode = ExtendedAttributeWriteMode.UPSERT,
+        followSymlinks: Boolean,
+    ) = writeExtendedAttribute(path, name, value, mode, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean = false,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.removeExtendedAttribute(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "remove-extended-attribute"),
+            name,
+            ignoreMissing,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean = false,
+        followSymlinks: Boolean,
+    ) = removeExtendedAttribute(path, name, ignoreMissing, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun windowsSecurityDescriptor(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ): WindowsSecurityDescriptor =
+        PlatformFilesystem.readWindowsSecurityDescriptor(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "read-windows-security-descriptor"),
+            symlinkPolicy.followsFinalComponent,
+        )
+
+    @Throws(FilesystemException::class)
+    fun windowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor = windowsSecurityDescriptor(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.setWindowsSecurityDescriptor(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-windows-security-descriptor"),
+            descriptor,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) = setWindowsSecurityDescriptor(path, descriptor, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    ) {
+        PlatformFilesystem.setPosixFileFlags(
+            preparedPathForPathApi(path, symlinkPolicy, operation = "set-posix-file-flags"),
+            flags,
+            symlinkPolicy.followsFinalComponent,
+        )
+    }
+
+    @Throws(FilesystemException::class)
+    fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) = setPosixFileFlags(path, flags, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
     fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
@@ -5428,6 +6048,166 @@ object LocalFileSystem : FilesystemProvider {
         followSymlinks: Boolean,
     ) {
         Filesystem.setDosAttributes(path, attributes, followSymlinks)
+    }
+
+    override fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.setOwner(path, owner, symlinkPolicy)
+    }
+
+    override fun setOwner(
+        path: Path,
+        owner: FileOwner,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setOwner(path, owner, followSymlinks)
+    }
+
+    override fun setGroup(
+        path: Path,
+        group: FileGroup,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.setGroup(path, group, symlinkPolicy)
+    }
+
+    override fun setGroup(
+        path: Path,
+        group: FileGroup,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setGroup(path, group, followSymlinks)
+    }
+
+    override fun acl(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ): FileAcl = Filesystem.acl(path, symlinkPolicy)
+
+    override fun acl(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileAcl = Filesystem.acl(path, followSymlinks)
+
+    override fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.setAcl(path, acl, symlinkPolicy)
+    }
+
+    override fun setAcl(
+        path: Path,
+        acl: FileAcl,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setAcl(path, acl, followSymlinks)
+    }
+
+    override fun listExtendedAttributes(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ): List<ExtendedAttributeName> = Filesystem.listExtendedAttributes(path, symlinkPolicy)
+
+    override fun listExtendedAttributes(
+        path: Path,
+        followSymlinks: Boolean,
+    ): List<ExtendedAttributeName> = Filesystem.listExtendedAttributes(path, followSymlinks)
+
+    override fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ): ByteArray? = Filesystem.readExtendedAttribute(path, name, symlinkPolicy)
+
+    override fun readExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        followSymlinks: Boolean,
+    ): ByteArray? = Filesystem.readExtendedAttribute(path, name, followSymlinks)
+
+    override fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.writeExtendedAttribute(path, name, value, mode, symlinkPolicy)
+    }
+
+    override fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.writeExtendedAttribute(path, name, value, mode, followSymlinks)
+    }
+
+    override fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.removeExtendedAttribute(path, name, ignoreMissing, symlinkPolicy)
+    }
+
+    override fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.removeExtendedAttribute(path, name, ignoreMissing, followSymlinks)
+    }
+
+    override fun windowsSecurityDescriptor(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ): WindowsSecurityDescriptor = Filesystem.windowsSecurityDescriptor(path, symlinkPolicy)
+
+    override fun windowsSecurityDescriptor(
+        path: Path,
+        followSymlinks: Boolean,
+    ): WindowsSecurityDescriptor = Filesystem.windowsSecurityDescriptor(path, followSymlinks)
+
+    override fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.setWindowsSecurityDescriptor(path, descriptor, symlinkPolicy)
+    }
+
+    override fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setWindowsSecurityDescriptor(path, descriptor, followSymlinks)
+    }
+
+    override fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        symlinkPolicy: LookupSymlinkPolicy,
+    ) {
+        Filesystem.setPosixFileFlags(path, flags, symlinkPolicy)
+    }
+
+    override fun setPosixFileFlags(
+        path: Path,
+        flags: PosixFileFlags,
+        followSymlinks: Boolean,
+    ) {
+        Filesystem.setPosixFileFlags(path, flags, followSymlinks)
     }
 
     override fun createDirectory(
@@ -8191,6 +8971,43 @@ internal expect object PlatformFilesystem {
     fun setPosixPermissions(path: Path, permissions: PosixPermissions, followSymlinks: Boolean)
 
     fun setDosAttributes(path: Path, attributes: DosFileAttributes, followSymlinks: Boolean)
+
+    fun setOwner(path: Path, owner: FileOwner, followSymlinks: Boolean)
+
+    fun setGroup(path: Path, group: FileGroup, followSymlinks: Boolean)
+
+    fun readAcl(path: Path, followSymlinks: Boolean): FileAcl
+
+    fun setAcl(path: Path, acl: FileAcl, followSymlinks: Boolean)
+
+    fun listExtendedAttributes(path: Path, followSymlinks: Boolean): List<ExtendedAttributeName>
+
+    fun readExtendedAttribute(path: Path, name: ExtendedAttributeName, followSymlinks: Boolean): ByteArray?
+
+    fun writeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        value: ByteArray,
+        mode: ExtendedAttributeWriteMode,
+        followSymlinks: Boolean,
+    )
+
+    fun removeExtendedAttribute(
+        path: Path,
+        name: ExtendedAttributeName,
+        ignoreMissing: Boolean,
+        followSymlinks: Boolean,
+    )
+
+    fun readWindowsSecurityDescriptor(path: Path, followSymlinks: Boolean): WindowsSecurityDescriptor
+
+    fun setWindowsSecurityDescriptor(
+        path: Path,
+        descriptor: WindowsSecurityDescriptor,
+        followSymlinks: Boolean,
+    )
+
+    fun setPosixFileFlags(path: Path, flags: PosixFileFlags, followSymlinks: Boolean)
 
     fun createDirectory(path: Path, creationAttributes: CreationAttributes)
 
