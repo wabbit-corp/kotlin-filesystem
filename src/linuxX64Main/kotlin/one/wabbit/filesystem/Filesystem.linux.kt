@@ -365,7 +365,7 @@ internal actual object PlatformFilesystem {
     internal fun statPosixRaw(
         path: PosixRawPath,
         followSymlinks: Boolean,
-    ): FileMetadata = delegate.statRaw(path, followSymlinks)
+    ): PosixRawFileMetadata = delegate.statRaw(path, followSymlinks)
 
     internal fun readPosixRawLink(path: PosixRawPath): PosixRawPath = delegate.readRawLink(path)
 }
@@ -404,7 +404,7 @@ internal actual fun platformOpenPosixRaw(
 internal actual fun platformStatPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean,
-): FileMetadata = PlatformFilesystem.statPosixRaw(path, followSymlinks)
+): PosixRawFileMetadata = PlatformFilesystem.statPosixRaw(path, followSymlinks)
 
 internal actual fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath =
     PlatformFilesystem.readPosixRawLink(path)

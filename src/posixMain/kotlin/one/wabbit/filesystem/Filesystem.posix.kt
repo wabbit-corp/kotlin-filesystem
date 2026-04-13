@@ -35,6 +35,7 @@ import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
+import kotlin.time.Instant
 import platform.posix.EACCES
 import platform.posix.EAGAIN
 import platform.posix.EEXIST
@@ -507,6 +508,7 @@ interface PosixRawDirectoryHandle {
 
     fun readRawLink(name: PosixRawName): PosixRawPath
 
+    @Throws(FilesystemException::class)
     fun close()
 }
 
@@ -531,6 +533,13 @@ private fun PosixRawDirectoryHandle.requirePosixDirectoryHandle(): PosixDirector
             operationKind = FilesystemOperation.OPEN_POSIX_DIRECTORY,
             operationDetail = "open-posix-directory",
         )
+
+inline fun <T : PosixRawDirectoryHandle, R> T.use(block: (T) -> R): R =
+    try {
+        block(this)
+    } finally {
+        close()
+    }
 
 fun FilesystemProvider.importPosixReadableFileDescriptor(
     path: Path,
@@ -632,6 +641,9 @@ internal fun DirectoryHandle.requirePosixDirectoryDescriptor(): Int =
             )
     }
 
+internal fun PosixRawDirectoryHandle.requirePosixDirectoryDescriptor(): Int =
+    requirePosixDirectoryHandle().fd
+
 private fun posixFileDescriptorOf(handle: OpenFileHandle): Int? =
     when (handle) {
         is PosixDescriptorHandle -> handle.fd
@@ -664,7 +676,7 @@ fun Filesystem.openPosixRawDirectory(
 fun FilesystemProvider.statPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean = true,
-): FileMetadata {
+): PosixRawFileMetadata {
     requireLocalPosixRawSupport(path, "stat-posix-raw")
     return platformStatPosixRaw(path, followSymlinks)
 }
@@ -672,7 +684,7 @@ fun FilesystemProvider.statPosixRaw(
 fun Filesystem.statPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean = true,
-): FileMetadata = platformStatPosixRaw(path, followSymlinks)
+): PosixRawFileMetadata = platformStatPosixRaw(path, followSymlinks)
 
 fun FilesystemProvider.existsPosixRaw(
     path: PosixRawPath,
@@ -844,7 +856,7 @@ internal expect fun platformOpenPosixRaw(
 internal expect fun platformStatPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean,
-): FileMetadata
+): PosixRawFileMetadata
 
 internal expect fun platformReadPosixRawLink(path: PosixRawPath): PosixRawPath
 
@@ -940,7 +952,7 @@ internal class PosixFilesystemDelegate(
             if (
                 !followSymlinks &&
                 isPosixDirectorySymlinkRejection(displayPath, err) {
-                    platformStatPosixRaw(syscallPath, followSymlinks = false)
+                    platformStatPosixRaw(syscallPath, followSymlinks = false).toDisplayMetadata()
                 }
             ) {
                 throw FilesystemException(
@@ -1163,7 +1175,7 @@ internal class PosixFilesystemDelegate(
     fun statRaw(
         path: PosixRawPath,
         followSymlinks: Boolean,
-    ): FileMetadata =
+    ): PosixRawFileMetadata =
         memScoped {
             val syscallPath = if (followSymlinks) path else normalizeNofollowRawPath(path)
             val displayPath = Path(syscallPath.toString())
@@ -1183,12 +1195,12 @@ internal class PosixFilesystemDelegate(
             if (rc != 0) {
                 val err = errno
                 if (err == ENOENT || err == ENOTDIR) {
-                    return@memScoped FileMetadata.missing(displayPath)
+                    return@memScoped PosixRawFileMetadata.missing(syscallPath)
                 }
                 throw errnoException("stat", displayPath, err)
             }
 
-            metadataFromStat(displayPath, info, followSymlinks)
+            metadataFromStat(displayPath, info, followSymlinks).toPosixRawFileMetadata(syscallPath)
         }
 
     fun sameFile(
@@ -1660,16 +1672,16 @@ internal class PosixDirectoryHandle(
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
     override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
-) : PosixRawDirectoryHandle {
+) : DirectoryHandle, PosixRawDirectoryHandle {
     override val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.ANCHORED
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
-        listRawEntriesEach { visitor(it.entry) }
+        listRawEntriesEach { visitor(it.toDisplayDirectoryEntry()) }
     }
 
     override fun listEach(visitor: (EntryName) -> Unit) {
-        listRawEntriesEach { visitor(it.entry.name) }
+        listRawEntriesEach { visitor(it.toDisplayDirectoryEntry().name) }
     }
 
     override fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit) {
@@ -1702,7 +1714,7 @@ internal class PosixDirectoryHandle(
                     }
                     throw errnoException("list", path, err)
                 }
-                val entryName = posixRawDirectoryEntry(path, rawPath, entry)
+                val entryName = posixRawDirectoryEntry(rawPath, entry)
                 if (entryName != null) {
                     visitor(entryName)
                 }
@@ -1715,12 +1727,12 @@ internal class PosixDirectoryHandle(
     override fun stat(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy,
-    ): FileMetadata = stat(posixRawNameOf(name), symlinkPolicy)
+    ): FileMetadata = stat(posixRawNameOf(name), symlinkPolicy).toDisplayMetadata()
 
     override fun stat(
         name: PosixRawName,
         symlinkPolicy: SymlinkPolicy,
-    ): FileMetadata {
+    ): PosixRawFileMetadata {
         requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
@@ -1732,11 +1744,11 @@ internal class PosixDirectoryHandle(
             if (rc != 0) {
                 val err = errno
                 if (err == ENOENT || err == ENOTDIR) {
-                    return@memScoped FileMetadata.missing(childPath)
+                    return@memScoped PosixRawFileMetadata.missing(rawPath.resolve(name))
                 }
                 throw errnoException("stat", childPath, err)
             }
-            metadataFromStat(childPath, info, symlinkPolicy.followsFinalComponent)
+            metadataFromStat(childPath, info, symlinkPolicy.followsFinalComponent).toPosixRawFileMetadata(rawPath.resolve(name))
         }
     }
 
@@ -1803,7 +1815,7 @@ internal class PosixDirectoryHandle(
     override fun openDirectory(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy,
-    ): DirectoryHandle = openDirectory(posixRawNameOf(name), symlinkPolicy)
+    ): DirectoryHandle = openDirectory(posixRawNameOf(name), symlinkPolicy).requirePosixDirectoryHandle()
 
     override fun openDirectory(
         name: PosixRawName,
@@ -1825,7 +1837,7 @@ internal class PosixDirectoryHandle(
             if (
                 !symlinkPolicy.followsFinalComponent &&
                 isPosixDirectorySymlinkRejection(childPath, err) {
-                    stat(name, SymlinkPolicy.NoFollowFinal)
+                    stat(name, SymlinkPolicy.NoFollowFinal).toDisplayMetadata()
                 }
             ) {
                 throw FilesystemException(
@@ -3147,6 +3159,27 @@ private fun posixHandleIdentity(
         metadataFromStat(path, info, true).fileIdentity
     }
 
+private fun FileMetadata.toPosixRawFileMetadata(rawPath: PosixRawPath): PosixRawFileMetadata =
+    PosixRawFileMetadata(
+        rawPath = rawPath,
+        type = type,
+        size = size,
+        fileIdentity = fileIdentity,
+        allocation = allocation,
+        createdAt = createdAt,
+        modifiedAt = modifiedAt,
+        accessedAt = accessedAt,
+        changedAt = changedAt,
+        permissions = permissions,
+        dosAttributes = dosAttributes,
+        owner = owner,
+        group = group,
+        linkCount = linkCount,
+        posixFileFlags = posixFileFlags,
+        windowsReparseMetadata = windowsReparseMetadata,
+        windowsReparseTag = windowsReparseTag,
+    )
+
 private fun posixRawNameOf(name: EntryName): PosixRawName = PosixRawName.utf8(name.toString())
 
 private fun normalizeNofollowRawPath(path: PosixRawPath): PosixRawPath {
@@ -3277,7 +3310,6 @@ private fun readPosixDirentNameBytes(entry: CPointer<platform.posix.dirent>): By
 }
 
 private fun posixRawDirectoryEntry(
-    directory: Path,
     rawDirectory: PosixRawPath,
     entry: CPointer<platform.posix.dirent>,
 ): PosixRawDirectoryEntry? {
@@ -3286,16 +3318,10 @@ private fun posixRawDirectoryEntry(
         return null
     }
     val rawName = PosixRawName.of(nameBytes)
-    val entryName = EntryName.parse(rawName.toString())
     return PosixRawDirectoryEntry(
-        entry =
-            DirectoryEntry(
-                name = entryName,
-                typeHint = posixDirentTypeHint(entry),
-                path = directoryEntryPath(directory, entryName),
-            ),
         rawName = rawName,
         rawPath = rawDirectory.resolve(rawName),
+        typeHint = posixDirentTypeHint(entry),
     )
 }
 

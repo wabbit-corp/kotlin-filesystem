@@ -118,6 +118,66 @@ class PosixRawDirectoryHandleTest {
     }
 
     @Test
+    fun rawDirectoryEntriesExposeLosslessRawAndOptionalUtf8Views() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-views-", suffix = "")
+        try {
+            Filesystem.openPosixRawDirectory(tempDir).use { directory ->
+                val rawName = testRawName()
+                directory.openWriteOnly(rawName, create = true).use { handle ->
+                    handle.writeFullyAt(0L, "raw-entry".encodeToByteArray())
+                }
+
+                val entry = assertNotNull(directory.listRawEntries().singleOrNull())
+                assertEquals(rawName, entry.rawName)
+                assertEquals(directory.rawPath.resolve(rawName), entry.rawPath)
+                assertEquals(rawName.utf8OrNull(), entry.utf8NameOrNull)
+                assertEquals(directory.rawPath.resolve(rawName).utf8OrNull(), entry.utf8PathOrNull)
+                assertEquals(rawName.toString(), entry.displayName)
+                assertEquals(directory.rawPath.resolve(rawName).toString(), entry.displayPath)
+
+                if (usesIllFormedUtf8TestBytes()) {
+                    assertNull(entry.toUtf8DirectoryEntryOrNull())
+                } else {
+                    assertEquals(rawName.toString(), assertNotNull(entry.toUtf8DirectoryEntryOrNull()).name.toString())
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun rawStatMetadataRetainsRawPathInsteadOfSyntheticPath() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-stat-", suffix = "")
+        try {
+            Filesystem.openPosixRawDirectory(tempDir).use { directory ->
+                val rawName = testRawName()
+                val rawPath = directory.rawPath.resolve(rawName)
+                val payload = "raw-stat".encodeToByteArray()
+
+                directory.openReadWrite(rawName, create = true).use { handle ->
+                    handle.writeFullyAt(0L, payload)
+                    handle.truncate(payload.size.toLong())
+                }
+
+                val handleMetadata = directory.stat(rawName)
+                assertEquals(rawPath, handleMetadata.rawPath)
+                assertEquals(rawPath.utf8OrNull(), handleMetadata.utf8PathOrNull)
+                assertEquals(rawPath.toString(), handleMetadata.displayPath)
+                assertTrue(handleMetadata.isRegularFile)
+                assertEquals(payload.size.toLong(), handleMetadata.size)
+
+                val topLevelMetadata = Filesystem.statPosixRaw(rawPath)
+                assertEquals(rawPath, topLevelMetadata.rawPath)
+                assertEquals(handleMetadata, topLevelMetadata)
+                assertEquals(rawPath.toString(), topLevelMetadata.toDisplayMetadata().path.toString())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun rawDirectoryHandleReadsRawSymlinkTargets() {
         val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-link-", suffix = "")
         try {
