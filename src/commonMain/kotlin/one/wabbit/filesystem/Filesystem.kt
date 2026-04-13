@@ -1506,6 +1506,13 @@ data class TraversalOptions(
     ) : this(symlinkPolicy = symlinkPolicy(followSymlinks), maxDepth = maxDepth)
 }
 
+/**
+ * Recursive deletion treats followed directory symlinks conservatively.
+ *
+ * When [recursive] is true and [traversal.symlinkPolicy] is [SymlinkPolicy.Follow], deletion will
+ * refuse directory symlinks rather than partially deleting the referent tree through the link path.
+ * Delete the link with [SymlinkPolicy.NoFollowFinal], or resolve the referent path explicitly.
+ */
 data class DeleteOptions(
     val recursive: Boolean = false,
     val ignoreMissing: Boolean = true,
@@ -8655,6 +8662,7 @@ private fun deleteImpl(
         }
 
     if (options.recursive && targetMetadataFollowed.isDirectory) {
+        validateRecursiveDeleteTraversal(targetPath, options)
         val visitedDirectories =
             if (options.traversal.followSymlinks) {
                 HashSet<FileIdentity>()
@@ -8678,6 +8686,12 @@ private fun deleteImpl(
                 }
 
             if (!entered && currentMetadataFollowed.isDirectory) {
+                rejectRecursiveDeleteDirectorySymlinkTraversal(
+                    path = current,
+                    noFollowMetadata = currentMetadataNoFollow,
+                    followedMetadata = currentMetadataFollowed,
+                    options = options,
+                )
                 if (visitedDirectories != null) {
                     val identity = currentMetadataFollowed.fileIdentity
                     if (identity != null && !visitedDirectories.add(identity)) {
@@ -8698,6 +8712,66 @@ private fun deleteImpl(
     }
 
     PlatformFilesystem.deleteLeaf(targetPath, ignoreMissing = false)
+}
+
+private fun validateRecursiveDeleteTraversal(
+    targetPath: Path,
+    options: DeleteOptions,
+) {
+    if (!options.recursive || !options.traversal.followSymlinks) {
+        return
+    }
+    val visitedDirectories = HashSet<FileIdentity>()
+    val pending = ArrayDeque<Path>()
+    pending.addLast(targetPath)
+
+    while (pending.isNotEmpty()) {
+        val current = pending.removeLast()
+        val currentMetadataNoFollow = Filesystem.stat(current, followSymlinks = false)
+        if (!currentMetadataNoFollow.exists) {
+            continue
+        }
+        val currentMetadataFollowed = Filesystem.stat(current, followSymlinks = true)
+        rejectRecursiveDeleteDirectorySymlinkTraversal(
+            path = current,
+            noFollowMetadata = currentMetadataNoFollow,
+            followedMetadata = currentMetadataFollowed,
+            options = options,
+        )
+        if (!currentMetadataFollowed.isDirectory) {
+            continue
+        }
+        val identity = currentMetadataFollowed.fileIdentity
+        if (identity != null && !visitedDirectories.add(identity)) {
+            continue
+        }
+        Filesystem.listEach(current, ListOptions(options.traversal.symlinkPolicy)) { child ->
+            pending.addLast(child)
+        }
+    }
+}
+
+private fun rejectRecursiveDeleteDirectorySymlinkTraversal(
+    path: Path,
+    noFollowMetadata: FileMetadata,
+    followedMetadata: FileMetadata,
+    options: DeleteOptions,
+) {
+    if (!options.recursive || !options.traversal.followSymlinks) {
+        return
+    }
+    if (!noFollowMetadata.isSymbolicLink || !followedMetadata.isDirectory) {
+        return
+    }
+    throw FilesystemException(
+        message =
+            "Recursive delete with SymlinkPolicy.Follow refuses directory symlink: $path. " +
+                "Delete the link with SymlinkPolicy.NoFollowFinal or target the referent directory explicitly.",
+        path = path,
+        code = FilesystemErrorCode.INVALID_ARGUMENT,
+        operationKind = FilesystemOperation.DELETE,
+        operationDetail = "delete",
+    )
 }
 
 private fun validateRecursiveDeleteTarget(

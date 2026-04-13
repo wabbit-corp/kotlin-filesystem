@@ -2416,12 +2416,10 @@ class FilesystemJvmTest {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-dangling-child-")
         try {
             val targetDir = tempDir.resolve("region-target")
-            val link = tempDir.resolve("region-link")
             val danglingTarget = targetDir.resolve("missing-child.dat")
             val danglingChild = targetDir.resolve("dangling-child.dat")
             Files.createDirectories(targetDir)
             try {
-                Files.createSymbolicLink(link, targetDir.fileName)
                 Files.createSymbolicLink(danglingChild, danglingTarget.fileName)
             } catch (_: UnsupportedOperationException) {
                 return
@@ -2432,7 +2430,7 @@ class FilesystemJvmTest {
             }
 
             Filesystem.delete(
-                Path(link.toString()),
+                Path(targetDir.toString()),
                 DeleteOptions(
                     recursive = true,
                     ignoreMissing = false,
@@ -2440,9 +2438,94 @@ class FilesystemJvmTest {
                 ),
             )
 
-            assertTrue(Files.isDirectory(targetDir))
             assertFalse(Files.exists(danglingChild, LinkOption.NOFOLLOW_LINKS))
-            assertFalse(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recursiveDeleteWithFollowSymlinksRejectsDirectorySymlinkRoots() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-follow-root-dir-link-")
+        try {
+            val targetDir = tempDir.resolve("region-target")
+            val targetFile = targetDir.resolve("r.0.0.mca")
+            val link = tempDir.resolve("region-link")
+            Files.createDirectories(targetDir)
+            Files.writeString(targetFile, "target-child")
+            try {
+                Files.createSymbolicLink(link, targetDir.fileName)
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.delete(
+                        Path(link.toString()),
+                        DeleteOptions(
+                            recursive = true,
+                            ignoreMissing = false,
+                            traversal = TraversalOptions(followSymlinks = true),
+                        ),
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertTrue(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
+            assertTrue(Files.isDirectory(targetDir))
+            assertTrue(Files.exists(targetFile))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recursiveDeleteWithFollowSymlinksRejectsDirectorySymlinkChildren() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-follow-child-dir-link-")
+        try {
+            val rootDir = tempDir.resolve("root")
+            val siblingFile = rootDir.resolve("sibling.txt")
+            val sharedDir = tempDir.resolve("shared")
+            val sharedFile = sharedDir.resolve("shared.txt")
+            val childLink = rootDir.resolve("linked-dir")
+            Files.createDirectories(rootDir)
+            Files.createDirectories(sharedDir)
+            Files.writeString(siblingFile, "root")
+            Files.writeString(sharedFile, "shared")
+            try {
+                Files.createSymbolicLink(childLink, rootDir.relativize(sharedDir))
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            } catch (_: SecurityException) {
+                return
+            }
+
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.delete(
+                        Path(rootDir.toString()),
+                        DeleteOptions(
+                            recursive = true,
+                            ignoreMissing = false,
+                            traversal = TraversalOptions(followSymlinks = true),
+                        ),
+                    )
+                }
+
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
+            assertTrue(Files.isDirectory(rootDir))
+            assertTrue(Files.exists(siblingFile))
+            assertTrue(Files.exists(childLink, LinkOption.NOFOLLOW_LINKS))
+            assertTrue(Files.isDirectory(sharedDir))
+            assertTrue(Files.exists(sharedFile))
         } finally {
             tempDir.toFile().deleteRecursively()
         }

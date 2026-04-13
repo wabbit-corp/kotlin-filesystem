@@ -1259,7 +1259,7 @@ class FilesystemPosixTest {
     }
 
     @Test
-    fun recursiveDeleteCanFollowDirectorySymlinksWhenRequested() {
+    fun recursiveDeleteRejectsDirectorySymlinkRootsWhenFollowIsRequested() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-follow-delete-")
         try {
             val targetDir = childOf(tempDir, "region-target")
@@ -1269,18 +1269,22 @@ class FilesystemPosixTest {
             Filesystem.atomicReplaceBytes(targetFile, "target-child".encodeToByteArray())
             check(symlink(targetDir.toString(), link.toString()) == 0) { "symlink creation failed for $link" }
 
-            Filesystem.delete(
-                link,
-                DeleteOptions(
-                    recursive = true,
-                    ignoreMissing = false,
-                    traversal = TraversalOptions(followSymlinks = true),
-                ),
-            )
+            val error =
+                assertFailsWith<FilesystemException> {
+                    Filesystem.delete(
+                        link,
+                        DeleteOptions(
+                            recursive = true,
+                            ignoreMissing = false,
+                            traversal = TraversalOptions(followSymlinks = true),
+                        ),
+                    )
+                }
 
+            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
             assertTrue(Filesystem.stat(targetDir).isDirectory)
-            assertEquals(EntryType.MISSING, Filesystem.stat(targetFile).type)
-            assertEquals(EntryType.MISSING, Filesystem.stat(link, followSymlinks = false).type)
+            assertTrue(Filesystem.stat(targetFile).isRegularFile)
+            assertTrue(Filesystem.stat(link, followSymlinks = false).isSymbolicLink)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
