@@ -2302,7 +2302,7 @@ private fun jvmFastCopyFileToOpenHandle(
     val targetChannel = jvmFileChannelOf(targetHandle) ?: return null
     var copied = 0L
     return try {
-        jvmFilesystem(source, "copy-fast") {
+        jvmFilesystem(source, "copy-fast", operationKind = FilesystemOperation.COPY_FAST) {
             while (true) {
                 val remaining = sourceChannel.size() - copied
                 if (remaining <= 0L) {
@@ -2318,7 +2318,13 @@ private fun jvmFastCopyFileToOpenHandle(
             CopyResult(bytesCopied = copied, method = CopyMethod.FAST_COPY)
         }
     } catch (e: Exception) {
-        throw jvmFilesystemException("copy-fast", source, e, targetPath = target)
+        throw jvmFilesystemException(
+            "copy-fast",
+            source,
+            e,
+            targetPath = target,
+            operationKind = FilesystemOperation.COPY_FAST,
+        )
     }
 }
 
@@ -2599,6 +2605,7 @@ internal val ANDROID_FILESYSTEM_CAPABILITIES = androidJvmFilesystemCapabilities(
 private inline fun <T> jvmFilesystem(
     path: Path,
     operation: String,
+    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
     block: () -> T,
 ): T =
     try {
@@ -2606,7 +2613,7 @@ private inline fun <T> jvmFilesystem(
     } catch (e: FilesystemException) {
         throw e
     } catch (e: Exception) {
-        throw jvmFilesystemException(operation, path, e)
+        throw jvmFilesystemException(operation, path, e, operationKind = operationKind)
     }
 
 private fun jvmFilesystemException(
@@ -2614,6 +2621,7 @@ private fun jvmFilesystemException(
     path: Path,
     cause: Exception,
     targetPath: Path? = null,
+    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
 ): FilesystemException {
     val code = jvmFilesystemErrorCode(cause)
 
@@ -2629,7 +2637,8 @@ private fun jvmFilesystemException(
         path = path,
         targetPath = targetPath,
         code = code,
-        operation = operation,
+        operationKind = operationKind,
+        operationDetail = operation,
         platformError = FilesystemPlatformError.JvmExceptionType(cause.javaClass.name),
         cause = cause,
     )

@@ -345,7 +345,8 @@ fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
             "Directory handle is not backed by a POSIX raw-name implementation: $path",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
-            operation = "open-posix-raw-directory",
+            operationKind = FilesystemOperation.OPEN_POSIX_RAW_DIRECTORY,
+            operationDetail = "open-posix-raw-directory",
         )
 
 private fun PosixRawDirectoryHandle.requirePosixDirectoryHandle(): PosixDirectoryHandle =
@@ -354,7 +355,8 @@ private fun PosixRawDirectoryHandle.requirePosixDirectoryHandle(): PosixDirector
             "Directory handle is not backed by a POSIX directory descriptor: $path",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
-            operation = "open-posix-directory",
+            operationKind = FilesystemOperation.OPEN_POSIX_DIRECTORY,
+            operationDetail = "open-posix-directory",
         )
 
 fun FilesystemProvider.importPosixReadableFileDescriptor(
@@ -3279,6 +3281,7 @@ internal fun errnoException(
     path: Path,
     explicitErrno: Int = errno,
     targetPath: Path? = null,
+    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
 ): FilesystemException {
     val message = strerror(explicitErrno)?.toKString() ?: "errno=$explicitErrno"
     val subject =
@@ -3292,7 +3295,8 @@ internal fun errnoException(
         path = path,
         targetPath = targetPath,
         code = filesystemErrorCodeForErrno(explicitErrno),
-        operation = operation,
+        operationKind = operationKind,
+        operationDetail = operation,
         platformError = FilesystemPlatformError.PosixErrno(explicitErrno),
     )
 }

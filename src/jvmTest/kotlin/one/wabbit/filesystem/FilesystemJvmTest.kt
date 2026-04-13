@@ -132,6 +132,37 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun filesystemExceptionCarriesTypedOperationKindSeparatelyFromDetail() {
+        val typed =
+            FilesystemException(
+                "copy-fast failed",
+                path = Path("/tmp/source"),
+                targetPath = Path("/tmp/target"),
+                code = FilesystemErrorCode.IO,
+                operationKind = FilesystemOperation.COPY_FAST,
+                operationDetail = "copy-fast",
+            )
+
+        assertEquals(FilesystemOperation.COPY_FAST, typed.operationKind)
+        assertEquals("copy-fast", typed.operationDetail)
+        @Suppress("DEPRECATION")
+        assertEquals("copy-fast", typed.operation)
+
+        @Suppress("DEPRECATION")
+        val legacy =
+            FilesystemException(
+                "copy-fast failed",
+                path = Path("/tmp/source"),
+                targetPath = Path("/tmp/target"),
+                code = FilesystemErrorCode.IO,
+                operation = "copy-fast",
+            )
+
+        assertEquals(FilesystemOperation.COPY_FAST, legacy.operationKind)
+        assertEquals("copy-fast", legacy.operationDetail)
+    }
+
+    @Test
     fun positionalIoUsesLongOffsetsAndTruncate() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-io-")
         try {

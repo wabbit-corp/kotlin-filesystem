@@ -327,7 +327,14 @@ private fun appleFastCopyFileToOpenHandle(
             targetHandle.truncate(0L)
             null
         }
-        else -> throw errnoException("copy-fast", source, error, targetPath = target)
+        else ->
+            throw errnoException(
+                "copy-fast",
+                source,
+                error,
+                targetPath = target,
+                operationKind = FilesystemOperation.COPY_FAST,
+            )
     }
 }
 

@@ -1056,7 +1056,8 @@ private fun linuxMaterializeUnnamedTempFile(
         "Failed to materialize unnamed temp file under $directory after $LINUX_TMPFILE_LINK_ATTEMPTS attempts",
         path = directory,
         code = FilesystemErrorCode.IO,
-        operation = "atomic-replace-publish",
+        operationKind = FilesystemOperation.ATOMIC_REPLACE_PUBLISH,
+        operationDetail = "atomic-replace-publish",
     )
 }
 
@@ -1097,7 +1098,13 @@ private fun linuxLinkUnnamedTempViaEmptyPath(
     return when (val error = errno) {
         EEXIST -> false
         EPERM, EACCES, EINVAL, ENOENT -> false
-        else -> throw errnoException("atomic-replace-publish", candidate, error)
+        else ->
+            throw errnoException(
+                "atomic-replace-publish",
+                candidate,
+                error,
+                operationKind = FilesystemOperation.ATOMIC_REPLACE_PUBLISH,
+            )
     }
 }
 
@@ -1128,7 +1135,14 @@ private fun linuxLinkUnnamedTempViaProcFd(
 
     return when (val error = errno) {
         EEXIST -> false
-        else -> throw errnoException("atomic-replace-publish", Path(sourcePath), error, targetPath = candidate)
+        else ->
+            throw errnoException(
+                "atomic-replace-publish",
+                Path(sourcePath),
+                error,
+                targetPath = candidate,
+                operationKind = FilesystemOperation.ATOMIC_REPLACE_PUBLISH,
+            )
     }
 }
 
@@ -1169,7 +1183,12 @@ private fun linuxFillRandom(bytes: ByteArray): Boolean {
                 ENOSYS,
                 EINVAL,
                 -> false
-                else -> throw errnoException("getrandom", Path("/dev/urandom"))
+                else ->
+                    throw errnoException(
+                        "getrandom",
+                        Path("/dev/urandom"),
+                        operationKind = FilesystemOperation.GETRANDOM,
+                    )
             }
         }
         offset += count.toInt()

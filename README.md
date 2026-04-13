@@ -186,6 +186,9 @@ domain-plus-nullables bag:
 - `FilesystemPlatformError.PosixErrno`
 - `FilesystemPlatformError.WindowsWin32`
 - `FilesystemPlatformError.JvmExceptionType`
+- `FilesystemException.operationKind` is now stored directly by backends and helpers for
+  programmatic branching, while `operationDetail` retains the human/backend label. The old
+  `operation` string remains as a deprecated compatibility alias.
 
 - `listEach(...)` is the low-level directory enumeration primitive. It streams unsorted entries
   through a callback and avoids materializing large directories just to iterate them once.

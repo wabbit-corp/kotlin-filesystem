@@ -126,6 +126,7 @@ class FilesystemPosixTest {
 
         assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
         assertEquals(FilesystemOperation.OPEN, error.operationKind)
+        assertEquals("open", error.operationDetail)
         val platform = assertNotNull(error.platformError)
         assertTrue(platform is FilesystemPlatformError.PosixErrno)
         assertEquals(FilesystemPlatformErrorDomain.POSIX_ERRNO, platform.domain)
@@ -133,6 +134,20 @@ class FilesystemPosixTest {
         assertTrue(error.isNameResolutionLike)
         assertFalse(error.isPermissionLike)
         assertFalse(error.isRetryable)
+    }
+
+    @Test
+    fun errnoExceptionPreservesExplicitTypedOperationKind() {
+        val error =
+            errnoException(
+                "getrandom",
+                Path("/dev/urandom"),
+                explicitErrno = EIO,
+                operationKind = FilesystemOperation.GETRANDOM,
+            )
+
+        assertEquals(FilesystemOperation.GETRANDOM, error.operationKind)
+        assertEquals("getrandom", error.operationDetail)
     }
 
     @Test

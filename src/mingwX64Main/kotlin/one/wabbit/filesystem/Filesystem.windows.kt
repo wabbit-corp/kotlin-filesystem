@@ -1487,7 +1487,12 @@ private class WindowsFileHandle(
                     if (windowsHolePunchUnsupported(error)) {
                         return@memScoped HolePunchResult.UNSUPPORTED
                     }
-                    throw windowsException("FSCTL_SET_SPARSE", path, error)
+                    throw windowsException(
+                        "FSCTL_SET_SPARSE",
+                        path,
+                        error,
+                        operationKind = FilesystemOperation.FSCTL_SET_SPARSE,
+                    )
                 }
 
                 val zero = alloc<FILE_ZERO_DATA_INFORMATION>()
@@ -1509,7 +1514,12 @@ private class WindowsFileHandle(
                     if (windowsHolePunchUnsupported(error)) {
                         return@memScoped HolePunchResult.UNSUPPORTED
                     }
-                    throw windowsException("FSCTL_SET_ZERO_DATA", path, error)
+                    throw windowsException(
+                        "FSCTL_SET_ZERO_DATA",
+                        path,
+                        error,
+                        operationKind = FilesystemOperation.FSCTL_SET_ZERO_DATA,
+                    )
                 }
 
                 HolePunchResult.PUNCHED
@@ -1853,7 +1863,12 @@ private class WindowsMemoryMappedRegion(
         unmapped = true
         var failure: Throwable? = null
         if (UnmapViewOfFile(rawAddress) == 0) {
-            failure = windowsException("UnmapViewOfFile", path)
+            failure =
+                windowsException(
+                    "UnmapViewOfFile",
+                    path,
+                    operationKind = FilesystemOperation.UNMAP_VIEW_OF_FILE,
+                )
         }
         if (CloseHandle(fileHandle) == 0 && failure == null) {
             failure = windowsException("CloseHandle", path)
@@ -3511,6 +3526,7 @@ private fun windowsException(
     path: Path,
     explicitError: UInt = GetLastError(),
     targetPath: Path? = null,
+    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
 ): FilesystemException =
     FilesystemException(
         "$operation failed for " +
@@ -3523,7 +3539,8 @@ private fun windowsException(
         path = path,
         targetPath = targetPath,
         code = windowsErrorCode(explicitError),
-        operation = operation,
+        operationKind = operationKind,
+        operationDetail = operation,
         platformError = FilesystemPlatformError.WindowsWin32(explicitError.toLong()),
     )
 

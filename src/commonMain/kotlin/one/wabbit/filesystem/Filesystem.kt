@@ -332,12 +332,14 @@ sealed interface FilesystemPlatformError {
 enum class FilesystemOperation {
     APPEND,
     ATOMIC_REPLACE,
+    ATOMIC_REPLACE_PUBLISH,
     ATOMIC_REPLACE_TEMP_VERIFY,
     CLOSE,
     CLOSE_HANDLE,
     CLOSED,
     CLONE,
     COPY,
+    COPY_FAST,
     COPY_TREE,
     COPY_METADATA,
     CREATE_FILE_MAPPING,
@@ -360,6 +362,9 @@ enum class FilesystemOperation {
     FULL_FILE_SYNC,
     FLUSH_FILE_BUFFERS,
     FLUSH_VIEW_OF_FILE,
+    FSCTL_SET_SPARSE,
+    FSCTL_SET_ZERO_DATA,
+    GETRANDOM,
     HARDLINK,
     LIST,
     LOCK,
@@ -375,6 +380,7 @@ enum class FilesystemOperation {
     OPEN_ATOMIC_APPEND,
     OPEN_DIRECTORY,
     OPEN_DIRECTORY_LIST,
+    OPEN_POSIX_DIRECTORY,
     OPEN_POSIX_RAW_DIRECTORY,
     OPENDIR,
     POSIX_DIRECTORY_DESCRIPTOR,
@@ -405,21 +411,24 @@ enum class FilesystemOperation {
     WALK,
     WINDOWS_HANDLE,
     WRITE_ALL_BYTES,
+    UNMAP_VIEW_OF_FILE,
     UNKNOWN,
     ;
 
     companion object {
-        fun fromLabel(label: String?): FilesystemOperation =
+        fun fromLegacyLabel(label: String?): FilesystemOperation =
             when (label) {
                 null -> UNKNOWN
                 "append" -> APPEND
                 "atomic-replace" -> ATOMIC_REPLACE
+                "atomic-replace-publish" -> ATOMIC_REPLACE_PUBLISH
                 "atomic-replace-temp-verify" -> ATOMIC_REPLACE_TEMP_VERIFY
                 "close" -> CLOSE
                 "CloseHandle" -> CLOSE_HANDLE
                 "closed" -> CLOSED
                 "clone" -> CLONE
                 "copy" -> COPY
+                "copy-fast" -> COPY_FAST
                 "copy-tree" -> COPY_TREE
                 "copy-metadata" -> COPY_METADATA
                 "CreateFileMappingW" -> CREATE_FILE_MAPPING
@@ -432,6 +441,8 @@ enum class FilesystemOperation {
                 "fdatasync" -> FDATASYNC
                 "fdopendir" -> FDOPENDIR
                 "file-channel" -> FILE_CHANNEL
+                "FSCTL_SET_SPARSE" -> FSCTL_SET_SPARSE
+                "FSCTL_SET_ZERO_DATA" -> FSCTL_SET_ZERO_DATA
                 "fstat" -> FSTAT
                 "fstat-open" -> FSTAT_OPEN
                 "F_PREALLOCATE" -> F_PREALLOCATE
@@ -442,6 +453,7 @@ enum class FilesystemOperation {
                 "F_FULLFSYNC" -> FULL_FILE_SYNC
                 "FlushFileBuffers" -> FLUSH_FILE_BUFFERS
                 "FlushViewOfFile" -> FLUSH_VIEW_OF_FILE
+                "getrandom" -> GETRANDOM
                 "hardlink" -> HARDLINK
                 "list" -> LIST
                 "lock" -> LOCK
@@ -457,6 +469,7 @@ enum class FilesystemOperation {
                 "open-atomic-append" -> OPEN_ATOMIC_APPEND
                 "open-directory" -> OPEN_DIRECTORY
                 "open-directory-list" -> OPEN_DIRECTORY_LIST
+                "open-posix-directory" -> OPEN_POSIX_DIRECTORY
                 "open-posix-raw-directory" -> OPEN_POSIX_RAW_DIRECTORY
                 "opendir" -> OPENDIR
                 "posix-directory-descriptor" -> POSIX_DIRECTORY_DESCRIPTOR
@@ -487,8 +500,12 @@ enum class FilesystemOperation {
                 "walk" -> WALK
                 "windows-handle" -> WINDOWS_HANDLE
                 "write-all-bytes" -> WRITE_ALL_BYTES
+                "UnmapViewOfFile" -> UNMAP_VIEW_OF_FILE
                 else -> UNKNOWN
             }
+
+        @Deprecated("Use fromLegacyLabel only for compatibility shims.")
+        fun fromLabel(label: String?): FilesystemOperation = fromLegacyLabel(label)
     }
 }
 
@@ -1579,8 +1596,9 @@ data class TreeTransferOptions(
  * Structured filesystem failure.
  *
  * Use [code] and [operationKind] for programmatic handling.
- * [operation] remains a diagnostic label and may reflect a high-level action,
- * a backend-specific primitive, or a syscall label.
+ * [operationDetail] remains a diagnostic label and may reflect a high-level action,
+ * a backend-specific primitive, or a syscall label. The deprecated [operation] alias remains for
+ * source compatibility only.
  * [platformError] carries raw platform diagnostics when the backend has them
  * available, such as `errno`, Win32 error codes, or JVM exception type names.
  */
@@ -1589,12 +1607,15 @@ open class FilesystemException(
     val path: Path? = null,
     val targetPath: Path? = null,
     val code: FilesystemErrorCode = FilesystemErrorCode.IO,
+    val operationKind: FilesystemOperation = FilesystemOperation.UNKNOWN,
     /** Diagnostic label; use [operationKind] for stable branching logic. */
-    val operation: String? = null,
+    val operationDetail: String? = null,
     val platformError: FilesystemPlatformError? = null,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause) {
-    val operationKind: FilesystemOperation = FilesystemOperation.fromLabel(operation)
+    @Deprecated("Use operationDetail instead.")
+    val operation: String?
+        get() = operationDetail
 
     val isRetryable: Boolean
         get() = code.isRetryable
@@ -1604,6 +1625,25 @@ open class FilesystemException(
 
     val isNameResolutionLike: Boolean
         get() = code.isNameResolutionLike
+
+    constructor(
+        message: String,
+        path: Path? = null,
+        targetPath: Path? = null,
+        code: FilesystemErrorCode = FilesystemErrorCode.IO,
+        operation: String? = null,
+        platformError: FilesystemPlatformError? = null,
+        cause: Throwable? = null,
+    ) : this(
+        message = message,
+        path = path,
+        targetPath = targetPath,
+        code = code,
+        operationKind = FilesystemOperation.fromLegacyLabel(operation),
+        operationDetail = operation,
+        platformError = platformError,
+        cause = cause,
+    )
 }
 
 /**
