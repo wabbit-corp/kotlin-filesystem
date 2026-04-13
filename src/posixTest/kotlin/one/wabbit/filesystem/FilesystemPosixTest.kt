@@ -576,7 +576,7 @@ class FilesystemPosixTest {
                     ReplaceOptions(
                         metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
                     ),
-            ) { handle, _ ->
+            ) { handle ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
                 handle.truncate(bytes.size.toLong())
@@ -643,7 +643,7 @@ class FilesystemPosixTest {
                         metadataPreservation = MetadataPreservationProfile.NONE,
                         tempCreationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
                     ),
-            ) { handle, _ ->
+            ) { handle ->
                 handle.writeAllBytes("payload".encodeToByteArray())
             }
 
@@ -660,9 +660,9 @@ class FilesystemPosixTest {
             val file = childOf(tempDir, "r.0.0.mca")
             val capabilities = Filesystem.capabilities()
 
-            assertTrue(capabilities.memoryMap != CapabilitySupport.UNSUPPORTED)
-            assertTrue(capabilities.rangeLocks != CapabilitySupport.UNSUPPORTED)
-            assertTrue(capabilities.directMappedViews != CapabilitySupport.UNSUPPORTED)
+            assertTrue(capabilities.memoryMap != CapabilityGuarantee.UNAVAILABLE)
+            assertTrue(capabilities.rangeLocks != CapabilityGuarantee.UNAVAILABLE)
+            assertTrue(capabilities.directMappedViews != CapabilityGuarantee.UNAVAILABLE)
 
             Filesystem.openReadWrite(file, create = true).use { handle ->
                 val result = handle.preallocate(32_768L)

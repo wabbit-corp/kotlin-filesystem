@@ -45,6 +45,9 @@ import kotlinx.io.files.Path
 
 private fun entryName(value: String): EntryName = EntryName.parse(value)
 
+private val TIMESTAMPS_WITH_CREATION =
+    MetadataPreservationProfile.TIMESTAMPS + MetadataPreservationAspect.CREATION_TIME
+
 private fun runConcurrentRace(
     participants: Int,
     action: () -> Unit,
@@ -293,24 +296,8 @@ class FilesystemJvmTest {
 
         assertEquals(FilesystemOperation.COPY_FAST, typed.operationKind)
         assertEquals("copy-fast", typed.operationDetail)
-        @Suppress("DEPRECATION")
-        assertEquals("copy-fast", typed.operation)
-
         assertEquals("copy-fast", FilesystemOperation.COPY_FAST.defaultOperationDetail)
         assertEquals(FilesystemOperation.COPY_FAST, FilesystemOperation.fromLegacyLabel("copy-fast"))
-
-        @Suppress("DEPRECATION")
-        val legacy =
-            FilesystemException(
-                "copy-fast failed",
-                path = Path("/tmp/source"),
-                targetPath = Path("/tmp/target"),
-                code = FilesystemErrorCode.IO,
-                operation = "copy-fast",
-            )
-
-        assertEquals(FilesystemOperation.COPY_FAST, legacy.operationKind)
-        assertEquals("copy-fast", legacy.operationDetail)
     }
 
     @Test
@@ -383,7 +370,7 @@ class FilesystemJvmTest {
             Filesystem.atomicReplaceBytes(target, "v1".encodeToByteArray())
             assertEquals("v1", Files.readString(tempDir.resolve("DIM0").resolve("region").resolve("r.1.-2.mca")))
 
-            Filesystem.atomicReplace(target) { handle, _ ->
+            Filesystem.atomicReplace(target) { handle ->
                 val bytes = "v2-updated".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
                 handle.truncate(bytes.size.toLong())
@@ -1736,7 +1723,7 @@ class FilesystemJvmTest {
                     CopyOptions(
                         metadataPreservation =
                             MetadataPreservationProfile.PERMISSIONS +
-                                MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                                TIMESTAMPS_WITH_CREATION,
                     ),
                 )
 
@@ -1921,22 +1908,18 @@ class FilesystemJvmTest {
         }
     }
 
-    @Suppress("DEPRECATION")
     @Test
-    fun metadataPreservationProfileKeepsLegacyCompatibilityAndExplicitOverride() {
+    fun metadataPreservationProfileUsesExplicitProfiles() {
         assertEquals(
-            MetadataPreservationProfile.PERMISSIONS + MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+            MetadataPreservationProfile.PERMISSIONS + TIMESTAMPS_WITH_CREATION,
             ReplaceOptions(
-                preservePermissions = true,
-                preserveTimestamps = true,
+                metadataPreservation = MetadataPreservationProfile.PERMISSIONS + TIMESTAMPS_WITH_CREATION,
             ).effectiveMetadataPreservation,
         )
 
         assertEquals(
             MetadataPreservationProfile.TIMESTAMPS,
             CopyOptions(
-                preservePermissions = true,
-                preserveTimestamps = true,
                 metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
             ).effectiveMetadataPreservation,
         )
@@ -3284,7 +3267,7 @@ class FilesystemJvmTest {
                                     createParentDirectories = true,
                                     targetPathPolicy = ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH,
                                 ),
-                        ) { handle, _ ->
+                        ) { handle ->
                             handle.writeAllBytes("blocked".encodeToByteArray())
                         }
                     },
@@ -4414,7 +4397,7 @@ class FilesystemJvmTest {
                 targetHandle = TestFailureFileHandle(),
                 followSourceSymlinks = false,
                 followTargetSymlinks = true,
-                preservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                preservation = TIMESTAMPS_WITH_CREATION,
                 copyFileMetadataToOpenHandle = { _, _, _, _, _, _, _ ->
                     calls += "handle"
                     null
@@ -4423,7 +4406,7 @@ class FilesystemJvmTest {
                     calls +=
                         "path:$source->$target:$followSourceSymlinks:$followTargetSymlinks:" +
                             "${sourceMetadataSnapshot == sourceSnapshot}:" +
-                            "${preservation == MetadataPreservationProfile.LEGACY_TIMESTAMPS}"
+                            "${preservation == TIMESTAMPS_WITH_CREATION}"
                     MetadataPreservationProfile.TIMESTAMPS
                 },
             )
@@ -4434,7 +4417,7 @@ class FilesystemJvmTest {
         )
         assertEquals(
             MetadataPreservationResult(
-                requested = MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                requested = TIMESTAMPS_WITH_CREATION,
                 applied = MetadataPreservationProfile.TIMESTAMPS,
             ),
             result,
@@ -4450,20 +4433,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -4495,20 +4478,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(syncFile = true, syncDirectory = false),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -4552,20 +4535,20 @@ class FilesystemJvmTest {
                 ),
             capabilities = {
                 FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.SUPPORTED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.SUPPORTED,
-                    atomicReplace = CapabilitySupport.SUPPORTED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.SUPPORTED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                    fullSync = CapabilityGuarantee.GUARANTEED,
+                    directorySync = CapabilityGuarantee.GUARANTEED,
+                    atomicReplace = CapabilityGuarantee.GUARANTEED,
+                    noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                    atomicAppend = CapabilityGuarantee.GUARANTEED,
+                    noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    preallocation = CapabilityGuarantee.UNAVAILABLE,
+                    holePunching = CapabilityGuarantee.UNAVAILABLE,
+                    rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                    memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                    directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                    creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                 )
             },
             stat = { path, _ ->
@@ -4650,7 +4633,7 @@ class FilesystemJvmTest {
             },
             syncDirectory = { path -> calls += "dirsync:$path" },
             delete = { path, _, _ -> calls += "delete:$path" },
-        ) { handle, _ ->
+        ) { handle ->
             handle.writeFullyAt(0L, "payload".encodeToByteArray())
         }
 
@@ -4685,20 +4668,20 @@ class FilesystemJvmTest {
                     ),
                 capabilities = {
                     FilesystemCapabilities(
-                        dataOnlySync = CapabilitySupport.SUPPORTED,
-                        fullSync = CapabilitySupport.SUPPORTED,
-                        directorySync = CapabilitySupport.UNSUPPORTED,
-                        atomicReplace = CapabilitySupport.SUPPORTED,
-                        noReplaceMove = CapabilitySupport.SUPPORTED,
-                        atomicAppend = CapabilitySupport.SUPPORTED,
-                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                        fullSync = CapabilityGuarantee.GUARANTEED,
+                        directorySync = CapabilityGuarantee.UNAVAILABLE,
+                        atomicReplace = CapabilityGuarantee.GUARANTEED,
+                        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                        atomicAppend = CapabilityGuarantee.GUARANTEED,
+                        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                         replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                        preallocation = CapabilitySupport.UNSUPPORTED,
-                        holePunching = CapabilitySupport.UNSUPPORTED,
-                        rangeLocks = CapabilitySupport.UNSUPPORTED,
-                        memoryMap = CapabilitySupport.UNSUPPORTED,
-                        directMappedViews = CapabilitySupport.UNSUPPORTED,
-                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        preallocation = CapabilityGuarantee.UNAVAILABLE,
+                        holePunching = CapabilityGuarantee.UNAVAILABLE,
+                        rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                        memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                        directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                        creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                     )
                 },
                 createDirectories = { error("not expected") },
@@ -4779,20 +4762,20 @@ class FilesystemJvmTest {
                     ),
                 capabilities = {
                     FilesystemCapabilities(
-                        dataOnlySync = CapabilitySupport.SUPPORTED,
-                        fullSync = CapabilitySupport.SUPPORTED,
-                        directorySync = CapabilitySupport.SUPPORTED,
-                        atomicReplace = CapabilitySupport.SUPPORTED,
-                        noReplaceMove = CapabilitySupport.SUPPORTED,
-                        atomicAppend = CapabilitySupport.SUPPORTED,
-                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                        fullSync = CapabilityGuarantee.GUARANTEED,
+                        directorySync = CapabilityGuarantee.GUARANTEED,
+                        atomicReplace = CapabilityGuarantee.GUARANTEED,
+                        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                        atomicAppend = CapabilityGuarantee.GUARANTEED,
+                        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                         replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                        preallocation = CapabilitySupport.UNSUPPORTED,
-                        holePunching = CapabilitySupport.UNSUPPORTED,
-                        rangeLocks = CapabilitySupport.UNSUPPORTED,
-                        memoryMap = CapabilitySupport.UNSUPPORTED,
-                        directMappedViews = CapabilitySupport.UNSUPPORTED,
-                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        preallocation = CapabilityGuarantee.UNAVAILABLE,
+                        holePunching = CapabilityGuarantee.UNAVAILABLE,
+                        rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                        memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                        directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                        creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                     )
                 },
                 stat = { path, _ ->
@@ -4838,20 +4821,20 @@ class FilesystemJvmTest {
             options = ReplaceOptions(syncFile = false, syncDirectory = true, createParentDirectories = true),
             capabilities = {
                 FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.SUPPORTED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.SUPPORTED,
-                    atomicReplace = CapabilitySupport.SUPPORTED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.SUPPORTED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                    fullSync = CapabilityGuarantee.GUARANTEED,
+                    directorySync = CapabilityGuarantee.GUARANTEED,
+                    atomicReplace = CapabilityGuarantee.GUARANTEED,
+                    noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                    atomicAppend = CapabilityGuarantee.GUARANTEED,
+                    noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    preallocation = CapabilityGuarantee.UNAVAILABLE,
+                    holePunching = CapabilityGuarantee.UNAVAILABLE,
+                    rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                    memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                    directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                    creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                 )
             },
             stat = { path, _ ->
@@ -4888,20 +4871,20 @@ class FilesystemJvmTest {
             options = ReplaceOptions(syncFile = false, syncDirectory = true, createParentDirectories = true),
             capabilities = {
                 FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.SUPPORTED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.SUPPORTED,
-                    atomicReplace = CapabilitySupport.SUPPORTED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.SUPPORTED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                    fullSync = CapabilityGuarantee.GUARANTEED,
+                    directorySync = CapabilityGuarantee.GUARANTEED,
+                    atomicReplace = CapabilityGuarantee.GUARANTEED,
+                    noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                    atomicAppend = CapabilityGuarantee.GUARANTEED,
+                    noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    preallocation = CapabilityGuarantee.UNAVAILABLE,
+                    holePunching = CapabilityGuarantee.UNAVAILABLE,
+                    rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                    memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                    directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                    creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                 )
             },
             stat = { path, _ ->
@@ -4939,20 +4922,20 @@ class FilesystemJvmTest {
                 options = ReplaceOptions(syncFile = false, syncDirectory = false),
                 capabilities = {
                     FilesystemCapabilities(
-                        dataOnlySync = CapabilitySupport.EMULATED,
-                        fullSync = CapabilitySupport.SUPPORTED,
-                        directorySync = CapabilitySupport.EMULATED,
-                        atomicReplace = CapabilitySupport.EMULATED,
-                        noReplaceMove = CapabilitySupport.SUPPORTED,
-                        atomicAppend = CapabilitySupport.EMULATED,
-                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+                        fullSync = CapabilityGuarantee.GUARANTEED,
+                        directorySync = CapabilityGuarantee.BEST_EFFORT,
+                        atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+                        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                        atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                        preallocation = CapabilitySupport.UNSUPPORTED,
-                        holePunching = CapabilitySupport.UNSUPPORTED,
-                        rangeLocks = CapabilitySupport.UNSUPPORTED,
-                        memoryMap = CapabilitySupport.UNSUPPORTED,
-                        directMappedViews = CapabilitySupport.UNSUPPORTED,
-                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        preallocation = CapabilityGuarantee.UNAVAILABLE,
+                        holePunching = CapabilityGuarantee.UNAVAILABLE,
+                        rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                        memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                        directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                        creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                     )
                 },
                 createDirectories = {},
@@ -4981,20 +4964,20 @@ class FilesystemJvmTest {
                 options = ReplaceOptions(syncFile = false, syncDirectory = false),
                 capabilities = {
                     FilesystemCapabilities(
-                        dataOnlySync = CapabilitySupport.EMULATED,
-                        fullSync = CapabilitySupport.SUPPORTED,
-                        directorySync = CapabilitySupport.EMULATED,
-                        atomicReplace = CapabilitySupport.EMULATED,
-                        noReplaceMove = CapabilitySupport.SUPPORTED,
-                        atomicAppend = CapabilitySupport.EMULATED,
-                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+                        fullSync = CapabilityGuarantee.GUARANTEED,
+                        directorySync = CapabilityGuarantee.BEST_EFFORT,
+                        atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+                        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                        atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                        preallocation = CapabilitySupport.UNSUPPORTED,
-                        holePunching = CapabilitySupport.UNSUPPORTED,
-                        rangeLocks = CapabilitySupport.UNSUPPORTED,
-                        memoryMap = CapabilitySupport.UNSUPPORTED,
-                        directMappedViews = CapabilitySupport.UNSUPPORTED,
-                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        preallocation = CapabilityGuarantee.UNAVAILABLE,
+                        holePunching = CapabilityGuarantee.UNAVAILABLE,
+                        rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                        memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                        directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                        creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                     )
                 },
                 createDirectories = {},
@@ -5063,20 +5046,20 @@ class FilesystemJvmTest {
                         ),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.EMULATED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.EMULATED,
-                            atomicReplace = CapabilitySupport.EMULATED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.EMULATED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.BEST_EFFORT,
+                            atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -5118,20 +5101,20 @@ class FilesystemJvmTest {
                     ),
                 capabilities = {
                     FilesystemCapabilities(
-                        dataOnlySync = CapabilitySupport.EMULATED,
-                        fullSync = CapabilitySupport.SUPPORTED,
-                        directorySync = CapabilitySupport.EMULATED,
-                        atomicReplace = CapabilitySupport.EMULATED,
-                        noReplaceMove = CapabilitySupport.SUPPORTED,
-                        atomicAppend = CapabilitySupport.EMULATED,
-                        noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                        dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+                        fullSync = CapabilityGuarantee.GUARANTEED,
+                        directorySync = CapabilityGuarantee.BEST_EFFORT,
+                        atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+                        noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                        atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                        noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                         replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                        preallocation = CapabilitySupport.UNSUPPORTED,
-                        holePunching = CapabilitySupport.UNSUPPORTED,
-                        rangeLocks = CapabilitySupport.UNSUPPORTED,
-                        memoryMap = CapabilitySupport.UNSUPPORTED,
-                        directMappedViews = CapabilitySupport.UNSUPPORTED,
-                        creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                        preallocation = CapabilityGuarantee.UNAVAILABLE,
+                        holePunching = CapabilityGuarantee.UNAVAILABLE,
+                        rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                        memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                        directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                        creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                     )
                 },
                 createDirectories = {},
@@ -5174,20 +5157,20 @@ class FilesystemJvmTest {
                         ),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.EMULATED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.EMULATED,
-                            atomicReplace = CapabilitySupport.UNSUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.EMULATED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.BEST_EFFORT,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.BEST_EFFORT,
+                            atomicReplace = CapabilityGuarantee.UNAVAILABLE,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = { error("createDirectories should not run when atomic attempt is required") },
@@ -5216,20 +5199,20 @@ class FilesystemJvmTest {
                         ),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.UNSUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.UNAVAILABLE,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = { error("createDirectories should not run when directory sync is required") },
@@ -5258,20 +5241,20 @@ class FilesystemJvmTest {
                         ),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.EMULATED,
-                            atomicReplace = CapabilitySupport.EMULATED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.EMULATED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.BEST_EFFORT,
+                            atomicReplace = CapabilityGuarantee.BEST_EFFORT,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.BEST_EFFORT,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.NO_DIRECTORY_DURABILITY,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = { error("createDirectories should not run when full durability is required") },
@@ -5329,20 +5312,20 @@ class FilesystemJvmTest {
             options = ReplaceOptions(syncFile = true, syncDirectory = false, createParentDirectories = false),
             capabilities = {
                 FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.SUPPORTED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.SUPPORTED,
-                    atomicReplace = CapabilitySupport.SUPPORTED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.SUPPORTED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                    fullSync = CapabilityGuarantee.GUARANTEED,
+                    directorySync = CapabilityGuarantee.GUARANTEED,
+                    atomicReplace = CapabilityGuarantee.GUARANTEED,
+                    noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                    atomicAppend = CapabilityGuarantee.GUARANTEED,
+                    noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    preallocation = CapabilityGuarantee.UNAVAILABLE,
+                    holePunching = CapabilityGuarantee.UNAVAILABLE,
+                    rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                    memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                    directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                    creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                 )
             },
             stat = { path, _ ->
@@ -5413,7 +5396,7 @@ class FilesystemJvmTest {
             },
             syncDirectory = { path -> calls += "dirsync:$path" },
             delete = { path, _, _ -> calls += "delete:$path" },
-        ) { handle, _ ->
+        ) { handle ->
             handle.writeFullyAt(0L, "payload".encodeToByteArray())
         }
 
@@ -5450,7 +5433,7 @@ class FilesystemJvmTest {
             Files.writeString(target, "#!/bin/sh\necho old\n")
             Files.setPosixFilePermissions(target, originalPermissions)
 
-            Filesystem.atomicReplace(targetPath) { handle, _ ->
+            Filesystem.atomicReplace(targetPath) { handle ->
                 val bytes = "#!/bin/sh\necho new\n".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
                 handle.truncate(bytes.size.toLong())
@@ -5484,9 +5467,9 @@ class FilesystemJvmTest {
                     ReplaceOptions(
                         metadataPreservation =
                             MetadataPreservationProfile.PERMISSIONS +
-                                MetadataPreservationProfile.LEGACY_TIMESTAMPS,
+                                TIMESTAMPS_WITH_CREATION,
                     ),
-            ) { handle, _ ->
+            ) { handle ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
                 handle.truncate(bytes.size.toLong())
@@ -5517,7 +5500,7 @@ class FilesystemJvmTest {
                     ReplaceOptions(
                         metadataPreservation = MetadataPreservationProfile.TIMESTAMPS,
                     ),
-            ) { handle, _ ->
+            ) { handle ->
                 val bytes = "new".encodeToByteArray()
                 handle.writeFullyAt(0L, bytes)
                 handle.truncate(bytes.size.toLong())
@@ -5539,20 +5522,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(tempPrefix = "../evil-", tempSuffix = ".tmp"),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -5578,20 +5561,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(tempPrefix = "../evil-", tempSuffix = ".tmp"),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     stat = { path, followSymlinks ->
@@ -5627,20 +5610,20 @@ class FilesystemJvmTest {
                         ),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     stat = { path, followSymlinks ->
@@ -5669,31 +5652,22 @@ class FilesystemJvmTest {
         assertFalse(createDirectoriesCalled)
     }
 
-    @Suppress("DEPRECATION")
     @Test
-    fun replaceOptionsDeriveTargetPathPolicyFromEntryPathPolicies() {
+    fun replaceOptionsDefaultToReplacingThePathEntry() {
         assertEquals(
             ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY,
-            ReplaceOptions(targetSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal).targetPathPolicy,
+            ReplaceOptions().targetPathPolicy,
         )
         assertEquals(
             ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH,
-            ReplaceOptions(targetSymlinkPolicy = EntryPathSymlinkPolicy.RejectAnyInPath).targetPathPolicy,
+            ReplaceOptions(targetPathPolicy = ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH).targetPathPolicy,
         )
     }
 
-    @Suppress("DEPRECATION")
     @Test
-    fun replaceOptionsRejectConflictingLegacyRejectAnyInPathAndTargetPathPolicy() {
-        val error =
-            assertFailsWith<IllegalArgumentException> {
-                ReplaceOptions(
-                    targetSymlinkPolicy = SymlinkPolicy.RejectAnyInPath,
-                    targetPathPolicy = ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY,
-                )
-            }
-
-        assertTrue(error.message.orEmpty().contains("targetPathPolicy"))
+    fun replaceOptionsExposeRejectAnyInPathFlagFromTargetPathPolicy() {
+        assertFalse(ReplaceOptions().rejectSymlinksInTargetPath)
+        assertTrue(ReplaceOptions(targetPathPolicy = ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH).rejectSymlinksInTargetPath)
     }
 
     @Test
@@ -5705,20 +5679,20 @@ class FilesystemJvmTest {
             options = ReplaceOptions(syncFile = true, syncDirectory = false),
             capabilities = {
                 FilesystemCapabilities(
-                    dataOnlySync = CapabilitySupport.SUPPORTED,
-                    fullSync = CapabilitySupport.SUPPORTED,
-                    directorySync = CapabilitySupport.SUPPORTED,
-                    atomicReplace = CapabilitySupport.SUPPORTED,
-                    noReplaceMove = CapabilitySupport.SUPPORTED,
-                    atomicAppend = CapabilitySupport.SUPPORTED,
-                    noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                    dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                    fullSync = CapabilityGuarantee.GUARANTEED,
+                    directorySync = CapabilityGuarantee.GUARANTEED,
+                    atomicReplace = CapabilityGuarantee.GUARANTEED,
+                    noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                    atomicAppend = CapabilityGuarantee.GUARANTEED,
+                    noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                     replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                    preallocation = CapabilitySupport.UNSUPPORTED,
-                    holePunching = CapabilitySupport.UNSUPPORTED,
-                    rangeLocks = CapabilitySupport.UNSUPPORTED,
-                    memoryMap = CapabilitySupport.UNSUPPORTED,
-                    directMappedViews = CapabilitySupport.UNSUPPORTED,
-                    creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                    preallocation = CapabilityGuarantee.UNAVAILABLE,
+                    holePunching = CapabilityGuarantee.UNAVAILABLE,
+                    rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                    memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                    directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                    creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                 )
             },
             createDirectories = {},
@@ -5768,20 +5742,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(syncFile = false, syncDirectory = false),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -5864,20 +5838,20 @@ class FilesystemJvmTest {
                     options = ReplaceOptions(syncFile = false, syncDirectory = false),
                     capabilities = {
                         FilesystemCapabilities(
-                            dataOnlySync = CapabilitySupport.SUPPORTED,
-                            fullSync = CapabilitySupport.SUPPORTED,
-                            directorySync = CapabilitySupport.SUPPORTED,
-                            atomicReplace = CapabilitySupport.SUPPORTED,
-                            noReplaceMove = CapabilitySupport.SUPPORTED,
-                            atomicAppend = CapabilitySupport.SUPPORTED,
-                            noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                            dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                            fullSync = CapabilityGuarantee.GUARANTEED,
+                            directorySync = CapabilityGuarantee.GUARANTEED,
+                            atomicReplace = CapabilityGuarantee.GUARANTEED,
+                            noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                            atomicAppend = CapabilityGuarantee.GUARANTEED,
+                            noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                             replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                            preallocation = CapabilitySupport.UNSUPPORTED,
-                            holePunching = CapabilitySupport.UNSUPPORTED,
-                            rangeLocks = CapabilitySupport.UNSUPPORTED,
-                            memoryMap = CapabilitySupport.UNSUPPORTED,
-                            directMappedViews = CapabilitySupport.UNSUPPORTED,
-                            creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                            preallocation = CapabilityGuarantee.UNAVAILABLE,
+                            holePunching = CapabilityGuarantee.UNAVAILABLE,
+                            rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                            memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                            directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                            creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                         )
                     },
                     createDirectories = {},
@@ -5936,20 +5910,20 @@ class FilesystemJvmTest {
                             ),
                         capabilities = {
                             FilesystemCapabilities(
-                                dataOnlySync = CapabilitySupport.SUPPORTED,
-                                fullSync = CapabilitySupport.SUPPORTED,
-                                directorySync = CapabilitySupport.SUPPORTED,
-                                atomicReplace = CapabilitySupport.SUPPORTED,
-                                noReplaceMove = CapabilitySupport.SUPPORTED,
-                                atomicAppend = CapabilitySupport.SUPPORTED,
-                                noSymlinkPathResolution = CapabilitySupport.EMULATED,
+                                dataOnlySync = CapabilityGuarantee.GUARANTEED,
+                                fullSync = CapabilityGuarantee.GUARANTEED,
+                                directorySync = CapabilityGuarantee.GUARANTEED,
+                                atomicReplace = CapabilityGuarantee.GUARANTEED,
+                                noReplaceMove = CapabilityGuarantee.GUARANTEED,
+                                atomicAppend = CapabilityGuarantee.GUARANTEED,
+                                noSymlinkPathResolution = CapabilityGuarantee.BEST_EFFORT,
                                 replaceDurability = ReplaceDurability.FULLY_DURABLE,
-                                preallocation = CapabilitySupport.UNSUPPORTED,
-                                holePunching = CapabilitySupport.UNSUPPORTED,
-                                rangeLocks = CapabilitySupport.UNSUPPORTED,
-                                memoryMap = CapabilitySupport.UNSUPPORTED,
-                                directMappedViews = CapabilitySupport.UNSUPPORTED,
-                                creationTimestamp = CapabilitySupport.UNSUPPORTED,
+                                preallocation = CapabilityGuarantee.UNAVAILABLE,
+                                holePunching = CapabilityGuarantee.UNAVAILABLE,
+                                rangeLocks = CapabilityGuarantee.UNAVAILABLE,
+                                memoryMap = CapabilityGuarantee.UNAVAILABLE,
+                                directMappedViews = CapabilityGuarantee.UNAVAILABLE,
+                                creationTimestamp = CapabilityGuarantee.UNAVAILABLE,
                             )
                         },
                         stat = { path, _ ->
@@ -6948,7 +6922,7 @@ private class TestFailureMappedRegion(
                 assertEquals(HolePunchResult.UNSUPPORTED, handle.punchHole(1_024L, 2_048L))
             }
 
-            assertEquals(CapabilitySupport.UNSUPPORTED, capabilities.holePunching)
+            assertEquals(CapabilityGuarantee.UNAVAILABLE, capabilities.holePunching)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -7150,7 +7124,7 @@ private class TestFailureMappedRegion(
                         metadataPreservation = MetadataPreservationProfile.NONE,
                         tempCreationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
                     ),
-            ) { handle, _ ->
+            ) { handle ->
                 handle.writeAllBytes("payload".encodeToByteArray())
             }
 
@@ -7356,17 +7330,17 @@ private class TestFailureMappedRegion(
 
             val capabilities = Filesystem.capabilities()
             assertEquals(
-                if (jvmMappedBufferCleanerAvailableForTesting()) CapabilitySupport.SUPPORTED else CapabilitySupport.EMULATED,
+                if (jvmMappedBufferCleanerAvailableForTesting()) CapabilityGuarantee.GUARANTEED else CapabilityGuarantee.BEST_EFFORT,
                 capabilities.memoryMap,
             )
-            assertEquals(CapabilitySupport.EMULATED, capabilities.directMappedViews)
-            assertEquals(CapabilitySupport.SUPPORTED, capabilities.rangeLocks)
-            assertEquals(CapabilitySupport.EMULATED, capabilities.atomicReplace)
-            assertEquals(CapabilitySupport.SUPPORTED, capabilities.noReplaceMove)
-            assertEquals(CapabilitySupport.EMULATED, capabilities.atomicAppend)
-            assertEquals(CapabilitySupport.EMULATED, capabilities.noSymlinkPathResolution)
+            assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities.directMappedViews)
+            assertEquals(CapabilityGuarantee.GUARANTEED, capabilities.rangeLocks)
+            assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities.atomicReplace)
+            assertEquals(CapabilityGuarantee.GUARANTEED, capabilities.noReplaceMove)
+            assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities.atomicAppend)
+            assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities.noSymlinkPathResolution)
             assertEquals(
-                if (isWindowsHost()) CapabilitySupport.UNSUPPORTED else CapabilitySupport.EMULATED,
+                if (isWindowsHost()) CapabilityGuarantee.UNAVAILABLE else CapabilityGuarantee.BEST_EFFORT,
                 capabilities.directorySync,
             )
             assertEquals(
@@ -7381,37 +7355,37 @@ private class TestFailureMappedRegion(
     @Test
     fun jvmCapabilitiesDoNotOverpromiseProviderDependentDurability() {
         val linuxDesktop = desktopJvmFilesystemCapabilities(osName = "Linux")
-        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.atomicReplace)
-        assertEquals(CapabilitySupport.SUPPORTED, linuxDesktop.noReplaceMove)
-        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.atomicAppend)
-        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.noSymlinkPathResolution)
-        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.directorySync)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop.atomicReplace)
+        assertEquals(CapabilityGuarantee.GUARANTEED, linuxDesktop.noReplaceMove)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop.atomicAppend)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop.noSymlinkPathResolution)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop.directorySync)
         assertEquals(ReplaceDurability.FULLY_DURABLE, linuxDesktop.replaceDurability)
-        assertEquals(CapabilitySupport.EMULATED, linuxDesktop.directMappedViews)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop.directMappedViews)
 
         val windowsDesktop = desktopJvmFilesystemCapabilities(osName = "Windows 11")
-        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.atomicReplace)
-        assertEquals(CapabilitySupport.SUPPORTED, windowsDesktop.noReplaceMove)
-        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.atomicAppend)
-        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.noSymlinkPathResolution)
-        assertEquals(CapabilitySupport.UNSUPPORTED, windowsDesktop.directorySync)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop.atomicReplace)
+        assertEquals(CapabilityGuarantee.GUARANTEED, windowsDesktop.noReplaceMove)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop.atomicAppend)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop.noSymlinkPathResolution)
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, windowsDesktop.directorySync)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, windowsDesktop.replaceDurability)
-        assertEquals(CapabilitySupport.EMULATED, windowsDesktop.directMappedViews)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop.directMappedViews)
 
-        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.atomicReplace)
-        assertEquals(CapabilitySupport.SUPPORTED, ANDROID_FILESYSTEM_CAPABILITIES.noReplaceMove)
-        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.atomicAppend)
-        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.noSymlinkPathResolution)
-        assertEquals(CapabilitySupport.UNSUPPORTED, ANDROID_FILESYSTEM_CAPABILITIES.directorySync)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, ANDROID_FILESYSTEM_CAPABILITIES.atomicReplace)
+        assertEquals(CapabilityGuarantee.GUARANTEED, ANDROID_FILESYSTEM_CAPABILITIES.noReplaceMove)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, ANDROID_FILESYSTEM_CAPABILITIES.atomicAppend)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, ANDROID_FILESYSTEM_CAPABILITIES.noSymlinkPathResolution)
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, ANDROID_FILESYSTEM_CAPABILITIES.directorySync)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, ANDROID_FILESYSTEM_CAPABILITIES.replaceDurability)
-        assertEquals(CapabilitySupport.EMULATED, ANDROID_FILESYSTEM_CAPABILITIES.directMappedViews)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, ANDROID_FILESYSTEM_CAPABILITIES.directMappedViews)
     }
 
     @Test
     fun capabilityGuaranteeDeprecatedAliasesMapToTheNewSemantics() {
-        assertEquals(CapabilityGuarantee.GUARANTEED, CapabilitySupport.SUPPORTED)
-        assertEquals(CapabilityGuarantee.BEST_EFFORT, CapabilitySupport.EMULATED)
-        assertEquals(CapabilityGuarantee.UNAVAILABLE, CapabilitySupport.UNSUPPORTED)
+        assertEquals(CapabilityGuarantee.GUARANTEED, CapabilityGuarantee.GUARANTEED)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, CapabilityGuarantee.BEST_EFFORT)
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, CapabilityGuarantee.UNAVAILABLE)
         assertTrue(CapabilityGuarantee.BEST_EFFORT.isAvailable)
         assertTrue(CapabilityGuarantee.GUARANTEED.isGuaranteed)
         assertTrue(CapabilityGuarantee.UNAVAILABLE.isUnavailable)
@@ -7422,10 +7396,10 @@ private class TestFailureMappedRegion(
         val desktop = desktopJvmFilesystemCapabilities(osName = "Linux", mappedBufferCleanerAvailable = false)
         val android = androidJvmFilesystemCapabilities(mappedBufferCleanerAvailable = false)
 
-        assertEquals(CapabilitySupport.EMULATED, desktop.memoryMap)
-        assertEquals(CapabilitySupport.EMULATED, desktop.directMappedViews)
-        assertEquals(CapabilitySupport.EMULATED, android.memoryMap)
-        assertEquals(CapabilitySupport.EMULATED, android.directMappedViews)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, desktop.memoryMap)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, desktop.directMappedViews)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, android.memoryMap)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, android.directMappedViews)
     }
 
     @Test

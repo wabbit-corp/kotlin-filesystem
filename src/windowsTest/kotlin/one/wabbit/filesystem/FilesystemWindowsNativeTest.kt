@@ -368,7 +368,7 @@ class FilesystemWindowsNativeTest {
                 target = target,
                 options =
                     CopyOptions(
-                        preserveTimestamps = true,
+                        metadataPreservation = MetadataPreservationProfile.TIMESTAMPS + MetadataPreservationAspect.CREATION_TIME,
                         sourceSymlinkPolicy = SymlinkPolicy.Follow,
                     ),
             )
@@ -406,7 +406,7 @@ class FilesystemWindowsNativeTest {
                 target = target,
                 options =
                     CopyOptions(
-                        preservePermissions = true,
+                        metadataPreservation = MetadataPreservationProfile.PERMISSIONS,
                         sourceSymlinkPolicy = SymlinkPolicy.Follow,
                     ),
             )
@@ -927,8 +927,8 @@ class FilesystemWindowsNativeTest {
     @Test
     fun dataOnlySyncCapabilityDoesNotOverpromiseNtPathAvailability() {
         val capabilities = Filesystem.capabilities()
-        assertEquals(CapabilitySupport.EMULATED, capabilities.dataOnlySync)
-        assertEquals(CapabilitySupport.SUPPORTED, capabilities.atomicReplace)
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities.dataOnlySync)
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities.atomicReplace)
         assertEquals(ReplaceDurability.NO_DIRECTORY_DURABILITY, capabilities.replaceDurability)
         if (windowsNtDataSyncAvailableForTesting()) {
             assertTrue(windowsNtDataSyncAvailableForTesting())

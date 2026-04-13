@@ -239,24 +239,7 @@ enum class CapabilityGuarantee {
 
     val isUnavailable: Boolean
         get() = this == UNAVAILABLE
-
-    companion object {
-        @Deprecated("Use GUARANTEED instead.", ReplaceWith("GUARANTEED"))
-        val SUPPORTED: CapabilityGuarantee
-            get() = GUARANTEED
-
-        @Deprecated("Use BEST_EFFORT instead.", ReplaceWith("BEST_EFFORT"))
-        val EMULATED: CapabilityGuarantee
-            get() = BEST_EFFORT
-
-        @Deprecated("Use UNAVAILABLE instead.", ReplaceWith("UNAVAILABLE"))
-        val UNSUPPORTED: CapabilityGuarantee
-            get() = UNAVAILABLE
-    }
 }
-
-@Deprecated("Use CapabilityGuarantee instead.")
-typealias CapabilitySupport = CapabilityGuarantee
 
 enum class ReplaceDurability {
     FULLY_DURABLE,
@@ -548,7 +531,9 @@ private val LEGACY_OPERATION_KIND_BY_LABEL: Map<String, FilesystemOperation> =
 private val DEFAULT_OPERATION_DETAIL_BY_KIND: Map<FilesystemOperation, String> =
     buildMap {
         LEGACY_OPERATION_KIND_BY_LABEL.forEach { (label, kind) ->
-            putIfAbsent(kind, label)
+            if (kind !in this) {
+                put(kind, label)
+            }
         }
     }
 
@@ -1266,28 +1251,6 @@ data class MetadataPreservationProfile(
                 MetadataPreservationAspect.LAST_MODIFIED_TIME,
                 MetadataPreservationAspect.LAST_ACCESSED_TIME,
             )
-
-        /**
-         * Compatibility profile used by the legacy `preserveTimestamps` booleans.
-         *
-         * On JVM-like and Windows backends the old flag already copied creation time when the
-         * runtime could set it, so the compatibility mapping keeps that behavior.
-         */
-        val LEGACY_TIMESTAMPS = TIMESTAMPS + MetadataPreservationAspect.CREATION_TIME
-
-        fun legacy(
-            preservePermissions: Boolean,
-            preserveTimestamps: Boolean,
-        ): MetadataPreservationProfile {
-            var profile = NONE
-            if (preservePermissions) {
-                profile += PERMISSIONS
-            }
-            if (preserveTimestamps) {
-                profile += LEGACY_TIMESTAMPS
-            }
-            return profile
-        }
     }
 }
 
@@ -1523,13 +1486,6 @@ internal fun lookupPolicyForCopySource(policy: CopySourceSymlinkPolicy): LookupS
         else -> LookupSymlinkPolicy.NoFollowFinal
     }
 
-internal fun defaultReplaceTargetPathPolicy(policy: EntryPathSymlinkPolicy): ReplaceTargetPathPolicy =
-    if (policy.rejectsAnyInPath) {
-        ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
-    } else {
-        ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY
-    }
-
 internal fun logicalMetadataSize(
     type: EntryType,
     rawSize: Long?,
@@ -1753,7 +1709,6 @@ internal fun OpenRequest.toOpenOptionsOrNull(): OpenOptions? =
         is OpenIntent.Append -> null
     }
 
-@Suppress("DEPRECATION")
 data class ReplaceOptions(
     val fileSyncMode: SyncMode = SyncMode.FULL,
     val syncFile: Boolean = true,
@@ -1762,23 +1717,8 @@ data class ReplaceOptions(
     val requireDirectorySyncAvailability: Boolean = false,
     val minimumReplaceDurability: ReplaceDurability? = null,
     val createParentDirectories: Boolean = true,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
-    )
-    val preservePermissions: Boolean = true,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
-    )
-    val preserveTimestamps: Boolean = false,
-    val metadataPreservation: MetadataPreservationProfile? = null,
-    @Deprecated(
-        message = "atomicReplace always replaces the target path entry. Use targetPathPolicy instead.",
-        replaceWith = ReplaceWith("targetPathPolicy"),
-    )
-    val targetSymlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
-    val targetPathPolicy: ReplaceTargetPathPolicy = defaultReplaceTargetPathPolicy(targetSymlinkPolicy),
+    val metadataPreservation: MetadataPreservationProfile = MetadataPreservationProfile.PERMISSIONS,
+    val targetPathPolicy: ReplaceTargetPathPolicy = ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY,
     val atomicMoveFallback: AtomicMoveFallback = AtomicMoveFallback.FALLBACK_TO_NON_ATOMIC,
     val tempCreationAttributes: CreationAttributes = CreationAttributes.NONE,
     val tempPrefix: String? = null,
@@ -1796,20 +1736,13 @@ data class ReplaceOptions(
                 "ReplaceOptions.minimumReplaceDurability=FULLY_DURABLE requires syncDirectory=true"
             }
         }
-        if (targetSymlinkPolicy == EntryPathSymlinkPolicy.RejectAnyInPath) {
-            require(targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH) {
-                "ReplaceOptions.targetPathPolicy must be REJECT_ANY_IN_PATH when " +
-                    "targetSymlinkPolicy=RejectAnyInPath"
-            }
-        }
     }
 
     val rejectSymlinksInTargetPath: Boolean
         get() = targetPathPolicy == ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH
 
-    @Suppress("DEPRECATION")
     val effectiveMetadataPreservation: MetadataPreservationProfile
-        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
+        get() = metadataPreservation
 }
 
 /**
@@ -1956,17 +1889,7 @@ data class CopyOptions(
     val sourceSymlinkPolicy: CopySourceSymlinkPolicy = CopySourceSymlinkPolicy.Follow,
     val targetSymlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     val createParentDirectories: Boolean = false,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
-    )
-    val preservePermissions: Boolean = false,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
-    )
-    val preserveTimestamps: Boolean = false,
-    val metadataPreservation: MetadataPreservationProfile? = null,
+    val metadataPreservation: MetadataPreservationProfile = MetadataPreservationProfile.NONE,
     val bufferSize: Int = 64 * 1024,
     val specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
 ) {
@@ -1985,9 +1908,8 @@ data class CopyOptions(
     val copySourceLinkItself: Boolean
         get() = sourceSymlinkPolicy.copiesLinkItself
 
-    @Suppress("DEPRECATION")
     val effectiveMetadataPreservation: MetadataPreservationProfile
-        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
+        get() = metadataPreservation
 }
 
 data class TreeTransferOptions(
@@ -1997,17 +1919,7 @@ data class TreeTransferOptions(
     val replaceExisting: Boolean = false,
     val deleteExtraneous: Boolean = false,
     val transferStrategy: TreeTransferStrategy = TreeTransferStrategy.CLONE_OR_SPARSE,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.PERMISSIONS"),
-    )
-    val preservePermissions: Boolean = false,
-    @Deprecated(
-        message = "Use metadataPreservation instead.",
-        replaceWith = ReplaceWith("metadataPreservation = MetadataPreservationProfile.LEGACY_TIMESTAMPS"),
-    )
-    val preserveTimestamps: Boolean = false,
-    val metadataPreservation: MetadataPreservationProfile? = null,
+    val metadataPreservation: MetadataPreservationProfile = MetadataPreservationProfile.NONE,
     val bufferSize: Int = 64 * 1024,
     val specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
 ) {
@@ -2026,9 +1938,8 @@ data class TreeTransferOptions(
     val copySourceLinksItself: Boolean
         get() = sourceSymlinkPolicy.copiesLinkItself
 
-    @Suppress("DEPRECATION")
     val effectiveMetadataPreservation: MetadataPreservationProfile
-        get() = metadataPreservation ?: MetadataPreservationProfile.legacy(preservePermissions, preserveTimestamps)
+        get() = metadataPreservation
 }
 
 /**
@@ -2036,8 +1947,7 @@ data class TreeTransferOptions(
  *
  * Use [code] and [operationKind] for programmatic handling.
  * [operationDetail] remains a diagnostic label and may reflect a high-level action,
- * a backend-specific primitive, or a syscall label. The deprecated [operation] alias remains for
- * source compatibility only.
+ * a backend-specific primitive, or a syscall label.
  * [platformError] carries raw platform diagnostics when the backend has them
  * available, such as `errno`, Win32 error codes, or JVM exception type names.
  */
@@ -2052,10 +1962,6 @@ open class FilesystemException(
     val platformError: FilesystemPlatformError? = null,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause) {
-    @Deprecated("Use operationDetail instead.")
-    val operation: String?
-        get() = operationDetail
-
     val isRetryable: Boolean
         get() = code.isRetryable
 
@@ -2084,10 +1990,7 @@ open class FilesystemException(
         cause = cause,
     )
 
-    @Deprecated(
-        message = "Compatibility shim only. Use the OperationTag constructor or explicit operationKind/operationDetail.",
-    )
-    constructor(
+    internal constructor(
         message: String,
         path: Path? = null,
         targetPath: Path? = null,
@@ -4181,32 +4084,10 @@ interface FilesystemProvider {
     )
 
     @Throws(FilesystemException::class)
-    @Deprecated(
-        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
-        replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
-    )
-    fun atomicReplace(
-        target: Path,
-        options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
-    )
-
-    @Throws(FilesystemException::class)
     fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle) -> Unit,
-    ): AtomicReplaceResult
-
-    @Throws(FilesystemException::class)
-    @Deprecated(
-        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
-        replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
-    )
-    fun atomicReplaceResult(
-        target: Path,
-        options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
     ): AtomicReplaceResult
 
     @Throws(FilesystemException::class)
@@ -5668,19 +5549,6 @@ object Filesystem {
         )
     }
 
-    @Throws(FilesystemException::class)
-    @Deprecated(
-        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
-        replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
-    )
-    fun atomicReplace(
-        target: Path,
-        options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
-    ) {
-        atomicReplace(target, options) { handle -> writer(handle, handle.path) }
-    }
-
     /**
      * Like [atomicReplace], but returns whether the replace move actually completed atomically or
      * whether a non-atomic fallback path was used.
@@ -5708,18 +5576,6 @@ object Filesystem {
             delete = { path, recursive, ignoreMissing -> delete(path, recursive, ignoreMissing) },
             writer = writer,
         )
-
-    @Throws(FilesystemException::class)
-    @Deprecated(
-        message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
-        replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
-    )
-    fun atomicReplaceResult(
-        target: Path,
-        options: ReplaceOptions = ReplaceOptions(),
-        writer: (FileHandle, Path) -> Unit,
-    ): AtomicReplaceResult =
-        atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }
 
     /**
      * Convenience wrapper around [atomicReplace] that writes [bytes] to the replacement temp file.
@@ -6609,24 +6465,10 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.atomicReplace(target, options, writer)
     }
 
-    override fun atomicReplace(
-        target: Path,
-        options: ReplaceOptions,
-        writer: (FileHandle, Path) -> Unit,
-    ) {
-        Filesystem.atomicReplace(target, options, writer)
-    }
-
     override fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions,
         writer: (FileHandle) -> Unit,
-    ): AtomicReplaceResult = Filesystem.atomicReplaceResult(target, options, writer)
-
-    override fun atomicReplaceResult(
-        target: Path,
-        options: ReplaceOptions,
-        writer: (FileHandle, Path) -> Unit,
     ): AtomicReplaceResult = Filesystem.atomicReplaceResult(target, options, writer)
 
     override fun atomicReplaceBytes(
@@ -8783,30 +8625,6 @@ fun ReadableFileHandle.readUpToAt(
     )
 }
 
-@Deprecated(
-    message = "Use readUpToAt(...) for short-read semantics.",
-    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
-)
-@Throws(FilesystemException::class)
-fun ReadableFileHandle.readAtMostAt(
-    offset: Long,
-    destination: ByteArray,
-    destinationOffset: Int = 0,
-    byteCount: Int = destination.size - destinationOffset,
-): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
-
-@Deprecated(
-    message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
-    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
-)
-@Throws(FilesystemException::class)
-fun ReadableFileHandle.readFullyAt(
-    offset: Long,
-    destination: ByteArray,
-    destinationOffset: Int = 0,
-    byteCount: Int = destination.size - destinationOffset,
-): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
-
 @Throws(FilesystemException::class)
 fun ReadableFileHandle.readExactlyAt(
     offset: Long,
@@ -9061,30 +8879,6 @@ fun ReadableMemoryMappedRegion.readUpToAt(
         total = 0,
     )
 }
-
-@Deprecated(
-    message = "Use readUpToAt(...) for short-read semantics.",
-    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
-)
-@Throws(FilesystemException::class)
-fun ReadableMemoryMappedRegion.readAtMostAt(
-    offset: Long,
-    destination: ByteArray,
-    destinationOffset: Int = 0,
-    byteCount: Int = destination.size - destinationOffset,
-): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
-
-@Deprecated(
-    message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
-    replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
-)
-@Throws(FilesystemException::class)
-fun ReadableMemoryMappedRegion.readFullyAt(
-    offset: Long,
-    destination: ByteArray,
-    destinationOffset: Int = 0,
-    byteCount: Int = destination.size - destinationOffset,
-): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
 
 @Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readExactlyAt(
