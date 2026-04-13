@@ -2079,13 +2079,15 @@ private fun jvmDirectoryEntry(
 ): DirectoryEntry {
     val childPath = directoryEntryPath(directory, name)
     if (attributes == null) {
-        return DirectoryEntry(name)
+        return DirectoryEntry(name = name, path = childPath)
     }
     val metadata = attributes.toFileMetadata(childPath, followSymlinks = false)
     return DirectoryEntry(
         name = name,
         typeHint = metadata.type,
         fileIdentity = metadata.fileIdentity,
+        path = childPath,
+        metadata = metadata,
     )
 }
 

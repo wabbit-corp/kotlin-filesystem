@@ -1022,7 +1022,7 @@ private class WindowsDirectoryHandle(
             }
             try {
                 while (true) {
-                    val entry = windowsDirectoryEntry(data)
+                    val entry = windowsDirectoryEntry(path, data)
                     if (entry != null) {
                         visitor(entry)
                     }
@@ -2782,14 +2782,19 @@ private fun hasAttribute(
     flag: Int,
 ): Boolean = (attributes.toLong() and flag.toLong()) != 0L
 
-private fun windowsDirectoryEntry(data: WIN32_FIND_DATAW): DirectoryEntry? {
+private fun windowsDirectoryEntry(
+    directory: Path,
+    data: WIN32_FIND_DATAW,
+): DirectoryEntry? {
     val name = data.cFileName.toKStringFromUtf16()
     if (name == "." || name == "..") {
         return null
     }
+    val entryName = Path(name)
     return DirectoryEntry(
-        name = Path(name),
+        name = entryName,
         typeHint = windowsDirectoryEntryTypeHint(data.dwFileAttributes, data.dwReserved0),
+        path = directoryEntryPath(directory, entryName),
     )
 }
 

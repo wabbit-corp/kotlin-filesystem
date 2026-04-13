@@ -163,6 +163,48 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun rawDirectoryEntriesExposeRawNamesAndFullPaths() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-raw-entries-")
+        try {
+            val regionDir = childOf(tempDir, "region")
+            val nestedDir = childOf(regionDir, "nested")
+            val file = childOf(regionDir, "r.0.0.mca")
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(file, "payload".encodeToByteArray())
+
+            Filesystem.openPosixRawDirectory(regionDir).use { directory ->
+                val entries = directory.listRawEntriesSorted()
+
+                assertEquals(
+                    listOf(PosixRawName.utf8("nested"), PosixRawName.utf8("r.0.0.mca")),
+                    entries.map { it.rawName },
+                )
+                assertEquals(
+                    listOf(Path("nested"), Path("r.0.0.mca")),
+                    entries.map { it.name },
+                )
+                assertEquals(
+                    listOf(nestedDir, file),
+                    entries.map { assertNotNull(it.path) },
+                )
+                assertEquals(
+                    listOf(
+                        directory.rawPath.resolve(PosixRawName.utf8("nested")),
+                        directory.rawPath.resolve(PosixRawName.utf8("r.0.0.mca")),
+                    ),
+                    entries.map { it.rawPath },
+                )
+                assertEquals(
+                    listOf(EntryType.DIRECTORY, EntryType.FILE),
+                    entries.map { it.typeHint },
+                )
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun moveWithoutReplaceLeavesTargetAndSourceWhenTargetExists() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-move-")
         try {

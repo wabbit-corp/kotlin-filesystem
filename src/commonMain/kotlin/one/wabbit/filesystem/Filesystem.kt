@@ -1695,19 +1695,69 @@ interface OpenFileHandle {
  * Best-effort metadata hint returned by directory enumeration.
  *
  * [name] is always a single entry name relative to the listed directory, never a full path.
- * [typeHint] and [fileIdentity] are optional because not every backend can expose them cheaply
- * during enumeration.
+ * [path] is the full child path when the enumerator knows the listed directory path.
+ * [typeHint], [fileIdentity], and [metadata] are optional because not every backend can expose
+ * them cheaply during enumeration.
  */
 data class DirectoryEntry(
     val name: Path,
     val typeHint: EntryType? = null,
     val fileIdentity: FileIdentity? = null,
+    val path: Path? = null,
+    val metadata: FileMetadata? = null,
 ) {
     init {
         requireDirectoryEntryName(name)
+        path?.let {
+            require(fileNameOf(it) == name.toString()) {
+                "DirectoryEntry.path must end with name $name, got $it"
+            }
+        }
+        metadata?.let {
+            path?.let { entryPath ->
+                require(it.path == entryPath) {
+                    "DirectoryEntry.metadata.path must match path $entryPath, got ${it.path}"
+                }
+            }
+        }
     }
 
-    fun pathIn(directory: Path): Path = childOf(directory, name.toString())
+    val bestEffortType: EntryType?
+        get() = metadata?.type ?: typeHint
+
+    val bestEffortFileIdentity: FileIdentity?
+        get() = metadata?.fileIdentity ?: fileIdentity
+
+    fun pathIn(directory: Path): Path = path ?: childOf(directory, name.toString())
+}
+
+/**
+ * Rich entry returned by tree traversal.
+ *
+ * [metadata] is always populated because traversal already stats each visited path in order to
+ * drive recursion and cycle detection. [name] is the final lexical component of [path], or empty
+ * for roots that do not have a filename component.
+ */
+data class WalkEntry(
+    val path: Path,
+    val depth: Int,
+    val metadata: FileMetadata,
+    val name: Path = Path(fileNameOf(path)),
+) {
+    init {
+        require(depth >= 0) {
+            "depth must be >= 0, got $depth"
+        }
+        require(metadata.path == path) {
+            "WalkEntry.metadata.path must match path $path, got ${metadata.path}"
+        }
+    }
+
+    val typeHint: EntryType
+        get() = metadata.type
+
+    val fileIdentity: FileIdentity?
+        get() = metadata.fileIdentity
 }
 
 /**
@@ -1724,7 +1774,7 @@ interface DirectoryHandle {
         get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
 
     fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
-        listEach { visitor(DirectoryEntry(it)) }
+        listEach { name -> visitor(DirectoryEntry(name = name, path = directoryEntryPath(path, name))) }
     }
 
     fun listEntries(): List<DirectoryEntry> =
@@ -1886,7 +1936,7 @@ interface RootHandle {
     val semantics: DirectoryHandleSemantics
 
     fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
-        listEach { visitor(DirectoryEntry(it)) }
+        listEach { name -> visitor(DirectoryEntry(name = name, path = directoryEntryPath(path, name))) }
     }
 
     fun listEntries(): List<DirectoryEntry> =
@@ -2485,10 +2535,23 @@ interface FilesystemProvider {
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<Path>
 
+    fun walkEntriesSequence(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): Sequence<WalkEntry>
+
     fun walk(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): List<Path>
+
+    fun walkEntries(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): List<WalkEntry> =
+        buildList {
+            walkEntriesSequence(path, options).forEach(::add)
+        }
 
     fun delete(
         path: Path,
@@ -3421,10 +3484,20 @@ object Filesystem {
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<Path> = walkSequenceImpl(path, options)
 
+    fun walkEntriesSequence(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): Sequence<WalkEntry> = walkEntriesSequenceImpl(path, options)
+
     fun walk(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): List<Path> = walkSequence(path, options).toList()
+
+    fun walkEntries(
+        path: Path,
+        options: TraversalOptions = TraversalOptions(),
+    ): List<WalkEntry> = walkEntriesSequence(path, options).toList()
 
     fun delete(
         path: Path,
@@ -4109,10 +4182,20 @@ object LocalFileSystem : FilesystemProvider {
         options: TraversalOptions,
     ): Sequence<Path> = Filesystem.walkSequence(path, options)
 
+    override fun walkEntriesSequence(
+        path: Path,
+        options: TraversalOptions,
+    ): Sequence<WalkEntry> = Filesystem.walkEntriesSequence(path, options)
+
     override fun walk(
         path: Path,
         options: TraversalOptions,
     ): List<Path> = Filesystem.walk(path, options)
+
+    override fun walkEntries(
+        path: Path,
+        options: TraversalOptions,
+    ): List<WalkEntry> = Filesystem.walkEntries(path, options)
 
     override fun delete(
         path: Path,
@@ -7717,7 +7800,12 @@ private fun isRootPath(path: Path): Boolean {
 private fun walkSequenceImpl(
     path: Path,
     options: TraversalOptions,
-): Sequence<Path> =
+): Sequence<Path> = walkEntriesSequenceImpl(path, options).map { it.path }
+
+private fun walkEntriesSequenceImpl(
+    path: Path,
+    options: TraversalOptions,
+): Sequence<WalkEntry> =
     sequence {
         val rootPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "walk")
         val root = Filesystem.stat(rootPath, followSymlinks = options.followSymlinks)
@@ -7737,7 +7825,7 @@ private fun walkSequenceImpl(
         while (pending.isNotEmpty()) {
             val (current, depth) = pending.removeLast()
             val metadata = Filesystem.stat(current, followSymlinks = options.followSymlinks)
-            yield(current)
+            yield(WalkEntry(path = current, depth = depth, metadata = metadata))
 
             if (depth >= options.maxDepth) {
                 continue
@@ -7750,9 +7838,9 @@ private fun walkSequenceImpl(
                         continue
                     }
                 }
-                Filesystem.list(current, ListOptions(options.symlinkPolicy))
+                Filesystem.listEntries(current, ListOptions(options.symlinkPolicy))
                     .asReversed()
-                    .forEach { child -> pending.addLast(child to (depth + 1)) }
+                    .forEach { child -> pending.addLast(child.pathIn(current) to (depth + 1)) }
             }
         }
     }

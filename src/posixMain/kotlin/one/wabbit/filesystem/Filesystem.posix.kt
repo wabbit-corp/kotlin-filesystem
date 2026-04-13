@@ -220,10 +220,45 @@ internal interface PosixDescriptorHandle : OpenFileHandle {
     val fd: Int
 }
 
+data class PosixRawDirectoryEntry(
+    val entry: DirectoryEntry,
+    val rawName: PosixRawName,
+    val rawPath: PosixRawPath,
+) {
+    val name: Path
+        get() = entry.name
+
+    val path: Path?
+        get() = entry.path
+
+    val typeHint: EntryType?
+        get() = entry.bestEffortType
+
+    val fileIdentity: FileIdentity?
+        get() = entry.bestEffortFileIdentity
+
+    val metadata: FileMetadata?
+        get() = entry.metadata
+}
+
 interface PosixRawDirectoryHandle : DirectoryHandle {
     val rawPath: PosixRawPath
 
-    fun listRawEach(visitor: (PosixRawName) -> Unit)
+    fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit)
+
+    fun listRawEntries(): List<PosixRawDirectoryEntry> =
+        buildList {
+            listRawEntriesEach(::add)
+        }
+
+    fun listRawEntriesSorted(): List<PosixRawDirectoryEntry> =
+        listRawEntries().sortedWith(
+            Comparator { first, second -> comparePosixRawNames(first.rawName, second.rawName) },
+        )
+
+    fun listRawEach(visitor: (PosixRawName) -> Unit) {
+        listRawEntriesEach { visitor(it.rawName) }
+    }
 
     fun listRaw(): List<PosixRawName> =
         buildList {
@@ -1448,20 +1483,14 @@ internal class PosixDirectoryHandle(
         get() = DirectoryHandleSemantics.ANCHORED
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
-        listRawEntriesEach { visitor(it) }
+        listRawEntriesEach { visitor(it.entry) }
     }
 
     override fun listEach(visitor: (Path) -> Unit) {
-        listRawEach { name ->
-            visitor(Path(name.toString()))
-        }
+        listRawEntriesEach { visitor(it.name) }
     }
 
-    override fun listRawEach(visitor: (PosixRawName) -> Unit) {
-        listRawEntriesEach { visitor(posixRawNameOf(it.name)) }
-    }
-
-    private fun listRawEntriesEach(visitor: (DirectoryEntry) -> Unit) {
+    override fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit) {
         checkOpen()
         val listingFd =
             memScoped {
@@ -1491,7 +1520,7 @@ internal class PosixDirectoryHandle(
                     }
                     throw errnoException("list", path, err)
                 }
-                val entryName = posixDirectoryEntry(entry)
+                val entryName = posixRawDirectoryEntry(path, rawPath, entry)
                 if (entryName != null) {
                     visitor(entryName)
                 }
@@ -3065,14 +3094,26 @@ private fun readPosixDirentNameBytes(entry: CPointer<platform.posix.dirent>): By
     return bytes
 }
 
-private fun posixDirectoryEntry(entry: CPointer<platform.posix.dirent>): DirectoryEntry? {
-    val name = readPosixDirentNameBytes(entry)
-    if (name.contentEquals(POSIX_DOT_BYTES) || name.contentEquals(POSIX_DOT_DOT_BYTES)) {
+private fun posixRawDirectoryEntry(
+    directory: Path,
+    rawDirectory: PosixRawPath,
+    entry: CPointer<platform.posix.dirent>,
+): PosixRawDirectoryEntry? {
+    val nameBytes = readPosixDirentNameBytes(entry)
+    if (nameBytes.contentEquals(POSIX_DOT_BYTES) || nameBytes.contentEquals(POSIX_DOT_DOT_BYTES)) {
         return null
     }
-    return DirectoryEntry(
-        name = Path(PosixRawName.of(name).toString()),
-        typeHint = posixDirentTypeHint(entry),
+    val rawName = PosixRawName.of(nameBytes)
+    val entryName = Path(rawName.toString())
+    return PosixRawDirectoryEntry(
+        entry =
+            DirectoryEntry(
+                name = entryName,
+                typeHint = posixDirentTypeHint(entry),
+                path = directoryEntryPath(directory, entryName),
+            ),
+        rawName = rawName,
+        rawPath = rawDirectory.resolve(rawName),
     )
 }
 

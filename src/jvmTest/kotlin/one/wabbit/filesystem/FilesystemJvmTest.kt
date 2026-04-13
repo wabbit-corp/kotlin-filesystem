@@ -620,6 +620,13 @@ class FilesystemJvmTest {
             val listed = Filesystem.listEntries(regionDir)
             assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), listed.map { it.name }.toSet())
             assertEquals(
+                setOf(
+                    Path(tempDir.resolve("region").resolve("nested").toString()),
+                    Path(tempDir.resolve("region").resolve("r.4.4.mca").toString()),
+                ),
+                listed.mapNotNull { it.path }.toSet(),
+            )
+            assertEquals(
                 EntryType.DIRECTORY,
                 listed.single { it.name == Path("nested") }.typeHint,
             )
@@ -627,6 +634,8 @@ class FilesystemJvmTest {
                 EntryType.FILE,
                 listed.single { it.name == Path("r.4.4.mca") }.typeHint,
             )
+            assertNotNull(listed.single { it.name == Path("nested") }.metadata)
+            assertNotNull(listed.single { it.name == Path("r.4.4.mca") }.metadata)
             assertEquals(
                 listOf("nested", "r.4.4.mca"),
                 Filesystem.listEntriesSorted(regionDir).map { it.name.toString() },
@@ -637,6 +646,13 @@ class FilesystemJvmTest {
                 directory.listEntriesEach(streamed::add)
                 assertEquals(setOf(Path("nested"), Path("r.4.4.mca")), streamed.map { it.name }.toSet())
                 assertEquals(
+                    setOf(
+                        Path(tempDir.resolve("region").resolve("nested").toString()),
+                        Path(tempDir.resolve("region").resolve("r.4.4.mca").toString()),
+                    ),
+                    streamed.mapNotNull { it.path }.toSet(),
+                )
+                assertEquals(
                     EntryType.DIRECTORY,
                     streamed.single { it.name == Path("nested") }.typeHint,
                 )
@@ -644,7 +660,50 @@ class FilesystemJvmTest {
                     EntryType.FILE,
                     streamed.single { it.name == Path("r.4.4.mca") }.typeHint,
                 )
+                assertNotNull(streamed.single { it.name == Path("nested") }.metadata)
+                assertNotNull(streamed.single { it.name == Path("r.4.4.mca") }.metadata)
             }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun walkEntriesExposeDepthAndCachedMetadata() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-walk-entries-")
+        try {
+            val root = Path(tempDir.resolve("world").toString())
+            val regionDir = Path(tempDir.resolve("world").resolve("region").toString())
+            val nestedDir = Path(tempDir.resolve("world").resolve("region").resolve("nested").toString())
+            val file = Path(tempDir.resolve("world").resolve("region").resolve("nested").resolve("r.4.4.mca").toString())
+
+            Filesystem.createDirectories(nestedDir)
+            Filesystem.atomicReplaceBytes(file, "payload".encodeToByteArray())
+
+            val walked = Filesystem.walkEntries(root)
+
+            assertEquals(
+                listOf(root, regionDir, nestedDir, file),
+                walked.map { it.path },
+            )
+            assertEquals(listOf(0, 1, 2, 3), walked.map { it.depth })
+            assertEquals(
+                listOf(EntryType.DIRECTORY, EntryType.DIRECTORY, EntryType.DIRECTORY, EntryType.FILE),
+                walked.map { it.typeHint },
+            )
+            assertEquals(
+                listOf(Path("world"), Path("region"), Path("nested"), Path("r.4.4.mca")),
+                walked.map { it.name },
+            )
+            assertTrue(walked.all { it.metadata.exists })
+            assertEquals(
+                walked.map { it.path },
+                Filesystem.walkEntriesSequence(root).map { it.path }.toList(),
+            )
+            assertEquals(
+                walked.map { it.path },
+                Filesystem.walkSequence(root).toList(),
+            )
         } finally {
             tempDir.toFile().deleteRecursively()
         }
