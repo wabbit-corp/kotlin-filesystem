@@ -1663,8 +1663,10 @@ interface FileRangeLock {
     val offset: Long
     val length: Long
 
+    @Throws(FilesystemException::class)
     fun release()
 
+    @Throws(FilesystemException::class)
     fun close() {
         release()
     }
@@ -1877,6 +1879,7 @@ interface ReadableMemoryMappedRegion : BinaryReadableView {
     val offset: Long
     override val length: Long
 
+    @Throws(FilesystemException::class)
     fun readAt(
         offset: Long,
         destination: ByteArray,
@@ -1884,6 +1887,7 @@ interface ReadableMemoryMappedRegion : BinaryReadableView {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun window(
         offset: Long = 0L,
         length: Long = this.length - offset,
@@ -1906,10 +1910,12 @@ interface ReadableMemoryMappedRegion : BinaryReadableView {
         byteCount: Int,
     ): Int = readAt(sourceOffset, destination, destinationOffset, byteCount)
 
+    @Throws(FilesystemException::class)
     fun close()
 }
 
 interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
+    @Throws(FilesystemException::class)
     fun writeAt(
         offset: Long,
         source: ByteArray,
@@ -1917,6 +1923,7 @@ interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
         byteCount: Int = source.size - sourceOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     override fun window(
         offset: Long,
         length: Long,
@@ -1943,14 +1950,17 @@ interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
         byteCount: Int,
     ): Int = writeAt(destinationOffset, source, sourceOffset, byteCount)
 
+    @Throws(FilesystemException::class)
     fun sync()
 }
 
 interface OpenFileHandle {
     val path: Path
 
+    @Throws(FilesystemException::class)
     fun size(): Long
 
+    @Throws(FilesystemException::class)
     fun close()
 }
 
@@ -2035,46 +2045,57 @@ interface DirectoryHandle {
     val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
 
+    @Throws(FilesystemException::class)
     fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         listEach { name -> visitor(DirectoryEntry(name = name, path = directoryEntryPath(path, name))) }
     }
 
+    @Throws(FilesystemException::class)
     fun listEntries(): List<DirectoryEntry> =
         buildList {
             listEntriesEach(::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
+    @Throws(FilesystemException::class)
     fun listEach(visitor: (EntryName) -> Unit)
 
+    @Throws(FilesystemException::class)
     fun list(): List<EntryName> =
         buildList {
             listEach(::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listSorted(): List<EntryName> = list().sortedBy { it.toString() }
 
+    @Throws(FilesystemException::class)
     fun stat(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
+    @Throws(FilesystemException::class)
     fun statResult(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): StatResult = stat(name, symlinkPolicy).toStatResult()
 
+    @Throws(FilesystemException::class)
     fun exists(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Boolean = statResult(name, symlinkPolicy).exists
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         name: EntryName,
         create: Boolean = false,
@@ -2083,6 +2104,7 @@ interface DirectoryHandle {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         name: EntryName,
         create: Boolean = false,
@@ -2091,18 +2113,22 @@ interface DirectoryHandle {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         name: EntryName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle
 
+    @Throws(FilesystemException::class)
     fun createDirectory(name: EntryName)
 
+    @Throws(FilesystemException::class)
     fun delete(
         name: EntryName,
         ignoreMissing: Boolean = false,
     )
 
+    @Throws(FilesystemException::class)
     fun move(
         name: EntryName,
         targetDirectory: DirectoryHandle,
@@ -2111,22 +2137,27 @@ interface DirectoryHandle {
         atomic: Boolean = false,
     )
 
+    @Throws(FilesystemException::class)
     fun createHardLink(
         name: EntryName,
         existingDirectory: DirectoryHandle,
         existingName: EntryName,
     )
 
+    @Throws(FilesystemException::class)
     fun createSymbolicLink(
         name: EntryName,
         target: Path,
         targetIsDirectory: Boolean? = null,
     )
 
+    @Throws(FilesystemException::class)
     fun readLink(name: EntryName): Path
 
+    @Throws(FilesystemException::class)
     fun sync()
 
+    @Throws(FilesystemException::class)
     fun close()
 }
 
@@ -2202,46 +2233,57 @@ interface RootHandle {
 
     val semantics: DirectoryHandleSemantics
 
+    @Throws(FilesystemException::class)
     fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         listEach { name -> visitor(DirectoryEntry(name = name, path = directoryEntryPath(path, name))) }
     }
 
+    @Throws(FilesystemException::class)
     fun listEntries(): List<DirectoryEntry> =
         buildList {
             listEntriesEach(::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listEntriesSorted(): List<DirectoryEntry> = listEntries().sortedBy { it.name.toString() }
 
+    @Throws(FilesystemException::class)
     fun listEach(visitor: (EntryName) -> Unit)
 
+    @Throws(FilesystemException::class)
     fun list(): List<EntryName> =
         buildList {
             listEach(::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listSorted(): List<EntryName> = list().sortedBy { it.toString() }
 
+    @Throws(FilesystemException::class)
     fun stat(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): FileMetadata
 
+    @Throws(FilesystemException::class)
     fun statResult(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): StatResult = stat(path, resolutionPolicy).toStatResult()
 
+    @Throws(FilesystemException::class)
     fun exists(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): Boolean = statResult(path, resolutionPolicy).exists
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
     ): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         path: RelativePath,
         create: Boolean = false,
@@ -2250,6 +2292,7 @@ interface RootHandle {
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: RelativePath,
         create: Boolean = false,
@@ -2258,11 +2301,13 @@ interface RootHandle {
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): RootHandle
 
+    @Throws(FilesystemException::class)
     fun close()
 }
 
@@ -2272,6 +2317,7 @@ interface ReadableFileHandle : OpenFileHandle {
     /**
      * Reads up to [byteCount] bytes from [offset] into [destination]. Returns `0` on EOF.
      */
+    @Throws(FilesystemException::class)
     fun readAt(
         offset: Long,
         destination: ByteArray,
@@ -2279,6 +2325,7 @@ interface ReadableFileHandle : OpenFileHandle {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun mapReadOnly(
         offset: Long,
         length: Long,
@@ -2291,6 +2338,7 @@ interface WritableFileHandle : OpenFileHandle {
     /**
      * Writes up to [byteCount] bytes to [offset].
      */
+    @Throws(FilesystemException::class)
     fun writeAt(
         offset: Long,
         source: ByteArray,
@@ -2298,23 +2346,29 @@ interface WritableFileHandle : OpenFileHandle {
         byteCount: Int = source.size - sourceOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun truncate(size: Long)
 
+    @Throws(FilesystemException::class)
     fun sync(mode: SyncMode = SyncMode.FULL)
 
+    @Throws(FilesystemException::class)
     fun preallocate(size: Long): PreallocationResult
 
+    @Throws(FilesystemException::class)
     fun punchHole(
         offset: Long,
         length: Long,
     ): HolePunchResult
 
+    @Throws(FilesystemException::class)
     fun tryLock(
         kind: LockKind = LockKind.EXCLUSIVE,
         offset: Long = 0L,
         length: Long = 0L,
     ): FileRangeLock?
 
+    @Throws(FilesystemException::class)
     fun lock(
         kind: LockKind = LockKind.EXCLUSIVE,
         offset: Long = 0L,
@@ -2332,12 +2386,14 @@ interface WritableFileHandle : OpenFileHandle {
 interface AppendingFileHandle : OpenFileHandle {
     override val path: Path
 
+    @Throws(FilesystemException::class)
     fun append(
         source: ByteArray,
         sourceOffset: Int = 0,
         byteCount: Int = source.size - sourceOffset,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun sync(mode: SyncMode = SyncMode.FULL)
 }
 
@@ -2351,25 +2407,30 @@ interface AppendingFileHandle : OpenFileHandle {
 interface AtomicAppendingFileHandle : OpenFileHandle {
     override val path: Path
 
+    @Throws(FilesystemException::class)
     override fun size(): Long
 
+    @Throws(FilesystemException::class)
     fun append(
         source: ByteArray,
         sourceOffset: Int = 0,
         byteCount: Int = source.size - sourceOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun sync(mode: SyncMode = SyncMode.FULL)
 }
 
 interface FileHandle : ReadableFileHandle, WritableFileHandle {
     override val path: Path
 
+    @Throws(FilesystemException::class)
     fun mapReadWrite(
         offset: Long,
         length: Long,
     ): MemoryMappedRegion
 
+    @Throws(FilesystemException::class)
     fun mapPrivate(
         offset: Long,
         length: Long,
@@ -2381,62 +2442,88 @@ interface FileHandle : ReadableFileHandle, WritableFileHandle {
  *
  * [LocalFileSystem] is the default platform implementation. [Filesystem] remains as the
  * compatibility singleton facade for existing call sites.
+ *
+ * Fallible operations are annotated with `@Throws(FilesystemException::class)` so Kotlin/Native
+ * exports them as throwing Objective-C/Swift methods instead of surfacing uncaught exceptions.
+ *
+ * Missing-path behavior is operation-specific:
+ * - [stat] returns [FileMetadata] with [EntryType.MISSING]
+ * - [statResult] returns [StatResult.Missing]
+ * - [exists] returns `false`
+ *
+ * Unsupported features, permission failures, directory/type mismatches, and other runtime I/O
+ * errors still throw [FilesystemException]. Methods whose names include `BestEffortNoSymlinks`
+ * perform a user-space preflight and are not kernel-enforced or race-free. High-level helpers
+ * such as [cloneOrCopyResult] and [atomicReplaceResult] report fallback behavior explicitly in
+ * their result values.
  */
 interface FilesystemProvider {
     fun capabilities(): FilesystemCapabilities
 
     fun tempDirectory(): Path
 
+    @Throws(FilesystemException::class)
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
 
+    @Throws(FilesystemException::class)
     fun openAnchoredRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle
 
+    @Throws(FilesystemException::class)
     fun openAnchoredDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle
 
+    @Throws(FilesystemException::class)
     fun openAnchoredDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle = openAnchoredDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
     fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: Path,
         followSymlinks: Boolean,
     ): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
     )
     fun openReadOnlySecure(path: Path): ReadableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -2445,6 +2532,7 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -2453,6 +2541,7 @@ interface FilesystemProvider {
         followSymlinks: Boolean,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -2460,6 +2549,7 @@ interface FilesystemProvider {
         truncateExisting: Boolean = false,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -2474,6 +2564,7 @@ interface FilesystemProvider {
         truncateExisting: Boolean = false,
     ): FileHandle
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -2482,6 +2573,7 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -2490,6 +2582,7 @@ interface FilesystemProvider {
         followSymlinks: Boolean,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -2497,6 +2590,7 @@ interface FilesystemProvider {
         truncateExisting: Boolean = false,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -2511,24 +2605,28 @@ interface FilesystemProvider {
         truncateExisting: Boolean = false,
     ): WritableFileHandle
 
+    @Throws(FilesystemException::class)
     fun openAppend(
         path: Path,
         create: Boolean = true,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): AppendingFileHandle
 
+    @Throws(FilesystemException::class)
     fun openAppend(
         path: Path,
         create: Boolean = true,
         followSymlinks: Boolean,
     ): AppendingFileHandle
 
+    @Throws(FilesystemException::class)
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): AtomicAppendingFileHandle
 
+    @Throws(FilesystemException::class)
     fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -2536,11 +2634,13 @@ interface FilesystemProvider {
         rejectSymlinksInPath: Boolean,
     ): AtomicAppendingFileHandle
 
+    @Throws(FilesystemException::class)
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
     ): AtomicAppendingFileHandle
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
@@ -2550,16 +2650,19 @@ interface FilesystemProvider {
         create: Boolean = true,
     ): AtomicAppendingFileHandle
 
+    @Throws(FilesystemException::class)
     fun readAllBytes(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): ByteArray
 
+    @Throws(FilesystemException::class)
     fun readAllBytes(
         path: Path,
         followSymlinks: Boolean,
     ): ByteArray
 
+    @Throws(FilesystemException::class)
     fun writeAllBytes(
         path: Path,
         bytes: ByteArray,
@@ -2567,6 +2670,7 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     )
 
+    @Throws(FilesystemException::class)
     fun writeAllBytes(
         path: Path,
         bytes: ByteArray,
@@ -2574,6 +2678,7 @@ interface FilesystemProvider {
         followSymlinks: Boolean,
     )
 
+    @Throws(FilesystemException::class)
     fun appendBytes(
         path: Path,
         bytes: ByteArray,
@@ -2581,6 +2686,7 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun appendBytes(
         path: Path,
         bytes: ByteArray,
@@ -2588,6 +2694,7 @@ interface FilesystemProvider {
         followSymlinks: Boolean,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun appendBytesAtomically(
         path: Path,
         bytes: ByteArray,
@@ -2595,6 +2702,7 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun appendBytesAtomically(
         path: Path,
         bytes: ByteArray,
@@ -2603,42 +2711,49 @@ interface FilesystemProvider {
         rejectSymlinksInPath: Boolean,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
         options: CopyOptions,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun copyResult(
         source: Path,
         target: Path,
         options: CopyOptions,
     ): CopyResult
 
+    @Throws(FilesystemException::class)
     fun copySparse(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): Long
 
+    @Throws(FilesystemException::class)
     fun copySparseResult(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): CopyResult
 
+    @Throws(FilesystemException::class)
     fun cloneOrCopy(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): Long
 
+    @Throws(FilesystemException::class)
     fun cloneOrCopyResult(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): CopyResult
 
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
@@ -2649,6 +2764,7 @@ interface FilesystemProvider {
         bufferSize: Int = 64 * 1024,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
@@ -2659,131 +2775,154 @@ interface FilesystemProvider {
         bufferSize: Int,
     ): Long
 
+    @Throws(FilesystemException::class)
     fun copyTree(
         source: Path,
         target: Path,
         options: TreeTransferOptions = TreeTransferOptions(),
     ): TreeTransferResult
 
+    @Throws(FilesystemException::class)
     fun syncTree(
         source: Path,
         target: Path,
         options: TreeTransferOptions = TreeTransferOptions(),
     ): TreeTransferResult
 
+    @Throws(FilesystemException::class)
     fun replaceTree(
         source: Path,
         target: Path,
         options: TreeTransferOptions = TreeTransferOptions(),
     ): TreeTransferResult
 
+    @Throws(FilesystemException::class)
     fun stat(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
+    @Throws(FilesystemException::class)
     fun statResult(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): StatResult = stat(path, symlinkPolicy).toStatResult()
 
+    @Throws(FilesystemException::class)
     fun stat(
         path: Path,
         followSymlinks: Boolean,
     ): FileMetadata
 
+    @Throws(FilesystemException::class)
     fun sameFile(
         first: Path,
         second: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): Boolean
 
+    @Throws(FilesystemException::class)
     fun sameFile(
         first: Path,
         second: Path,
         followSymlinks: Boolean,
     ): Boolean
 
+    @Throws(FilesystemException::class)
     fun exists(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Boolean = statResult(path, symlinkPolicy).exists
 
+    @Throws(FilesystemException::class)
     fun exists(
         path: Path,
         followSymlinks: Boolean,
     ): Boolean = exists(path, symlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
     fun stamp(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileStamp
 
+    @Throws(FilesystemException::class)
     fun stamp(
         path: Path,
         followSymlinks: Boolean,
     ): FileStamp
 
+    @Throws(FilesystemException::class)
     fun setTimestamps(
         path: Path,
         update: FileTimestampUpdate,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     )
 
+    @Throws(FilesystemException::class)
     fun setTimestamps(
         path: Path,
         update: FileTimestampUpdate,
         followSymlinks: Boolean,
     )
 
+    @Throws(FilesystemException::class)
     fun setPosixPermissions(
         path: Path,
         permissions: PosixPermissions,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     )
 
+    @Throws(FilesystemException::class)
     fun setPosixPermissions(
         path: Path,
         permissions: PosixPermissions,
         followSymlinks: Boolean,
     )
 
+    @Throws(FilesystemException::class)
     fun setDosAttributes(
         path: Path,
         attributes: DosFileAttributes,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     )
 
+    @Throws(FilesystemException::class)
     fun setDosAttributes(
         path: Path,
         attributes: DosFileAttributes,
         followSymlinks: Boolean,
     )
 
+    @Throws(FilesystemException::class)
     fun createDirectory(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun createDirectories(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun listEach(
         path: Path,
         options: ListOptions = ListOptions(),
         visitor: (Path) -> Unit,
     )
 
+    @Throws(FilesystemException::class)
     fun listEntriesEach(
         path: Path,
         options: ListOptions = ListOptions(),
         visitor: (DirectoryEntry) -> Unit,
     )
 
+    @Throws(FilesystemException::class)
     fun listEntries(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -2792,36 +2931,43 @@ interface FilesystemProvider {
             listEntriesEach(path, options, ::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listEntriesSorted(
         path: Path,
         options: ListOptions = ListOptions(),
     ): List<DirectoryEntry> = listEntries(path, options).sortedBy { it.name.toString() }
 
+    @Throws(FilesystemException::class)
     fun list(
         path: Path,
         options: ListOptions = ListOptions(),
     ): List<Path>
 
+    @Throws(FilesystemException::class)
     fun listSorted(
         path: Path,
         options: ListOptions = ListOptions(),
     ): List<Path>
 
+    @Throws(FilesystemException::class)
     fun walkSequence(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<Path>
 
+    @Throws(FilesystemException::class)
     fun walkEntriesSequence(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<WalkEntry>
 
+    @Throws(FilesystemException::class)
     fun walk(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): List<Path>
 
+    @Throws(FilesystemException::class)
     fun walkEntries(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
@@ -2830,6 +2976,7 @@ interface FilesystemProvider {
             walkEntriesSequence(path, options).forEach(::add)
         }
 
+    @Throws(FilesystemException::class)
     fun delete(
         path: Path,
         recursive: Boolean = false,
@@ -2837,28 +2984,33 @@ interface FilesystemProvider {
         allowDeleteRoot: Boolean = false,
     )
 
+    @Throws(FilesystemException::class)
     fun delete(
         path: Path,
         options: DeleteOptions = DeleteOptions(),
     )
 
+    @Throws(FilesystemException::class)
     fun createTempFile(
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = ".tmp",
     ): Path
 
+    @Throws(FilesystemException::class)
     fun createTempDirectory(
         prefix: String = ".tmp-",
         suffix: String = "",
     ): Path
 
+    @Throws(FilesystemException::class)
     fun createTempDirectory(
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = "",
     ): Path
 
+    @Throws(FilesystemException::class)
     fun createSymbolicLink(
         link: Path,
         target: Path,
@@ -2866,16 +3018,19 @@ interface FilesystemProvider {
         linkSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun readLinkInfo(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): LinkInfo
 
+    @Throws(FilesystemException::class)
     fun readLink(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Path
 
+    @Throws(FilesystemException::class)
     fun createHardLink(
         link: Path,
         existing: Path,
@@ -2883,11 +3038,13 @@ interface FilesystemProvider {
         existingSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun requireNoSymlinksInPath(
         path: Path,
         allowMissingLeaf: Boolean = false,
     )
 
+    @Throws(FilesystemException::class)
     fun move(
         source: Path,
         target: Path,
@@ -2897,17 +3054,20 @@ interface FilesystemProvider {
         targetSymlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun syncDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     )
 
+    @Throws(FilesystemException::class)
     fun atomicReplace(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle) -> Unit,
     )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
         replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
@@ -2918,12 +3078,14 @@ interface FilesystemProvider {
         writer: (FileHandle, Path) -> Unit,
     )
 
+    @Throws(FilesystemException::class)
     fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
         writer: (FileHandle) -> Unit,
     ): AtomicReplaceResult
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
         replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
@@ -2934,12 +3096,14 @@ interface FilesystemProvider {
         writer: (FileHandle, Path) -> Unit,
     ): AtomicReplaceResult
 
+    @Throws(FilesystemException::class)
     fun atomicReplaceBytes(
         target: Path,
         bytes: ByteArray,
         options: ReplaceOptions = ReplaceOptions(),
     )
 
+    @Throws(FilesystemException::class)
     fun atomicReplaceBytesResult(
         target: Path,
         bytes: ByteArray,
@@ -2949,6 +3113,23 @@ interface FilesystemProvider {
 
 typealias FileSystem = FilesystemProvider
 
+/**
+ * Compatibility singleton facade over the active local filesystem backend.
+ *
+ * Fallible operations are annotated with `@Throws(FilesystemException::class)` so Kotlin/Native
+ * exports them as throwing Objective-C/Swift methods instead of surfacing uncaught exceptions.
+ *
+ * Missing-path behavior is operation-specific:
+ * - [stat] returns [FileMetadata] with [EntryType.MISSING]
+ * - [statResult] returns [StatResult.Missing]
+ * - [exists] returns `false`
+ *
+ * Unsupported features, permission failures, directory/type mismatches, and other runtime I/O
+ * errors still throw [FilesystemException]. Methods whose names include `BestEffortNoSymlinks`
+ * perform a user-space preflight and are not kernel-enforced or race-free. High-level helpers
+ * such as [cloneOrCopyResult] and [atomicReplaceResult] report fallback behavior explicitly in
+ * their result values.
+ */
 object Filesystem {
     private const val DEFAULT_COPY_BUFFER_SIZE: Int = 64 * 1024
 
@@ -2964,16 +3145,19 @@ object Filesystem {
 
     fun tempDirectory(): Path = PlatformFilesystem.tempDirectory()
 
+    @Throws(FilesystemException::class)
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
 
+    @Throws(FilesystemException::class)
     fun openAnchoredRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -2993,32 +3177,45 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun openAnchoredDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
 
+    @Throws(FilesystemException::class)
     fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle = openDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
     fun openAnchoredDirectory(
         path: Path,
         followSymlinks: Boolean,
     ): DirectoryHandle = openAnchoredDirectory(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    /**
+     * Best-effort whole-path no-symlink preflight before a directory open.
+     *
+     * This validates the current path components in user space and then performs a separate open.
+     * It is not race-free and must not be treated as a security boundary against concurrent path
+     * replacement. For stronger guarantees, use anchored/rooted handle traversal primitives.
+     */
+    @Throws(FilesystemException::class)
     fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
         openDirectory(
             path = path,
             symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
         )
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
     ): ReadableFileHandle = open(path, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: Path,
         followSymlinks: Boolean,
@@ -3031,18 +3228,21 @@ object Filesystem {
      * It is not race-free and must not be treated as a security boundary against concurrent path
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
+    @Throws(FilesystemException::class)
     fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle =
         open(
             path,
             OpenOptions.readOnly(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
         )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
     )
     fun openReadOnlySecure(path: Path): ReadableFileHandle = openReadOnlyBestEffortNoSymlinks(path)
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3062,6 +3262,7 @@ object Filesystem {
             ),
         )
 
+    @Throws(FilesystemException::class)
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3086,6 +3287,7 @@ object Filesystem {
      * It is not race-free and must not be treated as a security boundary against concurrent path
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
+    @Throws(FilesystemException::class)
     fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3104,6 +3306,7 @@ object Filesystem {
             ),
         )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -3124,6 +3327,7 @@ object Filesystem {
             truncateExisting = truncateExisting,
         )
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3143,6 +3347,7 @@ object Filesystem {
             ),
         )
 
+    @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3167,6 +3372,7 @@ object Filesystem {
      * It is not race-free and must not be treated as a security boundary against concurrent path
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
+    @Throws(FilesystemException::class)
     fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3185,6 +3391,7 @@ object Filesystem {
             ),
         )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -3210,6 +3417,7 @@ object Filesystem {
      *
      * This does not provide kernel-enforced atomic append semantics across concurrent writers.
      */
+    @Throws(FilesystemException::class)
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3225,6 +3433,7 @@ object Filesystem {
             ),
         )
 
+    @Throws(FilesystemException::class)
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3238,6 +3447,7 @@ object Filesystem {
             creationAttributes = creationAttributes,
         )
 
+    @Throws(FilesystemException::class)
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
@@ -3264,6 +3474,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -3285,6 +3496,7 @@ object Filesystem {
      * It is not race-free and must not be treated as a security boundary against concurrent path
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
+    @Throws(FilesystemException::class)
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
@@ -3297,6 +3509,7 @@ object Filesystem {
             creationAttributes = creationAttributes,
         )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
@@ -3325,6 +3538,7 @@ object Filesystem {
         return PlatformFilesystem.open(effectivePathForFollowPolicy(path, options.followSymlinks), options)
     }
 
+    @Throws(FilesystemException::class)
     fun readAllBytes(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
@@ -3333,6 +3547,7 @@ object Filesystem {
             handle.readAllBytes()
         }
 
+    @Throws(FilesystemException::class)
     fun readAllBytes(
         path: Path,
         followSymlinks: Boolean,
@@ -3344,6 +3559,7 @@ object Filesystem {
      * This is a simple convenience write, not a crash-safe replace. Use [atomicReplaceBytes]
      * when replace durability matters.
      */
+    @Throws(FilesystemException::class)
     fun writeAllBytes(
         path: Path,
         bytes: ByteArray,
@@ -3378,6 +3594,7 @@ object Filesystem {
         }
     }
 
+    @Throws(FilesystemException::class)
     fun writeAllBytes(
         path: Path,
         bytes: ByteArray,
@@ -3399,6 +3616,7 @@ object Filesystem {
      *
      * This is not a substitute for kernel-level atomic append across concurrent writers.
      */
+    @Throws(FilesystemException::class)
     fun appendBytes(
         path: Path,
         bytes: ByteArray,
@@ -3409,6 +3627,7 @@ object Filesystem {
             handle.append(bytes)
         }
 
+    @Throws(FilesystemException::class)
     fun appendBytes(
         path: Path,
         bytes: ByteArray,
@@ -3416,6 +3635,7 @@ object Filesystem {
         followSymlinks: Boolean,
     ): Long = appendBytes(path, bytes, create = create, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
     fun appendBytesAtomically(
         path: Path,
         bytes: ByteArray,
@@ -3430,6 +3650,7 @@ object Filesystem {
             handle.append(bytes)
         }
 
+    @Throws(FilesystemException::class)
     fun appendBytesAtomically(
         path: Path,
         bytes: ByteArray,
@@ -3451,12 +3672,14 @@ object Filesystem {
      * Metadata preservation is best-effort and controlled by [CopyOptions.metadataPreservation]
      * or the older compatibility booleans on [CopyOptions].
      */
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
         options: CopyOptions,
     ): Long = copyResult(source, target, options).bytesCopied
 
+    @Throws(FilesystemException::class)
     fun copyResult(
         source: Path,
         target: Path,
@@ -3470,12 +3693,14 @@ object Filesystem {
      * preserved; sparse layout preservation is opportunistic and may use unwritten extents and/or
      * hole punching on the destination when the backend supports it.
      */
+    @Throws(FilesystemException::class)
     fun copySparse(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): Long = copySparseResult(source, target, options).bytesCopied
 
+    @Throws(FilesystemException::class)
     fun copySparseResult(
         source: Path,
         target: Path,
@@ -3488,18 +3713,21 @@ object Filesystem {
      * Backends that do not expose a real clone primitive report the fallback path in the returned
      * [CopyResult].
      */
+    @Throws(FilesystemException::class)
     fun cloneOrCopy(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): Long = cloneOrCopyResult(source, target, options).bytesCopied
 
+    @Throws(FilesystemException::class)
     fun cloneOrCopyResult(
         source: Path,
         target: Path,
         options: CopyOptions = CopyOptions(),
     ): CopyResult = copyPathResult(source, target, options, CopyTransferStrategy.CLONE_OR_FAST_OR_SPARSE)
 
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
@@ -3522,6 +3750,7 @@ object Filesystem {
                 ),
         )
 
+    @Throws(FilesystemException::class)
     fun copy(
         source: Path,
         target: Path,
@@ -3547,6 +3776,7 @@ object Filesystem {
      * Directory roots are copied as path entries. If [source] is a directory and [target] is
      * missing, [target] becomes the copied root directory rather than a parent container.
      */
+    @Throws(FilesystemException::class)
     fun copyTree(
         source: Path,
         target: Path,
@@ -3558,6 +3788,7 @@ object Filesystem {
      *
      * This always behaves as if [TreeTransferOptions.replaceExisting] were `true`.
      */
+    @Throws(FilesystemException::class)
     fun syncTree(
         source: Path,
         target: Path,
@@ -3572,12 +3803,21 @@ object Filesystem {
      *
      * Unlike [atomicReplace], this is not an atomic or crash-safe whole-tree operation.
      */
+    @Throws(FilesystemException::class)
     fun replaceTree(
         source: Path,
         target: Path,
         options: TreeTransferOptions = TreeTransferOptions(),
     ): TreeTransferResult = treeTransfer(source, target, options, TreeTransferMode.REPLACE)
 
+    /**
+     * Returns metadata for [path].
+     *
+     * Missing paths are reported as [FileMetadata] with [EntryType.MISSING] instead of throwing.
+     * Unsupported operations, permission failures, type mismatches, and other runtime I/O errors
+     * still throw [FilesystemException].
+     */
+    @Throws(FilesystemException::class)
     fun stat(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -3588,16 +3828,23 @@ object Filesystem {
         return if (metadata.path == path) metadata else metadata.copy(path = path)
     }
 
+    @Throws(FilesystemException::class)
     fun stat(
         path: Path,
         followSymlinks: Boolean,
     ): FileMetadata = stat(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    /**
+     * Returns [StatResult.Found] or [StatResult.Missing] without collapsing real filesystem
+     * errors into "missing".
+     */
+    @Throws(FilesystemException::class)
     fun statResult(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): StatResult = stat(path, symlinkPolicy).toStatResult()
 
+    @Throws(FilesystemException::class)
     fun statResult(
         path: Path,
         followSymlinks: Boolean,
@@ -3608,6 +3855,7 @@ object Filesystem {
      *
      * Returns `false` if either path is missing. Throws on other filesystem errors.
      */
+    @Throws(FilesystemException::class)
     fun sameFile(
         first: Path,
         second: Path,
@@ -3619,32 +3867,50 @@ object Filesystem {
             symlinkPolicy.followsFinalComponent,
         )
 
+    @Throws(FilesystemException::class)
     fun sameFile(
         first: Path,
         second: Path,
         followSymlinks: Boolean,
     ): Boolean = sameFile(first, second, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    /**
+     * Returns `true` when [path] currently exists under the chosen symlink policy.
+     *
+     * Missing or `ENOTDIR`-style resolution failures return `false`. Unsupported operations,
+     * permission failures, and other runtime I/O errors still throw [FilesystemException].
+     */
+    @Throws(FilesystemException::class)
     fun exists(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Boolean = statResult(path, symlinkPolicy = symlinkPolicy).exists
 
+    @Throws(FilesystemException::class)
     fun exists(
         path: Path,
         followSymlinks: Boolean,
     ): Boolean = exists(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    /**
+     * Returns a weak metadata-based change hint for [path].
+     *
+     * Missing paths return a stamp with [EntryType.MISSING]. Unsupported operations and other
+     * runtime errors still throw [FilesystemException].
+     */
+    @Throws(FilesystemException::class)
     fun stamp(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileStamp = stat(path, symlinkPolicy).toStamp()
 
+    @Throws(FilesystemException::class)
     fun stamp(
         path: Path,
         followSymlinks: Boolean,
     ): FileStamp = stamp(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
     fun setTimestamps(
         path: Path,
         update: FileTimestampUpdate,
@@ -3661,6 +3927,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun setTimestamps(
         path: Path,
         update: FileTimestampUpdate,
@@ -3669,6 +3936,7 @@ object Filesystem {
         setTimestamps(path, update, symlinkPolicy = symlinkPolicy(followSymlinks))
     }
 
+    @Throws(FilesystemException::class)
     fun setPosixPermissions(
         path: Path,
         permissions: PosixPermissions,
@@ -3682,6 +3950,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun setPosixPermissions(
         path: Path,
         permissions: PosixPermissions,
@@ -3690,6 +3959,7 @@ object Filesystem {
         setPosixPermissions(path, permissions, symlinkPolicy = symlinkPolicy(followSymlinks))
     }
 
+    @Throws(FilesystemException::class)
     fun setDosAttributes(
         path: Path,
         attributes: DosFileAttributes,
@@ -3703,6 +3973,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun setDosAttributes(
         path: Path,
         attributes: DosFileAttributes,
@@ -3722,6 +3993,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun createDirectories(
         path: Path,
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
@@ -3730,6 +4002,7 @@ object Filesystem {
         createDirectoriesImpl(path, creationAttributes, symlinkPolicy)
     }
 
+    @Throws(FilesystemException::class)
     fun listEach(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -3738,6 +4011,7 @@ object Filesystem {
         listEachImpl(path, options, visitor)
     }
 
+    @Throws(FilesystemException::class)
     fun listEntriesEach(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -3746,6 +4020,7 @@ object Filesystem {
         listEntriesEachImpl(path, options, visitor)
     }
 
+    @Throws(FilesystemException::class)
     fun listEntries(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -3754,11 +4029,13 @@ object Filesystem {
             listEntriesEach(path, options, ::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listEntriesSorted(
         path: Path,
         options: ListOptions = ListOptions(),
     ): List<DirectoryEntry> = listEntries(path, options).sortedBy { it.name.toString() }
 
+    @Throws(FilesystemException::class)
     fun list(
         path: Path,
         options: ListOptions = ListOptions(),
@@ -3767,31 +4044,37 @@ object Filesystem {
             listEach(path, options, ::add)
         }
 
+    @Throws(FilesystemException::class)
     fun listSorted(
         path: Path,
         options: ListOptions = ListOptions(),
     ): List<Path> = list(path, options).sortedBy { it.toString() }
 
+    @Throws(FilesystemException::class)
     fun walkSequence(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<Path> = walkSequenceImpl(path, options)
 
+    @Throws(FilesystemException::class)
     fun walkEntriesSequence(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): Sequence<WalkEntry> = walkEntriesSequenceImpl(path, options)
 
+    @Throws(FilesystemException::class)
     fun walk(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): List<Path> = walkSequence(path, options).toList()
 
+    @Throws(FilesystemException::class)
     fun walkEntries(
         path: Path,
         options: TraversalOptions = TraversalOptions(),
     ): List<WalkEntry> = walkEntriesSequence(path, options).toList()
 
+    @Throws(FilesystemException::class)
     fun delete(
         path: Path,
         recursive: Boolean = false,
@@ -3808,6 +4091,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun delete(
         path: Path,
         options: DeleteOptions = DeleteOptions(),
@@ -3815,6 +4099,7 @@ object Filesystem {
         deleteImpl(path, options)
     }
 
+    @Throws(FilesystemException::class)
     fun createTempFile(
         directory: Path,
         prefix: String = ".tmp-",
@@ -3826,6 +4111,7 @@ object Filesystem {
         return PlatformFilesystem.createTempFile(directory, prefix, suffix, creationAttributes)
     }
 
+    @Throws(FilesystemException::class)
     fun createTempDirectory(
         prefix: String = ".tmp-",
         suffix: String = "",
@@ -3836,6 +4122,7 @@ object Filesystem {
         return PlatformFilesystem.createTempDirectory(tempDirectory(), prefix, suffix, creationAttributes)
     }
 
+    @Throws(FilesystemException::class)
     fun createTempDirectory(
         directory: Path,
         prefix: String = ".tmp-",
@@ -3847,6 +4134,7 @@ object Filesystem {
         return PlatformFilesystem.createTempDirectory(directory, prefix, suffix, creationAttributes)
     }
 
+    @Throws(FilesystemException::class)
     fun createSymbolicLink(
         link: Path,
         target: Path,
@@ -3860,6 +4148,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun readLinkInfo(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -3868,11 +4157,13 @@ object Filesystem {
             preparedPathForEntryApi(path, symlinkPolicy, "read-link"),
         )
 
+    @Throws(FilesystemException::class)
     fun readLink(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): Path = readLinkInfo(path, symlinkPolicy).target
 
+    @Throws(FilesystemException::class)
     fun createHardLink(
         link: Path,
         existing: Path,
@@ -3892,6 +4183,7 @@ object Filesystem {
      * guardrails, but it is not race-free and must not be treated as a secure substitute for
      * handle-based `openat`-style traversal.
      */
+    @Throws(FilesystemException::class)
     fun requireNoSymlinksInPath(
         path: Path,
         allowMissingLeaf: Boolean = false,
@@ -3908,6 +4200,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun move(
         source: Path,
         target: Path,
@@ -3924,6 +4217,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun syncDirectory(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
@@ -3952,6 +4246,7 @@ object Filesystem {
      *
      * In other words, an exception from this function does not imply that the old target survived.
      */
+    @Throws(FilesystemException::class)
     fun atomicReplace(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
@@ -3964,6 +4259,7 @@ object Filesystem {
         )
     }
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
         replaceWith = ReplaceWith("atomicReplace(target, options) { handle -> writer(handle, handle.path) }"),
@@ -3985,6 +4281,7 @@ object Filesystem {
      * - atomic move was attempted and fell back to non-atomic replace
      * - atomic move was required and therefore failed
      */
+    @Throws(FilesystemException::class)
     fun atomicReplaceResult(
         target: Path,
         options: ReplaceOptions = ReplaceOptions(),
@@ -4003,6 +4300,7 @@ object Filesystem {
             writer = writer,
         )
 
+    @Throws(FilesystemException::class)
     @Deprecated(
         message = "The temp path parameter is advisory only and may not name a visible filesystem entry. Use the handle-only overload instead.",
         replaceWith = ReplaceWith("atomicReplaceResult(target, options) { handle -> writer(handle, handle.path) }"),
@@ -4020,6 +4318,7 @@ object Filesystem {
      * Like [atomicReplace], this can throw after the move has already succeeded. If a later sync
      * step fails, [target] may already have been replaced with the new bytes.
      */
+    @Throws(FilesystemException::class)
     fun atomicReplaceBytes(
         target: Path,
         bytes: ByteArray,
@@ -4028,6 +4327,7 @@ object Filesystem {
         atomicReplaceBytesResult(target, bytes, options)
     }
 
+    @Throws(FilesystemException::class)
     fun atomicReplaceBytesResult(
         target: Path,
         bytes: ByteArray,
