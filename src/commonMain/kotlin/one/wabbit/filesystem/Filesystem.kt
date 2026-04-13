@@ -3107,14 +3107,6 @@ interface FilesystemProvider {
 
     @Throws(FilesystemException::class)
     @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
-        replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
-    )
-    fun openReadOnlySecure(path: Path): ReadableFileHandle
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3197,22 +3189,6 @@ interface FilesystemProvider {
 
     @Throws(FilesystemException::class)
     @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
-        replaceWith =
-            ReplaceWith(
-                "openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
-            ),
-    )
-    fun openReadWriteSecure(
-        path: Path,
-        create: Boolean = false,
-        createNew: Boolean = false,
-        truncateExisting: Boolean = false,
-    ): FileHandle
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3292,22 +3268,6 @@ interface FilesystemProvider {
             symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
             creationAttributes = creationAttributes,
         )
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
-        replaceWith =
-            ReplaceWith(
-                "openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
-            ),
-    )
-    fun openWriteOnlySecure(
-        path: Path,
-        create: Boolean = false,
-        createNew: Boolean = false,
-        truncateExisting: Boolean = false,
-    ): WritableFileHandle
 
     @Throws(FilesystemException::class)
     @HiddenFromObjC
@@ -3428,17 +3388,6 @@ interface FilesystemProvider {
             symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
             creationAttributes = creationAttributes,
         )
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
-        replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
-    )
-    fun openAtomicAppendSecure(
-        path: Path,
-        create: Boolean = true,
-    ): AtomicAppendingFileHandle
 
     @Throws(FilesystemException::class)
     fun readAllBytes(
@@ -4401,14 +4350,6 @@ object Filesystem {
 
     @Throws(FilesystemException::class)
     @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
-        replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
-    )
-    fun openReadOnlySecure(path: Path): ReadableFileHandle = openReadOnlyBestEffortNoSymlinks(path)
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -4472,28 +4413,6 @@ object Filesystem {
 
     @Throws(FilesystemException::class)
     @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
-        replaceWith =
-            ReplaceWith(
-                "openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
-            ),
-    )
-    fun openReadWriteSecure(
-        path: Path,
-        create: Boolean = false,
-        createNew: Boolean = false,
-        truncateExisting: Boolean = false,
-    ): FileHandle =
-        openReadWriteBestEffortNoSymlinks(
-            path = path,
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
-        )
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -4553,28 +4472,6 @@ object Filesystem {
                 symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
                 creationAttributes = creationAttributes,
             ),
-        )
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
-        replaceWith =
-            ReplaceWith(
-                "openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)",
-            ),
-    )
-    fun openWriteOnlySecure(
-        path: Path,
-        create: Boolean = false,
-        createNew: Boolean = false,
-        truncateExisting: Boolean = false,
-    ): WritableFileHandle =
-        openWriteOnlyBestEffortNoSymlinks(
-            path = path,
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
         )
 
     /**
@@ -4683,17 +4580,6 @@ object Filesystem {
             symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
             creationAttributes = creationAttributes,
         )
-
-    @Throws(FilesystemException::class)
-    @HiddenFromObjC
-    @Deprecated(
-        message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
-        replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
-    )
-    fun openAtomicAppendSecure(
-        path: Path,
-        create: Boolean = true,
-    ): AtomicAppendingFileHandle = openAtomicAppendBestEffortNoSymlinks(path, create)
 
     internal fun open(
         path: Path,
@@ -5822,9 +5708,6 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.openReadOnlyBestEffortNoSymlinks(path)
 
     @HiddenFromObjC
-    override fun openReadOnlySecure(path: Path): ReadableFileHandle = Filesystem.openReadOnlySecure(path)
-
-    @HiddenFromObjC
     override fun openReadWrite(
         path: Path,
         create: Boolean,
@@ -5883,14 +5766,6 @@ object LocalFileSystem : FilesystemProvider {
         Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
 
     @HiddenFromObjC
-    override fun openReadWriteSecure(
-        path: Path,
-        create: Boolean,
-        createNew: Boolean,
-        truncateExisting: Boolean,
-    ): FileHandle = Filesystem.openReadWriteSecure(path, create, createNew, truncateExisting)
-
-    @HiddenFromObjC
     override fun openWriteOnly(
         path: Path,
         create: Boolean,
@@ -5947,14 +5822,6 @@ object LocalFileSystem : FilesystemProvider {
         creationAttributes: CreationAttributes,
     ): WritableFileHandle =
         Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
-
-    @HiddenFromObjC
-    override fun openWriteOnlySecure(
-        path: Path,
-        create: Boolean,
-        createNew: Boolean,
-        truncateExisting: Boolean,
-    ): WritableFileHandle = Filesystem.openWriteOnlySecure(path, create, createNew, truncateExisting)
 
     @HiddenFromObjC
     override fun openAppend(
@@ -6033,12 +5900,6 @@ object LocalFileSystem : FilesystemProvider {
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle =
         Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create, creationAttributes)
-
-    @HiddenFromObjC
-    override fun openAtomicAppendSecure(
-        path: Path,
-        create: Boolean,
-    ): AtomicAppendingFileHandle = Filesystem.openAtomicAppendSecure(path, create)
 
     override fun readAllBytes(
         path: Path,
