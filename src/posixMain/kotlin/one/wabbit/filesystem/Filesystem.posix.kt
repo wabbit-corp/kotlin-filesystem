@@ -1998,6 +1998,22 @@ internal class PosixDirectoryHandle(
         symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle = openReadOnly(posixRawNameOf(name), symlinkPolicy)
 
+    override fun open(
+        name: EntryName,
+        request: OpenRequest,
+    ): OpenFileHandle {
+        val childPath = directoryEntryPath(path, name)
+        val options =
+            request.toOpenOptionsOrNull()
+                ?: throw FilesystemException(
+                    "DirectoryHandle.open does not support ${request.intent::class.simpleName}: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "open",
+                )
+        return openRelativeRaw(posixRawNameOf(name), options)
+    }
+
     override fun openReadOnly(
         name: PosixRawName,
         symlinkPolicy: LookupSymlinkPolicy,

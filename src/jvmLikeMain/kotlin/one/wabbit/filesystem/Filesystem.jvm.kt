@@ -1333,6 +1333,21 @@ internal class JvmDirectoryHandle(
         symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle = openRelative(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
+    override fun open(
+        name: EntryName,
+        request: OpenRequest,
+    ): OpenFileHandle {
+        val options =
+            request.toOpenOptionsOrNull()
+                ?: throw FilesystemException(
+                    "DirectoryHandle.open does not support ${request.intent::class.simpleName}: ${directoryEntryPath(path, name)}",
+                    path = directoryEntryPath(path, name),
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "open",
+                )
+        return openRelative(name, options)
+    }
+
     override fun openReadWrite(
         name: EntryName,
         create: Boolean,

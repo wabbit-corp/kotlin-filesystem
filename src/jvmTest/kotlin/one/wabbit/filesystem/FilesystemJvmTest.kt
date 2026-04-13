@@ -3879,6 +3879,175 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun openRequestRejectsInvalidCreationAttributeCombos() {
+        val readOnlyError =
+            assertFailsWith<IllegalArgumentException> {
+                OpenRequest(
+                    intent = OpenIntent.ReadOnly,
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                )
+            }
+        assertEquals("Read-only opens cannot apply creationAttributes.", readOnlyError.message)
+
+        val appendError =
+            assertFailsWith<IllegalArgumentException> {
+                OpenRequest(
+                    intent = OpenIntent.Append(create = false),
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+                )
+            }
+        assertEquals("Append opens require create=true when creationAttributes are supplied.", appendError.message)
+    }
+
+    @Test
+    fun openRequestRoutesReadWriteAndWriteOnlyIntents() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-open-request-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+
+            LocalFileSystem.open(
+                file,
+                OpenRequest(
+                    intent = OpenIntent.ReadWrite(CreateDisposition.CREATE_OR_TRUNCATE),
+                ),
+            ).use { handle ->
+                assertTrue(handle is FileHandle)
+                handle.writeAllBytes("alpha".encodeToByteArray())
+            }
+
+            Filesystem.open(file, OpenRequest(OpenIntent.ReadOnly)).use { handle ->
+                assertTrue(handle is ReadableFileHandle)
+                assertContentEquals("alpha".encodeToByteArray(), handle.readAllBytes())
+            }
+
+            Filesystem.open(
+                file,
+                OpenRequest(
+                    intent = OpenIntent.WriteOnly(CreateDisposition.TRUNCATE_EXISTING),
+                ),
+            ).use { handle ->
+                assertTrue(handle is WritableFileHandle)
+                handle.writeAllBytes("beta".encodeToByteArray())
+            }
+
+            assertContentEquals("beta".encodeToByteArray(), Filesystem.readAllBytes(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openRequestRoutesAppendIntents() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-open-request-append-")
+        try {
+            val file = Path(tempDir.resolve("region.bin").toString())
+            Filesystem.writeAllBytes(file, "seed".encodeToByteArray())
+
+            Filesystem.open(
+                file,
+                OpenRequest(
+                    intent = OpenIntent.Append(create = true, atomic = false),
+                ),
+            ).use { handle ->
+                assertTrue(handle is AppendingFileHandle)
+                handle.append("-tail".encodeToByteArray())
+            }
+
+            Filesystem.open(
+                file,
+                OpenRequest(
+                    intent = OpenIntent.Append(create = true, atomic = true),
+                ),
+            ).use { handle ->
+                assertTrue(handle is AtomicAppendingFileHandle)
+                handle.append("!".encodeToByteArray())
+            }
+
+            assertContentEquals("seed-tail!".encodeToByteArray(), Filesystem.readAllBytes(file))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun directoryHandleOpenRequestRoutesCanonicalOpenSurface() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-directory-open-request-")
+        try {
+            val directoryPath = Path(tempDir.toString())
+            Filesystem.openDirectory(directoryPath).use { directory ->
+                directory.open(
+                    entryName("region.bin"),
+                    OpenRequest(
+                        intent = OpenIntent.ReadWrite(CreateDisposition.CREATE_OR_TRUNCATE),
+                    ),
+                ).use { handle ->
+                    assertTrue(handle is FileHandle)
+                    handle.writeAllBytes("chunk".encodeToByteArray())
+                }
+
+                directory.open(
+                    entryName("region.bin"),
+                    OpenRequest(OpenIntent.ReadOnly),
+                ).use { handle ->
+                    assertTrue(handle is ReadableFileHandle)
+                    assertContentEquals("chunk".encodeToByteArray(), handle.readAllBytes())
+                }
+
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        directory.open(
+                            entryName("region.bin"),
+                            OpenRequest(OpenIntent.Append()),
+                        )
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootHandleOpenRequestRoutesCanonicalOpenSurface() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-root-open-request-")
+        try {
+            val rootPath = Path(tempDir.toString())
+            Filesystem.openRoot(rootPath).use { root ->
+                root.createDirectories(RelativePath.parse("region"))
+
+                root.open(
+                    RelativePath.parse("region/r.0.0.mca"),
+                    OpenRequest(
+                        intent = OpenIntent.WriteOnly(CreateDisposition.CREATE_OR_TRUNCATE),
+                    ),
+                ).use { handle ->
+                    assertTrue(handle is WritableFileHandle)
+                    handle.writeAllBytes("rooted".encodeToByteArray())
+                }
+
+                root.open(
+                    RelativePath.parse("region/r.0.0.mca"),
+                    OpenRequest(OpenIntent.ReadOnly),
+                ).use { handle ->
+                    assertTrue(handle is ReadableFileHandle)
+                    assertContentEquals("rooted".encodeToByteArray(), handle.readAllBytes())
+                }
+
+                val error =
+                    assertFailsWith<FilesystemException> {
+                        root.open(
+                            RelativePath.parse("region/r.0.0.mca"),
+                            OpenRequest(OpenIntent.Append()),
+                        )
+                    }
+                assertEquals(FilesystemErrorCode.UNSUPPORTED, error.code)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun jvmFilesystemErrorCodePrefersTypedExceptionsBeforeReasonFallbacks() {
         val deniedWithMisleadingReason =
             AccessDeniedException(

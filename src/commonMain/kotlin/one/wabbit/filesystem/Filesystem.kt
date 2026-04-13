@@ -1,10 +1,14 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
+    kotlin.experimental.ExperimentalObjCRefinement::class,
+)
 
 package one.wabbit.filesystem
 
 import kotlinx.io.files.Path
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.jvm.JvmInline
+import kotlin.native.HiddenFromObjC
 import kotlin.time.Instant
 
 enum class EntryType {
@@ -1544,6 +1548,53 @@ enum class CreateDisposition {
     CREATE_OR_TRUNCATE,
 }
 
+sealed interface OpenIntent {
+    data object ReadOnly : OpenIntent
+
+    data class ReadWrite(
+        val disposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
+    ) : OpenIntent
+
+    data class WriteOnly(
+        val disposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
+    ) : OpenIntent
+
+    data class Append(
+        val create: Boolean = true,
+        val atomic: Boolean = false,
+    ) : OpenIntent
+}
+
+data class OpenRequest(
+    val intent: OpenIntent,
+    val symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
+    val creationAttributes: CreationAttributes = CreationAttributes.NONE,
+) {
+    init {
+        when (val openIntent = intent) {
+            OpenIntent.ReadOnly ->
+                require(creationAttributes.isEmpty) {
+                    "Read-only opens cannot apply creationAttributes."
+                }
+
+            is OpenIntent.Append ->
+                require(openIntent.create || creationAttributes.isEmpty) {
+                    "Append opens require create=true when creationAttributes are supplied."
+                }
+
+            is OpenIntent.ReadWrite ->
+                require(openIntent.disposition.creates || creationAttributes.isEmpty) {
+                    "Read-write opens require a create-capable disposition when creationAttributes are supplied."
+                }
+
+            is OpenIntent.WriteOnly ->
+                require(openIntent.disposition.creates || creationAttributes.isEmpty) {
+                    "Write-only opens require a create-capable disposition when creationAttributes are supplied."
+                }
+        }
+    }
+}
+
 data class OpenOptions(
     val accessMode: AccessMode = AccessMode.READ_ONLY,
     val createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
@@ -1662,6 +1713,24 @@ internal fun createDisposition(
         createNew -> CreateDisposition.CREATE_NEW
         truncateExisting -> CreateDisposition.TRUNCATE_EXISTING
         else -> CreateDisposition.OPEN_EXISTING
+    }
+
+internal fun OpenRequest.toOpenOptionsOrNull(): OpenOptions? =
+    when (val openIntent = intent) {
+        OpenIntent.ReadOnly -> OpenOptions.readOnly(symlinkPolicy = symlinkPolicy)
+        is OpenIntent.ReadWrite ->
+            OpenOptions.readWrite(
+                createDisposition = openIntent.disposition,
+                symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
+            )
+        is OpenIntent.WriteOnly ->
+            OpenOptions.writeOnly(
+                createDisposition = openIntent.disposition,
+                symlinkPolicy = symlinkPolicy,
+                creationAttributes = creationAttributes,
+            )
+        is OpenIntent.Append -> null
     }
 
 @Suppress("DEPRECATION")
@@ -2467,11 +2536,19 @@ interface DirectoryHandle {
     ): Boolean = statResult(name, symlinkPolicy).exists
 
     @Throws(FilesystemException::class)
+    fun open(
+        name: EntryName,
+        request: OpenRequest,
+    ): OpenFileHandle
+
+    @HiddenFromObjC
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         name: EntryName,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): ReadableFileHandle
 
+    @HiddenFromObjC
     @Throws(FilesystemException::class)
     fun openReadWrite(
         name: EntryName,
@@ -2481,6 +2558,7 @@ interface DirectoryHandle {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): FileHandle
 
+    @HiddenFromObjC
     @Throws(FilesystemException::class)
     fun openWriteOnly(
         name: EntryName,
@@ -2661,11 +2739,19 @@ interface RootHandle {
     ): Boolean = statResult(path, resolutionPolicy).exists
 
     @Throws(FilesystemException::class)
+    fun open(
+        path: RelativePath,
+        request: OpenRequest,
+    ): OpenFileHandle
+
+    @HiddenFromObjC
+    @Throws(FilesystemException::class)
     fun openReadOnly(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
     ): ReadableFileHandle
 
+    @HiddenFromObjC
     @Throws(FilesystemException::class)
     fun openReadWrite(
         path: RelativePath,
@@ -2675,6 +2761,7 @@ interface RootHandle {
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.Follow,
     ): FileHandle
 
+    @HiddenFromObjC
     @Throws(FilesystemException::class)
     fun openWriteOnly(
         path: RelativePath,
@@ -2915,6 +3002,53 @@ interface FilesystemProvider {
     fun tempDirectory(): Path
 
     @Throws(FilesystemException::class)
+    fun open(
+        path: Path,
+        request: OpenRequest,
+    ): OpenFileHandle =
+        when (val intent = request.intent) {
+            OpenIntent.ReadOnly -> openReadOnly(path, request.symlinkPolicy)
+            is OpenIntent.ReadWrite ->
+                openReadWrite(
+                    path = path,
+                    create = intent.disposition.creates,
+                    createNew = intent.disposition == CreateDisposition.CREATE_NEW,
+                    truncateExisting =
+                        intent.disposition == CreateDisposition.TRUNCATE_EXISTING ||
+                            intent.disposition == CreateDisposition.CREATE_OR_TRUNCATE,
+                    symlinkPolicy = request.symlinkPolicy,
+                    creationAttributes = request.creationAttributes,
+                )
+            is OpenIntent.WriteOnly ->
+                openWriteOnly(
+                    path = path,
+                    create = intent.disposition.creates,
+                    createNew = intent.disposition == CreateDisposition.CREATE_NEW,
+                    truncateExisting =
+                        intent.disposition == CreateDisposition.TRUNCATE_EXISTING ||
+                            intent.disposition == CreateDisposition.CREATE_OR_TRUNCATE,
+                    symlinkPolicy = request.symlinkPolicy,
+                    creationAttributes = request.creationAttributes,
+                )
+            is OpenIntent.Append ->
+                if (intent.atomic) {
+                    openAtomicAppend(
+                        path = path,
+                        create = intent.create,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    )
+                } else {
+                    openAppend(
+                        path = path,
+                        create = intent.create,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    )
+                }
+        }
+
+    @Throws(FilesystemException::class)
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
@@ -2954,21 +3088,25 @@ interface FilesystemProvider {
     fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnly(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): ReadableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnly(
         path: Path,
         followSymlinks: Boolean,
     ): ReadableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
@@ -2976,6 +3114,7 @@ interface FilesystemProvider {
     fun openReadOnlySecure(path: Path): ReadableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -2985,6 +3124,7 @@ interface FilesystemProvider {
     ): FileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3000,6 +3140,7 @@ interface FilesystemProvider {
     }
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3009,6 +3150,7 @@ interface FilesystemProvider {
     ): FileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -3027,6 +3169,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3035,6 +3178,7 @@ interface FilesystemProvider {
     ): FileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3052,6 +3196,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -3067,6 +3212,7 @@ interface FilesystemProvider {
     ): FileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3076,6 +3222,7 @@ interface FilesystemProvider {
     ): WritableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3091,6 +3238,7 @@ interface FilesystemProvider {
     }
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3100,6 +3248,7 @@ interface FilesystemProvider {
     ): WritableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -3118,6 +3267,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3126,6 +3276,7 @@ interface FilesystemProvider {
     ): WritableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -3143,6 +3294,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -3158,6 +3310,7 @@ interface FilesystemProvider {
     ): WritableFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3165,6 +3318,7 @@ interface FilesystemProvider {
     ): AppendingFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3185,6 +3339,7 @@ interface FilesystemProvider {
         }
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3192,6 +3347,7 @@ interface FilesystemProvider {
     ): AppendingFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -3206,6 +3362,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
@@ -3213,6 +3370,7 @@ interface FilesystemProvider {
     ): AtomicAppendingFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
@@ -3226,6 +3384,7 @@ interface FilesystemProvider {
     }
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -3234,6 +3393,7 @@ interface FilesystemProvider {
     ): AtomicAppendingFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -3249,12 +3409,14 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
     ): AtomicAppendingFileHandle
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
@@ -3268,6 +3430,7 @@ interface FilesystemProvider {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
@@ -4101,6 +4264,49 @@ object Filesystem {
     fun tempDirectory(): Path = PlatformFilesystem.tempDirectory()
 
     @Throws(FilesystemException::class)
+    fun open(
+        path: Path,
+        request: OpenRequest,
+    ): OpenFileHandle =
+        when (val intent = request.intent) {
+            OpenIntent.ReadOnly -> open(path, OpenOptions.readOnly(symlinkPolicy = request.symlinkPolicy))
+            is OpenIntent.ReadWrite ->
+                open(
+                    path,
+                    OpenOptions.readWrite(
+                        createDisposition = intent.disposition,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    ),
+                )
+            is OpenIntent.WriteOnly ->
+                open(
+                    path,
+                    OpenOptions.writeOnly(
+                        createDisposition = intent.disposition,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    ),
+                )
+            is OpenIntent.Append ->
+                if (intent.atomic) {
+                    openAtomicAppend(
+                        path = path,
+                        create = intent.create,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    )
+                } else {
+                    openAppend(
+                        path = path,
+                        create = intent.create,
+                        symlinkPolicy = request.symlinkPolicy,
+                        creationAttributes = request.creationAttributes,
+                    )
+                }
+        }
+
+    @Throws(FilesystemException::class)
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
@@ -4165,12 +4371,14 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnly(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): ReadableFileHandle = open(path, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnly(
         path: Path,
         followSymlinks: Boolean,
@@ -4184,6 +4392,7 @@ object Filesystem {
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle =
         open(
             path,
@@ -4191,6 +4400,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openReadOnlyBestEffortNoSymlinks(path)"),
@@ -4198,6 +4408,7 @@ object Filesystem {
     fun openReadOnlySecure(path: Path): ReadableFileHandle = openReadOnlyBestEffortNoSymlinks(path)
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -4216,6 +4427,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWrite(
         path: Path,
         create: Boolean = false,
@@ -4241,6 +4453,7 @@ object Filesystem {
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -4258,6 +4471,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openReadWriteBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -4279,6 +4493,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -4297,6 +4512,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnly(
         path: Path,
         create: Boolean = false,
@@ -4322,6 +4538,7 @@ object Filesystem {
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean = false,
@@ -4339,6 +4556,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openWriteOnlyBestEffortNoSymlinks(...) instead.",
         replaceWith =
@@ -4365,6 +4583,7 @@ object Filesystem {
      * This does not provide kernel-enforced atomic append semantics across concurrent writers.
      */
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -4381,6 +4600,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAppend(
         path: Path,
         create: Boolean = true,
@@ -4395,6 +4615,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean = true,
@@ -4427,6 +4648,7 @@ object Filesystem {
     }
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -4449,6 +4671,7 @@ object Filesystem {
      * replacement. For stronger guarantees, use handle-based traversal primitives instead.
      */
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
@@ -4462,6 +4685,7 @@ object Filesystem {
         )
 
     @Throws(FilesystemException::class)
+    @HiddenFromObjC
     @Deprecated(
         message = "This is a best-effort no-symlink preflight, not a race-free secure open. Use openAtomicAppendBestEffortNoSymlinks(...) instead.",
         replaceWith = ReplaceWith("openAtomicAppendBestEffortNoSymlinks(path, create)"),
@@ -5553,6 +5777,11 @@ object LocalFileSystem : FilesystemProvider {
 
     override fun tempDirectory(): Path = Filesystem.tempDirectory()
 
+    override fun open(
+        path: Path,
+        request: OpenRequest,
+    ): OpenFileHandle = Filesystem.open(path, request)
+
     override fun openDirectory(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy,
@@ -5576,21 +5805,26 @@ object LocalFileSystem : FilesystemProvider {
     override fun openDirectoryBestEffortNoSymlinks(path: Path): DirectoryHandle =
         Filesystem.openDirectoryBestEffortNoSymlinks(path)
 
+    @HiddenFromObjC
     override fun openReadOnly(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle = Filesystem.openReadOnly(path, symlinkPolicy)
 
+    @HiddenFromObjC
     override fun openReadOnly(
         path: Path,
         followSymlinks: Boolean,
     ): ReadableFileHandle = Filesystem.openReadOnly(path, followSymlinks)
 
+    @HiddenFromObjC
     override fun openReadOnlyBestEffortNoSymlinks(path: Path): ReadableFileHandle =
         Filesystem.openReadOnlyBestEffortNoSymlinks(path)
 
+    @HiddenFromObjC
     override fun openReadOnlySecure(path: Path): ReadableFileHandle = Filesystem.openReadOnlySecure(path)
 
+    @HiddenFromObjC
     override fun openReadWrite(
         path: Path,
         create: Boolean,
@@ -5599,6 +5833,7 @@ object LocalFileSystem : FilesystemProvider {
         symlinkPolicy: LookupSymlinkPolicy,
     ): FileHandle = Filesystem.openReadWrite(path, create, createNew, truncateExisting, symlinkPolicy)
 
+    @HiddenFromObjC
     override fun openReadWrite(
         path: Path,
         create: Boolean,
@@ -5609,6 +5844,7 @@ object LocalFileSystem : FilesystemProvider {
     ): FileHandle =
         Filesystem.openReadWrite(path, create, createNew, truncateExisting, symlinkPolicy, creationAttributes)
 
+    @HiddenFromObjC
     override fun openReadWrite(
         path: Path,
         create: Boolean,
@@ -5617,6 +5853,7 @@ object LocalFileSystem : FilesystemProvider {
         followSymlinks: Boolean,
     ): FileHandle = Filesystem.openReadWrite(path, create, createNew, truncateExisting, followSymlinks)
 
+    @HiddenFromObjC
     override fun openReadWrite(
         path: Path,
         create: Boolean,
@@ -5627,6 +5864,7 @@ object LocalFileSystem : FilesystemProvider {
     ): FileHandle =
         Filesystem.openReadWrite(path, create, createNew, truncateExisting, followSymlinks, creationAttributes)
 
+    @HiddenFromObjC
     override fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
@@ -5634,6 +5872,7 @@ object LocalFileSystem : FilesystemProvider {
         truncateExisting: Boolean,
     ): FileHandle = Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)
 
+    @HiddenFromObjC
     override fun openReadWriteBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
@@ -5643,6 +5882,7 @@ object LocalFileSystem : FilesystemProvider {
     ): FileHandle =
         Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
 
+    @HiddenFromObjC
     override fun openReadWriteSecure(
         path: Path,
         create: Boolean,
@@ -5650,6 +5890,7 @@ object LocalFileSystem : FilesystemProvider {
         truncateExisting: Boolean,
     ): FileHandle = Filesystem.openReadWriteSecure(path, create, createNew, truncateExisting)
 
+    @HiddenFromObjC
     override fun openWriteOnly(
         path: Path,
         create: Boolean,
@@ -5658,6 +5899,7 @@ object LocalFileSystem : FilesystemProvider {
         symlinkPolicy: LookupSymlinkPolicy,
     ): WritableFileHandle = Filesystem.openWriteOnly(path, create, createNew, truncateExisting, symlinkPolicy)
 
+    @HiddenFromObjC
     override fun openWriteOnly(
         path: Path,
         create: Boolean,
@@ -5668,6 +5910,7 @@ object LocalFileSystem : FilesystemProvider {
     ): WritableFileHandle =
         Filesystem.openWriteOnly(path, create, createNew, truncateExisting, symlinkPolicy, creationAttributes)
 
+    @HiddenFromObjC
     override fun openWriteOnly(
         path: Path,
         create: Boolean,
@@ -5676,6 +5919,7 @@ object LocalFileSystem : FilesystemProvider {
         followSymlinks: Boolean,
     ): WritableFileHandle = Filesystem.openWriteOnly(path, create, createNew, truncateExisting, followSymlinks)
 
+    @HiddenFromObjC
     override fun openWriteOnly(
         path: Path,
         create: Boolean,
@@ -5686,6 +5930,7 @@ object LocalFileSystem : FilesystemProvider {
     ): WritableFileHandle =
         Filesystem.openWriteOnly(path, create, createNew, truncateExisting, followSymlinks, creationAttributes)
 
+    @HiddenFromObjC
     override fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
@@ -5693,6 +5938,7 @@ object LocalFileSystem : FilesystemProvider {
         truncateExisting: Boolean,
     ): WritableFileHandle = Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)
 
+    @HiddenFromObjC
     override fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
@@ -5702,6 +5948,7 @@ object LocalFileSystem : FilesystemProvider {
     ): WritableFileHandle =
         Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
 
+    @HiddenFromObjC
     override fun openWriteOnlySecure(
         path: Path,
         create: Boolean,
@@ -5709,12 +5956,14 @@ object LocalFileSystem : FilesystemProvider {
         truncateExisting: Boolean,
     ): WritableFileHandle = Filesystem.openWriteOnlySecure(path, create, createNew, truncateExisting)
 
+    @HiddenFromObjC
     override fun openAppend(
         path: Path,
         create: Boolean,
         symlinkPolicy: LookupSymlinkPolicy,
     ): AppendingFileHandle = Filesystem.openAppend(path, create, symlinkPolicy)
 
+    @HiddenFromObjC
     override fun openAppend(
         path: Path,
         create: Boolean,
@@ -5722,12 +5971,14 @@ object LocalFileSystem : FilesystemProvider {
         creationAttributes: CreationAttributes,
     ): AppendingFileHandle = Filesystem.openAppend(path, create, symlinkPolicy, creationAttributes)
 
+    @HiddenFromObjC
     override fun openAppend(
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
     ): AppendingFileHandle = Filesystem.openAppend(path, create, followSymlinks)
 
+    @HiddenFromObjC
     override fun openAppend(
         path: Path,
         create: Boolean,
@@ -5735,12 +5986,14 @@ object LocalFileSystem : FilesystemProvider {
         creationAttributes: CreationAttributes,
     ): AppendingFileHandle = Filesystem.openAppend(path, create, followSymlinks, creationAttributes)
 
+    @HiddenFromObjC
     override fun openAtomicAppend(
         path: Path,
         create: Boolean,
         symlinkPolicy: LookupSymlinkPolicy,
     ): AtomicAppendingFileHandle = Filesystem.openAtomicAppend(path, create, symlinkPolicy)
 
+    @HiddenFromObjC
     override fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -5748,6 +6001,7 @@ object LocalFileSystem : FilesystemProvider {
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle = Filesystem.openAtomicAppend(path, create, symlinkPolicy, creationAttributes)
 
+    @HiddenFromObjC
     override fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -5756,6 +6010,7 @@ object LocalFileSystem : FilesystemProvider {
     ): AtomicAppendingFileHandle =
         Filesystem.openAtomicAppend(path, create, followSymlinks, rejectSymlinksInPath)
 
+    @HiddenFromObjC
     override fun openAtomicAppend(
         path: Path,
         create: Boolean,
@@ -5765,11 +6020,13 @@ object LocalFileSystem : FilesystemProvider {
     ): AtomicAppendingFileHandle =
         Filesystem.openAtomicAppend(path, create, followSymlinks, rejectSymlinksInPath, creationAttributes)
 
+    @HiddenFromObjC
     override fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
     ): AtomicAppendingFileHandle = Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create)
 
+    @HiddenFromObjC
     override fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
@@ -5777,6 +6034,7 @@ object LocalFileSystem : FilesystemProvider {
     ): AtomicAppendingFileHandle =
         Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create, creationAttributes)
 
+    @HiddenFromObjC
     override fun openAtomicAppendSecure(
         path: Path,
         create: Boolean,
@@ -6747,6 +7005,22 @@ private class DirectoryRootHandle(
                 parent.stat(leaf, resolutionPolicy.leafSymlinkPolicy)
             }
         }
+
+    override fun open(
+        path: RelativePath,
+        request: OpenRequest,
+    ): OpenFileHandle {
+        val resolutionPolicy = request.symlinkPolicy.toResolutionPolicy()
+        if (path.isEmpty) {
+            throw rootHandleDirectoryOpenError(directory.path)
+        }
+        return withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+            parent.open(
+                leaf,
+                request.copy(symlinkPolicy = resolutionPolicy.leafSymlinkPolicy),
+            )
+        }
+    }
 
     override fun openReadOnly(
         path: RelativePath,
@@ -9261,6 +9535,13 @@ private val ResolutionPolicy.leafSymlinkPolicy: LookupSymlinkPolicy
             ResolutionPolicy.RejectAnyInPath,
             -> LookupSymlinkPolicy.NoFollowFinal
         }
+
+private fun LookupSymlinkPolicy.toResolutionPolicy(): ResolutionPolicy =
+    when {
+        rejectsAnyInPath -> ResolutionPolicy.RejectAnyInPath
+        followsFinalComponent -> ResolutionPolicy.Follow
+        else -> ResolutionPolicy.NoFollowFinal
+    }
 
 private val ResolutionPolicy.intermediateDirectorySymlinkPolicy: LookupSymlinkPolicy
     get() =

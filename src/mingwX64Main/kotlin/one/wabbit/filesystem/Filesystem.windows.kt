@@ -1295,6 +1295,24 @@ private class WindowsDirectoryHandle(
         return PlatformFilesystem.open(directoryEntryPath(path, name), OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
     }
 
+    override fun open(
+        name: EntryName,
+        request: OpenRequest,
+    ): OpenFileHandle {
+        checkOpen()
+        ensurePathFallbackStillMatches("open")
+        val childPath = directoryEntryPath(path, name)
+        val options =
+            request.toOpenOptionsOrNull()
+                ?: throw FilesystemException(
+                    "DirectoryHandle.open does not support ${request.intent::class.simpleName}: $childPath",
+                    path = childPath,
+                    code = FilesystemErrorCode.UNSUPPORTED,
+                    operation = "open",
+                )
+        return PlatformFilesystem.open(childPath, options)
+    }
+
     override fun openReadWrite(
         name: EntryName,
         create: Boolean,
