@@ -2548,6 +2548,92 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun rootHandleSupportsRelativeMutationOperations() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-root-mutations-")
+        try {
+            Filesystem.openRoot(Path(tempDir.toString())).use { root ->
+                root.createDirectories(RelativePath.parse("source/new/inner"))
+                root.createDirectory(RelativePath.parse("source/new/extra"))
+                root.createDirectories(RelativePath.parse("target/nested"))
+                root.createDirectories(RelativePath.EMPTY)
+
+                val createError =
+                    assertFailsWith<FilesystemException> {
+                        root.createDirectory(RelativePath.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, createError.code)
+
+                val deleteError =
+                    assertFailsWith<FilesystemException> {
+                        root.delete(RelativePath.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, deleteError.code)
+
+                root.openWriteOnly(RelativePath.parse("source/source.bin"), create = true).use { handle ->
+                    handle.writeFullyAt(0L, "original".encodeToByteArray())
+                }
+
+                root.openDirectory(RelativePath.parse("source")).use { sourceRoot ->
+                    root.openDirectory(RelativePath.parse("target")).use { targetRoot ->
+                        val symlinkCreated =
+                            try {
+                                sourceRoot.createSymbolicLink(RelativePath.parse("source-link"), Path("source.bin"))
+                                true
+                            } catch (error: FilesystemException) {
+                                if (
+                                    error.code == FilesystemErrorCode.UNSUPPORTED ||
+                                    error.code == FilesystemErrorCode.ACCESS_DENIED
+                                ) {
+                                    false
+                                } else {
+                                    throw error
+                                }
+                            }
+
+                        if (symlinkCreated) {
+                            assertEquals(Path("source.bin"), sourceRoot.readLink(RelativePath.parse("source-link")))
+                        }
+
+                        sourceRoot.createHardLink(
+                            RelativePath.parse("source-hard.bin"),
+                            sourceRoot,
+                            RelativePath.parse("source.bin"),
+                        )
+                        sourceRoot.move(
+                            RelativePath.parse("source.bin"),
+                            targetRoot,
+                            RelativePath.parse("nested/moved.bin"),
+                            replaceExisting = false,
+                            atomic = false,
+                        )
+                        if (symlinkCreated) {
+                            sourceRoot.delete(RelativePath.parse("source-link"))
+                        }
+                    }
+                }
+
+                assertEquals(listOf(entryName("source"), entryName("target")), root.listSorted())
+                assertEquals(listOf(entryName("new"), entryName("source-hard.bin")), root.openDirectory(RelativePath.parse("source")).use { it.listSorted() })
+
+                root.openReadOnly(RelativePath.parse("source/source-hard.bin")).use { handle ->
+                    val bytes = ByteArray("original".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("original", bytes.decodeToString())
+                }
+                root.openReadOnly(RelativePath.parse("target/nested/moved.bin")).use { handle ->
+                    val bytes = ByteArray("original".length)
+                    assertEquals(bytes.size, handle.readUpToAt(0L, bytes))
+                    assertEquals("original", bytes.decodeToString())
+                }
+                assertFalse(root.exists(RelativePath.parse("source/source.bin")))
+                assertFalse(root.exists(RelativePath.parse("source/source-link")))
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun relativePathRejectsAbsoluteAndEscapingForms() {
         assertFailsWith<IllegalArgumentException> {
             RelativePath.parse("../evil")

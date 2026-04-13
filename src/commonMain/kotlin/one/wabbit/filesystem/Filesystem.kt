@@ -2554,6 +2554,44 @@ interface RootHandle {
     ): RootHandle
 
     @Throws(FilesystemException::class)
+    fun createDirectory(path: RelativePath)
+
+    @Throws(FilesystemException::class)
+    fun createDirectories(path: RelativePath)
+
+    @Throws(FilesystemException::class)
+    fun delete(
+        path: RelativePath,
+        ignoreMissing: Boolean = false,
+    )
+
+    @Throws(FilesystemException::class)
+    fun move(
+        source: RelativePath,
+        targetRoot: RootHandle,
+        target: RelativePath,
+        replaceExisting: Boolean = false,
+        atomic: Boolean = false,
+    )
+
+    @Throws(FilesystemException::class)
+    fun createHardLink(
+        link: RelativePath,
+        existingRoot: RootHandle,
+        existing: RelativePath,
+    )
+
+    @Throws(FilesystemException::class)
+    fun createSymbolicLink(
+        link: RelativePath,
+        target: Path,
+        targetIsDirectory: Boolean? = null,
+    )
+
+    @Throws(FilesystemException::class)
+    fun readLink(path: RelativePath): Path
+
+    @Throws(FilesystemException::class)
     fun close()
 }
 
@@ -5855,7 +5893,7 @@ internal fun <T : RootHandle> requireAnchoredRootHandle(
 }
 
 private class DirectoryRootHandle(
-    private val directory: DirectoryHandle,
+    val directory: DirectoryHandle,
     private val closeDirectoryOnClose: Boolean = true,
 ) : RootHandle {
     override val path: Path
@@ -5954,9 +5992,165 @@ private class DirectoryRootHandle(
             ).asRoot()
         }
 
+    override fun createDirectory(path: RelativePath) {
+        requireRootHandleLeafPath(path, directory.path, operation = "mkdir")
+        withResolvedParentDirectory(directory, path, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
+            parent.createDirectory(leaf)
+        }
+    }
+
+    override fun createDirectories(path: RelativePath) {
+        createRootHandleDirectories(directory, path)
+    }
+
+    override fun delete(
+        path: RelativePath,
+        ignoreMissing: Boolean,
+    ) {
+        requireRootHandleLeafPath(path, directory.path, operation = "delete")
+        if (ignoreMissing && !exists(path, resolutionPolicy = ROOT_HANDLE_MUTATION_RESOLUTION_POLICY)) {
+            return
+        }
+        withResolvedParentDirectory(directory, path, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
+            parent.delete(leaf, ignoreMissing = ignoreMissing)
+        }
+    }
+
+    override fun move(
+        source: RelativePath,
+        targetRoot: RootHandle,
+        target: RelativePath,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        requireRootHandleLeafPath(source, directory.path, operation = "move")
+        requireRootHandleLeafPath(target, targetRoot.path, operation = "move")
+        val targetDirectory = requireDirectoryBackedRootHandle(targetRoot, operation = "move")
+        withResolvedParentDirectory(directory, source, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { sourceParent, sourceLeaf ->
+            withResolvedParentDirectory(targetDirectory, target, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { targetParent, targetLeaf ->
+                sourceParent.move(
+                    sourceLeaf,
+                    targetDirectory = targetParent,
+                    targetName = targetLeaf,
+                    replaceExisting = replaceExisting,
+                    atomic = atomic,
+                )
+            }
+        }
+    }
+
+    override fun createHardLink(
+        link: RelativePath,
+        existingRoot: RootHandle,
+        existing: RelativePath,
+    ) {
+        requireRootHandleLeafPath(link, directory.path, operation = "link")
+        requireRootHandleLeafPath(existing, existingRoot.path, operation = "link")
+        val existingDirectory = requireDirectoryBackedRootHandle(existingRoot, operation = "link")
+        withResolvedParentDirectory(directory, link, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { linkParent, linkLeaf ->
+            withResolvedParentDirectory(existingDirectory, existing, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { existingParent, existingLeaf ->
+                linkParent.createHardLink(
+                    name = linkLeaf,
+                    existingDirectory = existingParent,
+                    existingName = existingLeaf,
+                )
+            }
+        }
+    }
+
+    override fun createSymbolicLink(
+        link: RelativePath,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        requireRootHandleLeafPath(link, directory.path, operation = "symlink")
+        withResolvedParentDirectory(directory, link, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
+            parent.createSymbolicLink(leaf, target, targetIsDirectory)
+        }
+    }
+
+    override fun readLink(path: RelativePath): Path {
+        requireRootHandleLeafPath(path, directory.path, operation = "readlink")
+        return withResolvedParentDirectory(directory, path, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
+            parent.readLink(leaf)
+        }
+    }
+
     override fun close() {
         if (closeDirectoryOnClose) {
             directory.close()
+        }
+    }
+}
+
+private val ROOT_HANDLE_MUTATION_RESOLUTION_POLICY: ResolutionPolicy = ResolutionPolicy.NoFollowFinal
+
+private fun requireRootHandleLeafPath(
+    path: RelativePath,
+    rootPath: Path,
+    operation: String,
+) {
+    if (!path.isEmpty) {
+        return
+    }
+    throw FilesystemException(
+        "Relative path must not be empty for $operation under $rootPath",
+        path = rootPath,
+        code = FilesystemErrorCode.INVALID_ARGUMENT,
+        operation = operation,
+    )
+}
+
+private fun requireDirectoryBackedRootHandle(
+    root: RootHandle,
+    operation: String,
+): DirectoryHandle =
+    when (root) {
+        is DirectoryRootHandle -> root.directory
+        else ->
+            throw FilesystemException(
+                "Root handle for ${root.path} does not expose directory-backed relative $operation operations",
+                path = root.path,
+                code = FilesystemErrorCode.UNSUPPORTED,
+                operation = operation,
+            )
+    }
+
+private fun createRootHandleDirectories(
+    directory: DirectoryHandle,
+    path: RelativePath,
+) {
+    if (path.isEmpty) {
+        return
+    }
+    var current = directory
+    var currentOwned = false
+    try {
+        path.segments.forEach { segment ->
+            val name = EntryName.parse(segment)
+            val childPath = directoryEntryPath(current.path, name)
+            val metadata = current.statResult(name, LookupSymlinkPolicy.NoFollowFinal)
+            when {
+                metadata.metadataOrNull?.isDirectory == true -> Unit
+                metadata.exists ->
+                    throw FilesystemException(
+                        "Path already exists and is not a directory: $childPath",
+                        path = childPath,
+                        code = FilesystemErrorCode.ALREADY_EXISTS,
+                        operation = "mkdirs",
+                    )
+                else -> current.createDirectory(name)
+            }
+            val next = current.openDirectory(name, LookupSymlinkPolicy.NoFollowFinal)
+            if (currentOwned) {
+                current.close()
+            }
+            current = next
+            currentOwned = true
+        }
+    } finally {
+        if (currentOwned) {
+            runCatching { current.close() }
         }
     }
 }

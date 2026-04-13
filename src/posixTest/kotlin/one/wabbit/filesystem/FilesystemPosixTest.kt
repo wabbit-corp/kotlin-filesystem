@@ -896,6 +896,64 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun anchoredRootHandleRelativeMutationOpsStayAnchoredAfterRename() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-root-mutations-")
+        try {
+            val sourceDir = childOf(tempDir, "source")
+            val targetDir = childOf(tempDir, "target")
+            val renamedSourceDir = childOf(tempDir, "source-old")
+            val renamedTargetDir = childOf(tempDir, "target-old")
+            val replacementSourceFile = childOf(sourceDir, "replacement.bin")
+            val replacementTargetFile = childOf(targetDir, "replacement-target.bin")
+            Filesystem.createDirectories(sourceDir)
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(childOf(sourceDir, "source.bin"), "original".encodeToByteArray())
+
+            Filesystem.openRoot(sourceDir).use { sourceRoot ->
+                Filesystem.openRoot(targetDir).use { targetRoot ->
+                    Filesystem.move(sourceDir, renamedSourceDir, replaceExisting = false, atomic = false)
+                    Filesystem.move(targetDir, renamedTargetDir, replaceExisting = false, atomic = false)
+                    Filesystem.createDirectories(sourceDir)
+                    Filesystem.createDirectories(targetDir)
+                    Filesystem.atomicReplaceBytes(replacementSourceFile, "replacement-source".encodeToByteArray())
+                    Filesystem.atomicReplaceBytes(replacementTargetFile, "replacement-target".encodeToByteArray())
+
+                    sourceRoot.createDirectories(RelativePath.parse("nested/inner"))
+                    sourceRoot.createDirectory(RelativePath.parse("nested/extra"))
+                    sourceRoot.createSymbolicLink(RelativePath.parse("source-link"), Path("source.bin"))
+                    assertEquals(Path("source.bin"), sourceRoot.readLink(RelativePath.parse("source-link")))
+
+                    sourceRoot.createHardLink(
+                        RelativePath.parse("source-hard.bin"),
+                        sourceRoot,
+                        RelativePath.parse("source.bin"),
+                    )
+                    sourceRoot.move(
+                        RelativePath.parse("source.bin"),
+                        targetRoot,
+                        RelativePath.parse("moved.bin"),
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+                    sourceRoot.delete(RelativePath.parse("source-link"))
+                }
+            }
+
+            assertFalse(Filesystem.exists(childOf(renamedSourceDir, "source.bin")))
+            assertFalse(Filesystem.exists(childOf(renamedSourceDir, "source-link")))
+            assertTrue(Filesystem.exists(childOf(renamedSourceDir, "source-hard.bin")))
+            assertEquals("original", Filesystem.readAllBytes(childOf(renamedSourceDir, "source-hard.bin")).decodeToString())
+            assertEquals("original", Filesystem.readAllBytes(childOf(renamedTargetDir, "moved.bin")).decodeToString())
+            assertTrue(Filesystem.exists(childOf(renamedSourceDir, "nested/inner")))
+            assertTrue(Filesystem.exists(childOf(renamedSourceDir, "nested/extra")))
+            assertEquals("replacement-source", Filesystem.readAllBytes(replacementSourceFile).decodeToString())
+            assertEquals("replacement-target", Filesystem.readAllBytes(replacementTargetFile).decodeToString())
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun anchoredDirectoryHandleContinuesToAddressTheOpenedDirectoryAfterRename() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-rename-")
         try {
