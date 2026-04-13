@@ -75,8 +75,9 @@ just an attempt.
 
 Use `atomicReplaceResult(...)` or `atomicReplaceBytesResult(...)` when the caller needs to know
 which path actually completed. The returned `AtomicReplaceResult` reports whether the final move
-was atomic or whether a non-atomic fallback was used after an atomic attempt, and also reports the
-requested-vs-applied metadata preservation outcome for the temp-file replay phase.
+was `AtomicReplaceOutcome.Atomic`, `AtomicReplaceOutcome.NonAtomicFallback`, or
+`AtomicReplaceOutcome.NonAtomicDirect`, and also reports the requested-vs-applied metadata
+preservation outcome for the temp-file replay phase.
 
 The primary `atomicReplace(...)` writer overload is now handle-only. The older `(handle, tempPath)`
 overload still exists for compatibility, but that `tempPath` is advisory only and may not name a
@@ -153,6 +154,11 @@ best-effort CoW clone attempt.
 - `FileMetadata.posixFileFlags` on Apple platforms
 - `FileMetadata.windowsReparseMetadata` on native Windows
 
+`statResult(...)` is the honest lookup-result API. It returns a sealed `StatResult`:
+
+- `StatResult.Found(metadata)` when the path resolves to an existing entry
+- `StatResult.Missing(path)` when the path does not resolve to an entry under the requested symlink policy
+
 Public mutation is intentionally narrower than inspection:
 
 - `setTimestamps(...)` is available on all backends, but support for individual fields is backend-dependent
@@ -162,6 +168,13 @@ Public mutation is intentionally narrower than inspection:
 - advanced preservation categories such as owner/group, ACLs, security descriptors, xattrs,
   file flags, and Windows reparse metadata are now expressible in the API but remain
   backend-dependent future work
+
+`FilesystemException.platformError` is now a sealed platform-specific ADT rather than a
+domain-plus-nullables bag:
+
+- `FilesystemPlatformError.PosixErrno`
+- `FilesystemPlatformError.WindowsWin32`
+- `FilesystemPlatformError.JvmExceptionType`
 
 - `listEach(...)` is the low-level directory enumeration primitive. It streams unsorted entries
   through a callback and avoids materializing large directories just to iterate them once.

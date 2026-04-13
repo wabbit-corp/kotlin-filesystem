@@ -284,15 +284,48 @@ enum class FilesystemPlatformErrorDomain {
     JVM_EXCEPTION,
 }
 
-data class FilesystemPlatformError(
-    val domain: FilesystemPlatformErrorDomain,
-    val rawCode: Long? = null,
-    val typeName: String? = null,
-) {
-    init {
-        require(rawCode != null || !typeName.isNullOrBlank()) {
-            "FilesystemPlatformError requires a rawCode or typeName"
-        }
+sealed interface FilesystemPlatformError {
+    val domain: FilesystemPlatformErrorDomain
+    val rawCode: Long?
+    val typeName: String?
+
+    data class PosixErrno(
+        val errno: Int,
+    ) : FilesystemPlatformError {
+        override val domain: FilesystemPlatformErrorDomain
+            get() = FilesystemPlatformErrorDomain.POSIX_ERRNO
+
+        override val rawCode: Long
+            get() = errno.toLong()
+
+        override val typeName: String?
+            get() = null
+    }
+
+    data class WindowsWin32(
+        val win32Code: Long,
+    ) : FilesystemPlatformError {
+        override val domain: FilesystemPlatformErrorDomain
+            get() = FilesystemPlatformErrorDomain.WINDOWS_WIN32
+
+        override val rawCode: Long
+            get() = win32Code
+
+        override val typeName: String?
+            get() = null
+    }
+
+    data class JvmExceptionType(
+        val exceptionClassName: String,
+    ) : FilesystemPlatformError {
+        override val domain: FilesystemPlatformErrorDomain
+            get() = FilesystemPlatformErrorDomain.JVM_EXCEPTION
+
+        override val rawCode: Long?
+            get() = null
+
+        override val typeName: String
+            get() = exceptionClassName
     }
 }
 
@@ -542,6 +575,44 @@ data class FileMetadata(
         fun missing(path: Path): FileMetadata = FileMetadata(path = path, type = EntryType.MISSING)
     }
 }
+
+sealed interface StatResult {
+    val path: Path
+
+    val exists: Boolean
+        get() = this is Found
+
+    val metadataOrNull: FileMetadata?
+        get() =
+            when (this) {
+                is Found -> metadata
+                is Missing -> null
+            }
+
+    data class Found(
+        val metadata: FileMetadata,
+    ) : StatResult {
+        init {
+            require(metadata.exists) {
+                "StatResult.Found requires existing metadata for ${metadata.path}"
+            }
+        }
+
+        override val path: Path
+            get() = metadata.path
+    }
+
+    data class Missing(
+        override val path: Path,
+    ) : StatResult
+}
+
+fun FileMetadata.toStatResult(): StatResult =
+    if (exists) {
+        StatResult.Found(this)
+    } else {
+        StatResult.Missing(path)
+    }
 
 data class PosixPermissions(
     val modeBits: Int,
@@ -1211,19 +1282,56 @@ enum class AtomicReplaceMoveMode {
     NON_ATOMIC,
 }
 
+sealed interface AtomicReplaceOutcome {
+    val moveMode: AtomicReplaceMoveMode
+    val attemptedAtomicMove: Boolean
+
+    data object Atomic : AtomicReplaceOutcome {
+        override val moveMode: AtomicReplaceMoveMode
+            get() = AtomicReplaceMoveMode.ATOMIC
+
+        override val attemptedAtomicMove: Boolean
+            get() = true
+    }
+
+    data object NonAtomicFallback : AtomicReplaceOutcome {
+        override val moveMode: AtomicReplaceMoveMode
+            get() = AtomicReplaceMoveMode.NON_ATOMIC
+
+        override val attemptedAtomicMove: Boolean
+            get() = true
+    }
+
+    data object NonAtomicDirect : AtomicReplaceOutcome {
+        override val moveMode: AtomicReplaceMoveMode
+            get() = AtomicReplaceMoveMode.NON_ATOMIC
+
+        override val attemptedAtomicMove: Boolean
+            get() = false
+    }
+}
+
 /**
  * Result from [Filesystem.atomicReplaceResult] and [Filesystem.atomicReplaceBytesResult].
  */
 data class AtomicReplaceResult(
-    val moveMode: AtomicReplaceMoveMode,
-    val attemptedAtomicMove: Boolean,
+    val outcome: AtomicReplaceOutcome,
     val metadataPreservation: MetadataPreservationResult = MetadataPreservationResult.NONE,
 ) {
+    val moveMode: AtomicReplaceMoveMode
+        get() = outcome.moveMode
+
+    val attemptedAtomicMove: Boolean
+        get() = outcome.attemptedAtomicMove
+
     val usedAtomicMove: Boolean
-        get() = moveMode == AtomicReplaceMoveMode.ATOMIC
+        get() = outcome == AtomicReplaceOutcome.Atomic
 
     val usedNonAtomicFallback: Boolean
-        get() = moveMode == AtomicReplaceMoveMode.NON_ATOMIC && attemptedAtomicMove
+        get() = outcome == AtomicReplaceOutcome.NonAtomicFallback
+
+    val usedNonAtomicDirect: Boolean
+        get() = outcome == AtomicReplaceOutcome.NonAtomicDirect
 }
 
 data class ListOptions(
@@ -1798,10 +1906,15 @@ interface DirectoryHandle {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
+    fun statResult(
+        name: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): StatResult = stat(name, symlinkPolicy).toStatResult()
+
     fun exists(
         name: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): Boolean = stat(name, symlinkPolicy).exists
+    ): Boolean = statResult(name, symlinkPolicy).exists
 
     fun openReadOnly(
         name: Path,
@@ -1960,10 +2073,15 @@ interface RootHandle {
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
     ): FileMetadata
 
+    fun statResult(
+        path: RelativePath,
+        resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
+    ): StatResult = stat(path, resolutionPolicy).toStatResult()
+
     fun exists(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): Boolean = stat(path, resolutionPolicy).exists
+    ): Boolean = statResult(path, resolutionPolicy).exists
 
     fun openReadOnly(
         path: RelativePath,
@@ -2410,6 +2528,11 @@ interface FilesystemProvider {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
+    fun statResult(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): StatResult = stat(path, symlinkPolicy).toStatResult()
+
     fun stat(
         path: Path,
         followSymlinks: Boolean,
@@ -2430,12 +2553,12 @@ interface FilesystemProvider {
     fun exists(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): Boolean
+    ): Boolean = statResult(path, symlinkPolicy).exists
 
     fun exists(
         path: Path,
         followSymlinks: Boolean,
-    ): Boolean
+    ): Boolean = exists(path, symlinkPolicy(followSymlinks))
 
     fun stamp(
         path: Path,
@@ -3310,6 +3433,16 @@ object Filesystem {
         followSymlinks: Boolean,
     ): FileMetadata = stat(path, symlinkPolicy = symlinkPolicy(followSymlinks))
 
+    fun statResult(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): StatResult = stat(path, symlinkPolicy).toStatResult()
+
+    fun statResult(
+        path: Path,
+        followSymlinks: Boolean,
+    ): StatResult = statResult(path, symlinkPolicy = symlinkPolicy(followSymlinks))
+
     /**
      * Best-effort same-file comparison.
      *
@@ -3335,7 +3468,7 @@ object Filesystem {
     fun exists(
         path: Path,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): Boolean = stat(path, symlinkPolicy = symlinkPolicy).exists
+    ): Boolean = statResult(path, symlinkPolicy = symlinkPolicy).exists
 
     fun exists(
         path: Path,
@@ -4039,6 +4172,11 @@ object LocalFileSystem : FilesystemProvider {
         path: Path,
         symlinkPolicy: SymlinkPolicy,
     ): FileMetadata = Filesystem.stat(path, symlinkPolicy)
+
+    override fun statResult(
+        path: Path,
+        symlinkPolicy: SymlinkPolicy,
+    ): StatResult = Filesystem.statResult(path, symlinkPolicy)
 
     override fun stat(
         path: Path,
@@ -5042,16 +5180,14 @@ internal fun performAtomicReplaceMove(
         }
         move(source, target, true, false)
         return AtomicReplaceResult(
-            moveMode = AtomicReplaceMoveMode.NON_ATOMIC,
-            attemptedAtomicMove = false,
+            outcome = AtomicReplaceOutcome.NonAtomicDirect,
         )
     }
 
     try {
         move(source, target, true, true)
         return AtomicReplaceResult(
-            moveMode = AtomicReplaceMoveMode.ATOMIC,
-            attemptedAtomicMove = true,
+            outcome = AtomicReplaceOutcome.Atomic,
         )
     } catch (t: Throwable) {
         if (!isAtomicMoveUnsupported(t) || fallback == AtomicMoveFallback.FAIL) {
@@ -5061,8 +5197,7 @@ internal fun performAtomicReplaceMove(
 
     move(source, target, true, false)
     return AtomicReplaceResult(
-        moveMode = AtomicReplaceMoveMode.NON_ATOMIC,
-        attemptedAtomicMove = true,
+        outcome = AtomicReplaceOutcome.NonAtomicFallback,
     )
 }
 

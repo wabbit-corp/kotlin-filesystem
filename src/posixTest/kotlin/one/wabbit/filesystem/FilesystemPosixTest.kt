@@ -125,6 +125,7 @@ class FilesystemPosixTest {
         assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
         assertEquals(FilesystemOperation.OPEN, error.operationKind)
         val platform = assertNotNull(error.platformError)
+        assertTrue(platform is FilesystemPlatformError.PosixErrno)
         assertEquals(FilesystemPlatformErrorDomain.POSIX_ERRNO, platform.domain)
         assertEquals(ENOENT.toLong(), platform.rawCode)
         assertTrue(error.isNameResolutionLike)
@@ -1272,6 +1273,7 @@ class FilesystemPosixTest {
             assertTrue(Filesystem.exists(link))
             assertTrue(Filesystem.stat(link, followSymlinks = false).isSymbolicLink)
             assertEquals(EntryType.MISSING, Filesystem.stat(link, followSymlinks = true).type)
+            assertEquals(StatResult.Missing(link), Filesystem.statResult(link, followSymlinks = true))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

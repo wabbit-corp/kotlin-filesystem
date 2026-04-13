@@ -272,10 +272,15 @@ interface PosixRawDirectoryHandle : DirectoryHandle {
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
     ): FileMetadata
 
+    fun statResult(
+        name: PosixRawName,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+    ): StatResult = stat(name, symlinkPolicy).toStatResult()
+
     fun exists(
         name: PosixRawName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): Boolean = stat(name, symlinkPolicy).exists
+    ): Boolean = statResult(name, symlinkPolicy).exists
 
     fun openReadOnly(
         name: PosixRawName,
@@ -3288,11 +3293,7 @@ internal fun errnoException(
         targetPath = targetPath,
         code = filesystemErrorCodeForErrno(explicitErrno),
         operation = operation,
-        platformError =
-            FilesystemPlatformError(
-                domain = FilesystemPlatformErrorDomain.POSIX_ERRNO,
-                rawCode = explicitErrno.toLong(),
-            ),
+        platformError = FilesystemPlatformError.PosixErrno(explicitErrno),
     )
 }
 

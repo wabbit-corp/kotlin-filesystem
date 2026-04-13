@@ -718,9 +718,11 @@ class FilesystemJvmTest {
             val child = Path(file.resolve("child").toString())
 
             val metadata = Filesystem.stat(child)
+            val result = Filesystem.statResult(child)
 
             assertFalse(metadata.exists)
             assertEquals(EntryType.MISSING, metadata.type)
+            assertEquals(StatResult.Missing(child), result)
             assertFalse(Filesystem.exists(child))
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -3631,6 +3633,7 @@ class FilesystemJvmTest {
             ),
             calls,
         )
+        assertEquals(AtomicReplaceOutcome.Atomic, result.outcome)
         assertEquals(AtomicReplaceMoveMode.ATOMIC, result.moveMode)
         assertTrue(result.attemptedAtomicMove)
     }
@@ -3855,6 +3858,7 @@ class FilesystemJvmTest {
             ) { _, _ -> }
 
         assertEquals(true, observedAtomicFlag)
+        assertEquals(AtomicReplaceOutcome.Atomic, result.outcome)
         assertEquals(AtomicReplaceMoveMode.ATOMIC, result.moveMode)
         assertTrue(result.attemptedAtomicMove)
     }
@@ -3907,9 +3911,32 @@ class FilesystemJvmTest {
             ) { _, _ -> }
 
         assertEquals(listOf(true, false), moveCalls)
+        assertEquals(AtomicReplaceOutcome.NonAtomicFallback, result.outcome)
         assertEquals(AtomicReplaceMoveMode.NON_ATOMIC, result.moveMode)
         assertTrue(result.attemptedAtomicMove)
         assertTrue(result.usedNonAtomicFallback)
+    }
+
+    @Test
+    fun atomicReplaceReportsDirectNonAtomicOutcomeWhenAtomicMoveIsUnavailable() {
+        val moveCalls = mutableListOf<Boolean>()
+
+        val result =
+            performAtomicReplaceMove(
+                source = Path("/tmp/replace-direct.tmp"),
+                target = Path("/target/region/r.0.3.mca"),
+                capability = CapabilityGuarantee.UNAVAILABLE,
+                fallback = AtomicMoveFallback.FALLBACK_TO_NON_ATOMIC,
+            ) { _, _, _, atomic ->
+                moveCalls += atomic
+            }
+
+        assertEquals(listOf(false), moveCalls)
+        assertEquals(AtomicReplaceOutcome.NonAtomicDirect, result.outcome)
+        assertEquals(AtomicReplaceMoveMode.NON_ATOMIC, result.moveMode)
+        assertFalse(result.attemptedAtomicMove)
+        assertTrue(result.usedNonAtomicDirect)
+        assertFalse(result.usedNonAtomicFallback)
     }
 
     @Test
@@ -4019,6 +4046,7 @@ class FilesystemJvmTest {
             ) { _, _ -> }
 
         assertEquals(listOf(true, false), moveCalls)
+        assertEquals(AtomicReplaceOutcome.NonAtomicFallback, result.outcome)
         assertEquals(AtomicReplaceMoveMode.NON_ATOMIC, result.moveMode)
         assertTrue(result.attemptedAtomicMove)
         assertTrue(result.usedNonAtomicFallback)
@@ -6019,6 +6047,7 @@ private class TestFailureMappedRegion(
             assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
             assertEquals(FilesystemOperation.OPEN, error.operationKind)
             val platform = assertNotNull(error.platformError)
+            assertTrue(platform is FilesystemPlatformError.JvmExceptionType)
             assertEquals(FilesystemPlatformErrorDomain.JVM_EXCEPTION, platform.domain)
             assertEquals(NoSuchFileException::class.java.name, platform.typeName)
             assertTrue(error.isNameResolutionLike)
