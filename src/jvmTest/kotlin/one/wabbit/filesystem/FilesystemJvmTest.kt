@@ -98,6 +98,101 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun localFileSystemInterfaceCanApplyCreationAttributesToOpenAndWriteFamilies() {
+        val fileSystem: FileSystem = LocalFileSystem
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-interface-create-attrs-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+
+            val writeAllFile = Path(tempDir.resolve("write-all.bin").toString())
+            val writeOnlyFile = Path(tempDir.resolve("write-only.bin").toString())
+            val appendFile = Path(tempDir.resolve("append.bin").toString())
+            val atomicAppendFile = Path(tempDir.resolve("atomic-append.bin").toString())
+
+            fileSystem.writeAllBytes(
+                path = writeAllFile,
+                bytes = "write-all".encodeToByteArray(),
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+            )
+
+            fileSystem.openWriteOnly(
+                path = writeOnlyFile,
+                createNew = true,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x140)),
+            ).use { handle ->
+                handle.writeAllBytes("write-only".encodeToByteArray())
+            }
+
+            fileSystem.openAppend(
+                path = appendFile,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1A0)),
+            ).use { handle ->
+                handle.append("append".encodeToByteArray())
+            }
+
+            fileSystem.openAtomicAppend(
+                path = atomicAppendFile,
+                create = true,
+                symlinkPolicy = SymlinkPolicy.Follow,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+            ).use { handle ->
+                handle.append("atomic-append".encodeToByteArray())
+            }
+
+            assertEquals(0x180, assertNotNull(fileSystem.stat(writeAllFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x140, assertNotNull(fileSystem.stat(writeOnlyFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x1A0, assertNotNull(fileSystem.stat(appendFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x1C0, assertNotNull(fileSystem.stat(atomicAppendFile).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localFileSystemInterfaceCanApplyCreationAttributesToReadWriteAndTempCreation() {
+        val fileSystem: FileSystem = LocalFileSystem
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-interface-temp-attrs-")
+        try {
+            if (Files.getFileAttributeView(tempDir, PosixFileAttributeView::class.java) == null) {
+                return
+            }
+
+            val root = Path(tempDir.toString())
+            val readWriteFile = Path(tempDir.resolve("read-write.bin").toString())
+
+            fileSystem.openReadWrite(
+                path = readWriteFile,
+                createNew = true,
+                creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x180)),
+            ).use { handle ->
+                handle.writeAllBytes("read-write".encodeToByteArray())
+            }
+
+            val tempFile =
+                fileSystem.createTempFile(
+                    directory = root,
+                    prefix = "region-",
+                    suffix = ".tmp",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x140)),
+                )
+            val tempDirectory =
+                fileSystem.createTempDirectory(
+                    directory = root,
+                    prefix = "dimension-",
+                    creationAttributes = CreationAttributes(posixPermissions = PosixPermissions(0x1C0)),
+                )
+
+            assertEquals(0x180, assertNotNull(fileSystem.stat(readWriteFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x140, assertNotNull(fileSystem.stat(tempFile).permissions).modeBits and 0x1FF)
+            assertEquals(0x1C0, assertNotNull(fileSystem.stat(tempDirectory).permissions).modeBits and 0x1FF)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun typedEntryAndWindowsValueObjectsDefensivelyCopyAndPreserveIdentity() {
         val entry = EntryName.parse("region")
         assertEquals("region", entry.toString())

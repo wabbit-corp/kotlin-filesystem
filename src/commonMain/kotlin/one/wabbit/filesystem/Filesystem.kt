@@ -2437,6 +2437,20 @@ interface FileHandle : ReadableFileHandle, WritableFileHandle {
     ): MemoryMappedRegion
 }
 
+private fun unsupportedProviderCreationAttributes(
+    path: Path?,
+    operationKind: FilesystemOperation,
+    operationDetail: String,
+): Nothing {
+    throw FilesystemException(
+        message = "This FilesystemProvider implementation does not support creationAttributes for $operationDetail",
+        path = path,
+        code = FilesystemErrorCode.UNSUPPORTED,
+        operationKind = operationKind,
+        operationDetail = operationDetail,
+    )
+}
+
 /**
  * Public filesystem abstraction for local or provider-backed implementations.
  *
@@ -2538,8 +2552,41 @@ interface FilesystemProvider {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes,
+    ): FileHandle {
+        if (creationAttributes.isEmpty) {
+            return openReadWrite(path, create, createNew, truncateExisting, symlinkPolicy)
+        }
+        unsupportedProviderCreationAttributes(path, FilesystemOperation.OPEN, "open-read-write")
+    }
+
+    @Throws(FilesystemException::class)
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
         followSymlinks: Boolean,
     ): FileHandle
+
+    @Throws(FilesystemException::class)
+    fun openReadWrite(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): FileHandle =
+        openReadWrite(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     fun openReadWriteBestEffortNoSymlinks(
@@ -2548,6 +2595,23 @@ interface FilesystemProvider {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
     ): FileHandle
+
+    @Throws(FilesystemException::class)
+    fun openReadWriteBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        creationAttributes: CreationAttributes,
+    ): FileHandle =
+        openReadWrite(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     @Deprecated(
@@ -2579,8 +2643,41 @@ interface FilesystemProvider {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle {
+        if (creationAttributes.isEmpty) {
+            return openWriteOnly(path, create, createNew, truncateExisting, symlinkPolicy)
+        }
+        unsupportedProviderCreationAttributes(path, FilesystemOperation.OPEN, "open-write-only")
+    }
+
+    @Throws(FilesystemException::class)
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
         followSymlinks: Boolean,
     ): WritableFileHandle
+
+    @Throws(FilesystemException::class)
+    fun openWriteOnly(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle =
+        openWriteOnly(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     fun openWriteOnlyBestEffortNoSymlinks(
@@ -2589,6 +2686,23 @@ interface FilesystemProvider {
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
     ): WritableFileHandle
+
+    @Throws(FilesystemException::class)
+    fun openWriteOnlyBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = false,
+        createNew: Boolean = false,
+        truncateExisting: Boolean = false,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle =
+        openWriteOnly(
+            path = path,
+            create = create,
+            createNew = createNew,
+            truncateExisting = truncateExisting,
+            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     @Deprecated(
@@ -2616,8 +2730,42 @@ interface FilesystemProvider {
     fun openAppend(
         path: Path,
         create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes,
+    ): AppendingFileHandle =
+        if (creationAttributes.isEmpty) {
+            openAppend(path, create, symlinkPolicy)
+        } else {
+            DefaultAppendingFileHandle(
+                openWriteOnly(
+                    path = path,
+                    create = create,
+                    symlinkPolicy = symlinkPolicy,
+                    creationAttributes = creationAttributes,
+                ),
+            )
+        }
+
+    @Throws(FilesystemException::class)
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
         followSymlinks: Boolean,
     ): AppendingFileHandle
+
+    @Throws(FilesystemException::class)
+    fun openAppend(
+        path: Path,
+        create: Boolean = true,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AppendingFileHandle =
+        openAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     fun openAtomicAppend(
@@ -2629,16 +2777,57 @@ interface FilesystemProvider {
     @Throws(FilesystemException::class)
     fun openAtomicAppend(
         path: Path,
+        create: Boolean = true,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle {
+        if (creationAttributes.isEmpty) {
+            return openAtomicAppend(path, create, symlinkPolicy)
+        }
+        unsupportedProviderCreationAttributes(path, FilesystemOperation.OPEN_ATOMIC_APPEND, "open-atomic-append")
+    }
+
+    @Throws(FilesystemException::class)
+    fun openAtomicAppend(
+        path: Path,
         create: Boolean,
         followSymlinks: Boolean,
         rejectSymlinksInPath: Boolean,
     ): AtomicAppendingFileHandle
 
     @Throws(FilesystemException::class)
+    fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle =
+        openAtomicAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = symlinkPolicy(followSymlinks, rejectAnyInPath = rejectSymlinksInPath),
+            creationAttributes = creationAttributes,
+        )
+
+    @Throws(FilesystemException::class)
     fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean = true,
     ): AtomicAppendingFileHandle
+
+    @Throws(FilesystemException::class)
+    fun openAtomicAppendBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean = true,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle =
+        openAtomicAppend(
+            path = path,
+            create = create,
+            symlinkPolicy = SymlinkPolicy.RejectAnyInPath,
+            creationAttributes = creationAttributes,
+        )
 
     @Throws(FilesystemException::class)
     @Deprecated(
@@ -2674,9 +2863,57 @@ interface FilesystemProvider {
     fun writeAllBytes(
         path: Path,
         bytes: ByteArray,
+        createParentDirectories: Boolean = false,
+        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        creationAttributes: CreationAttributes,
+    ) {
+        if (createParentDirectories && symlinkPolicy.rejectsAnyInPath) {
+            requireNoSymlinksInPath(path, allowMissingLeaf = true)
+        }
+        if (createParentDirectories) {
+            parentOf(path)?.let { parent ->
+                createDirectories(
+                    path = parent,
+                    creationAttributes = creationAttributes,
+                    symlinkPolicy = symlinkPolicy,
+                )
+            }
+        }
+        openWriteOnly(
+            path = path,
+            create = true,
+            truncateExisting = true,
+            symlinkPolicy = symlinkPolicy,
+            creationAttributes = creationAttributes,
+        ).use { handle ->
+            handle.writeAllBytes(bytes)
+        }
+    }
+
+    @Throws(FilesystemException::class)
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
         createParentDirectories: Boolean,
         followSymlinks: Boolean,
     )
+
+    @Throws(FilesystemException::class)
+    fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ) {
+        writeAllBytes(
+            path = path,
+            bytes = bytes,
+            createParentDirectories = createParentDirectories,
+            symlinkPolicy = symlinkPolicy(followSymlinks),
+            creationAttributes = creationAttributes,
+        )
+    }
 
     @Throws(FilesystemException::class)
     fun appendBytes(
@@ -2998,7 +3235,34 @@ interface FilesystemProvider {
     ): Path
 
     @Throws(FilesystemException::class)
+    fun createTempFile(
+        directory: Path,
+        prefix: String = ".tmp-",
+        suffix: String = ".tmp",
+        creationAttributes: CreationAttributes,
+    ): Path {
+        if (creationAttributes.isEmpty) {
+            return createTempFile(directory, prefix, suffix)
+        }
+        unsupportedProviderCreationAttributes(directory, FilesystemOperation.CREATE_TEMP_FILE, "create-temp-file")
+    }
+
+    @Throws(FilesystemException::class)
     fun createTempDirectory(
+        prefix: String = ".tmp-",
+        suffix: String = "",
+    ): Path
+
+    @Throws(FilesystemException::class)
+    fun createTempDirectory(
+        prefix: String = ".tmp-",
+        suffix: String = "",
+        creationAttributes: CreationAttributes,
+    ): Path = createTempDirectory(tempDirectory(), prefix, suffix, creationAttributes)
+
+    @Throws(FilesystemException::class)
+    fun createTempDirectory(
+        directory: Path,
         prefix: String = ".tmp-",
         suffix: String = "",
     ): Path
@@ -3008,7 +3272,13 @@ interface FilesystemProvider {
         directory: Path,
         prefix: String = ".tmp-",
         suffix: String = "",
-    ): Path
+        creationAttributes: CreationAttributes,
+    ): Path {
+        if (creationAttributes.isEmpty) {
+            return createTempDirectory(directory, prefix, suffix)
+        }
+        unsupportedProviderCreationAttributes(directory, FilesystemOperation.CREATE_TEMP_DIRECTORY, "create-temp-directory")
+    }
 
     @Throws(FilesystemException::class)
     fun createSymbolicLink(
@@ -4397,8 +4667,28 @@ object LocalFileSystem : FilesystemProvider {
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+        creationAttributes: CreationAttributes,
+    ): FileHandle =
+        Filesystem.openReadWrite(path, create, createNew, truncateExisting, symlinkPolicy, creationAttributes)
+
+    override fun openReadWrite(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
         followSymlinks: Boolean,
     ): FileHandle = Filesystem.openReadWrite(path, create, createNew, truncateExisting, followSymlinks)
+
+    override fun openReadWrite(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): FileHandle =
+        Filesystem.openReadWrite(path, create, createNew, truncateExisting, followSymlinks, creationAttributes)
 
     override fun openReadWriteBestEffortNoSymlinks(
         path: Path,
@@ -4406,6 +4696,15 @@ object LocalFileSystem : FilesystemProvider {
         createNew: Boolean,
         truncateExisting: Boolean,
     ): FileHandle = Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting)
+
+    override fun openReadWriteBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        creationAttributes: CreationAttributes,
+    ): FileHandle =
+        Filesystem.openReadWriteBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
 
     override fun openReadWriteSecure(
         path: Path,
@@ -4427,8 +4726,28 @@ object LocalFileSystem : FilesystemProvider {
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle =
+        Filesystem.openWriteOnly(path, create, createNew, truncateExisting, symlinkPolicy, creationAttributes)
+
+    override fun openWriteOnly(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
         followSymlinks: Boolean,
     ): WritableFileHandle = Filesystem.openWriteOnly(path, create, createNew, truncateExisting, followSymlinks)
+
+    override fun openWriteOnly(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle =
+        Filesystem.openWriteOnly(path, create, createNew, truncateExisting, followSymlinks, creationAttributes)
 
     override fun openWriteOnlyBestEffortNoSymlinks(
         path: Path,
@@ -4436,6 +4755,15 @@ object LocalFileSystem : FilesystemProvider {
         createNew: Boolean,
         truncateExisting: Boolean,
     ): WritableFileHandle = Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting)
+
+    override fun openWriteOnlyBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+        createNew: Boolean,
+        truncateExisting: Boolean,
+        creationAttributes: CreationAttributes,
+    ): WritableFileHandle =
+        Filesystem.openWriteOnlyBestEffortNoSymlinks(path, create, createNew, truncateExisting, creationAttributes)
 
     override fun openWriteOnlySecure(
         path: Path,
@@ -4453,8 +4781,22 @@ object LocalFileSystem : FilesystemProvider {
     override fun openAppend(
         path: Path,
         create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+        creationAttributes: CreationAttributes,
+    ): AppendingFileHandle = Filesystem.openAppend(path, create, symlinkPolicy, creationAttributes)
+
+    override fun openAppend(
+        path: Path,
+        create: Boolean,
         followSymlinks: Boolean,
     ): AppendingFileHandle = Filesystem.openAppend(path, create, followSymlinks)
+
+    override fun openAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AppendingFileHandle = Filesystem.openAppend(path, create, followSymlinks, creationAttributes)
 
     override fun openAtomicAppend(
         path: Path,
@@ -4465,15 +4807,38 @@ object LocalFileSystem : FilesystemProvider {
     override fun openAtomicAppend(
         path: Path,
         create: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle = Filesystem.openAtomicAppend(path, create, symlinkPolicy, creationAttributes)
+
+    override fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
         followSymlinks: Boolean,
         rejectSymlinksInPath: Boolean,
     ): AtomicAppendingFileHandle =
         Filesystem.openAtomicAppend(path, create, followSymlinks, rejectSymlinksInPath)
 
+    override fun openAtomicAppend(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        rejectSymlinksInPath: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle =
+        Filesystem.openAtomicAppend(path, create, followSymlinks, rejectSymlinksInPath, creationAttributes)
+
     override fun openAtomicAppendBestEffortNoSymlinks(
         path: Path,
         create: Boolean,
     ): AtomicAppendingFileHandle = Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create)
+
+    override fun openAtomicAppendBestEffortNoSymlinks(
+        path: Path,
+        create: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle =
+        Filesystem.openAtomicAppendBestEffortNoSymlinks(path, create, creationAttributes)
 
     override fun openAtomicAppendSecure(
         path: Path,
@@ -4503,9 +4868,29 @@ object LocalFileSystem : FilesystemProvider {
         path: Path,
         bytes: ByteArray,
         createParentDirectories: Boolean,
+        symlinkPolicy: SymlinkPolicy,
+        creationAttributes: CreationAttributes,
+    ) {
+        Filesystem.writeAllBytes(path, bytes, createParentDirectories, symlinkPolicy, creationAttributes)
+    }
+
+    override fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
         followSymlinks: Boolean,
     ) {
         Filesystem.writeAllBytes(path, bytes, createParentDirectories, followSymlinks)
+    }
+
+    override fun writeAllBytes(
+        path: Path,
+        bytes: ByteArray,
+        createParentDirectories: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ) {
+        Filesystem.writeAllBytes(path, bytes, createParentDirectories, followSymlinks, creationAttributes)
     }
 
     override fun appendBytes(
@@ -4818,16 +5203,36 @@ object LocalFileSystem : FilesystemProvider {
         suffix: String,
     ): Path = Filesystem.createTempFile(directory, prefix, suffix)
 
+    override fun createTempFile(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path = Filesystem.createTempFile(directory, prefix, suffix, creationAttributes)
+
     override fun createTempDirectory(
         prefix: String,
         suffix: String,
     ): Path = Filesystem.createTempDirectory(prefix, suffix)
 
     override fun createTempDirectory(
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path = Filesystem.createTempDirectory(prefix, suffix, creationAttributes)
+
+    override fun createTempDirectory(
         directory: Path,
         prefix: String,
         suffix: String,
     ): Path = Filesystem.createTempDirectory(directory, prefix, suffix)
+
+    override fun createTempDirectory(
+        directory: Path,
+        prefix: String,
+        suffix: String,
+        creationAttributes: CreationAttributes,
+    ): Path = Filesystem.createTempDirectory(directory, prefix, suffix, creationAttributes)
 
     override fun createSymbolicLink(
         link: Path,
