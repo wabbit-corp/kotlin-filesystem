@@ -342,10 +342,10 @@ private fun appleFastCopyFileToOpenHandle(
     }
 }
 
-private fun appleMetadata(
+internal fun appleMetadata(
     path: Path,
     stat: PosixStat,
-    followSymlinks: Boolean,
+    @Suppress("UNUSED_PARAMETER") followSymlinks: Boolean,
 ): FileMetadata {
     val type = entryTypeOf(stat)
     val logicalSize = logicalMetadataSize(type, stat.st_size)
@@ -359,7 +359,7 @@ private fun appleMetadata(
                 objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
             ),
         allocation = appleAllocationInfo(stat.st_blocks.toLong(), logicalSize),
-        createdAt = appleCreatedAt(path, followSymlinks),
+        createdAt = appleCreatedAt(stat),
         modifiedAt = instantOrNull(stat.st_mtimespec.tv_sec, stat.st_mtimespec.tv_nsec),
         accessedAt = instantOrNull(stat.st_atimespec.tv_sec, stat.st_atimespec.tv_nsec),
         changedAt = instantOrNull(stat.st_ctimespec.tv_sec, stat.st_ctimespec.tv_nsec),
@@ -502,10 +502,7 @@ private fun appleIsSymbolicLink(path: Path): Boolean =
         entryTypeOf(info) == EntryType.SYMLINK
     }
 
-internal expect fun appleCreatedAt(
-    path: Path,
-    followSymlinks: Boolean,
-): Instant?
+internal expect fun appleCreatedAt(stat: PosixStat): Instant?
 
 private val APPLE_FILESYSTEM_CAPABILITIES =
     FilesystemCapabilities(

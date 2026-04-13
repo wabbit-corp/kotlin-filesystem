@@ -1322,7 +1322,7 @@ class FilesystemPosixTest {
                         DeleteOptions(
                             recursive = true,
                             ignoreMissing = false,
-                            traversal = TraversalOptions(followSymlinks = true),
+                            symlinkPolicy = DeleteSymlinkPolicy.Follow,
                         ),
                     )
                 }

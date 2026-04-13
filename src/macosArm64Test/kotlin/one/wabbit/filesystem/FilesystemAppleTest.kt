@@ -1,12 +1,20 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
 package one.wabbit.filesystem
 
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.io.files.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import platform.posix.EBADF
 import platform.posix.EINVAL
 import platform.posix.EIO
+import platform.posix.stat
+import platform.posix.stat as PosixStat
 
 class FilesystemAppleTest {
     @Test
@@ -77,5 +85,31 @@ class FilesystemAppleTest {
         assertEquals(2, calls)
         assertEquals(FilesystemErrorCode.IO, error.code)
         assertEquals(FilesystemOperation.F_PREALLOCATE, error.operationKind)
+    }
+
+    @Test
+    fun appleMetadataUsesProvidedStatBirthtimeWithoutRestatingPath() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-apple-birthtime-", suffix = "")
+        try {
+            val file = childOf(tempDir, "region.bin")
+            Filesystem.writeAllBytes(file, "metadata".encodeToByteArray())
+
+            memScoped {
+                val info = alloc<PosixStat>()
+                assertEquals(0, stat(file.toString(), info.ptr))
+
+                val expectedCreatedAt = assertNotNull(instantOrNull(info.st_birthtimespec.tv_sec, info.st_birthtimespec.tv_nsec))
+                val metadata =
+                    appleMetadata(
+                        path = childOf(tempDir, "missing-${info.st_ino}"),
+                        stat = info,
+                        followSymlinks = true,
+                    )
+
+                assertEquals(expectedCreatedAt, metadata.createdAt)
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
     }
 }
