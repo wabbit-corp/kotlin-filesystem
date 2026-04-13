@@ -2166,6 +2166,54 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun bestEffortPathFallbackDirectoryHandleReportsHonestSemanticsAndRejectsCanonicalRetargeting() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-best-effort-")
+        try {
+            val regionDir = tempDir.resolve("region")
+            val replacementDir = tempDir.resolve("replacement")
+            Files.createDirectories(regionDir)
+            Files.writeString(regionDir.resolve("r.0.0.mca"), "region-0")
+
+            val delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux"))
+            val path = Path(regionDir.toString())
+            val handle =
+                JvmDirectoryHandle(
+                    path = path,
+                    delegate = delegate,
+                    secureStream = null,
+                    anchorFollowSymlinks = true,
+                    openedMetadata = delegate.stat(path, followSymlinks = true).copy(fileIdentity = null),
+                )
+
+            handle.use {
+                assertEquals(DirectoryHandleSemantics.BEST_EFFORT_PATH_FALLBACK, it.semantics)
+
+                Files.move(regionDir, tempDir.resolve("region-old"))
+                Files.createDirectories(replacementDir)
+                Files.writeString(replacementDir.resolve("r.0.1.mca"), "replacement")
+                try {
+                    Files.createSymbolicLink(regionDir, replacementDir.fileName)
+                } catch (_: UnsupportedOperationException) {
+                    return
+                } catch (_: java.nio.file.FileSystemException) {
+                    return
+                } catch (_: SecurityException) {
+                    return
+                }
+
+                val exception =
+                    assertFailsWith<FilesystemException> {
+                        it.listSorted()
+                    }
+                assertEquals(FilesystemErrorCode.IO, exception.code)
+                assertTrue(exception.message?.contains("stale") == true)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun directoryHandleRejectsNestedOrEscapingEntryNames() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-invalid-")
         try {
@@ -2501,14 +2549,32 @@ class FilesystemJvmTest {
 
     @Test
     fun rootHandleReflectsUnderlyingDirectorySemantics() {
-        val fallback =
+        val bestEffortFallback =
             JvmDirectoryHandle(
-                path = Path("/virtual/fallback"),
+                path = Path("/virtual/best-effort"),
                 delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
                 secureStream = null,
             ).asRoot()
-        fallback.use {
-            assertEquals(DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK, it.semantics)
+        bestEffortFallback.use {
+            assertEquals(DirectoryHandleSemantics.BEST_EFFORT_PATH_FALLBACK, it.semantics)
+        }
+
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-root-semantics-")
+        try {
+            val verifiedPath = Path(tempDir.toString())
+            val verifiedDelegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux"))
+            val verifiedFallback =
+                JvmDirectoryHandle(
+                    path = verifiedPath,
+                    delegate = verifiedDelegate,
+                    secureStream = null,
+                    openedMetadata = verifiedDelegate.stat(verifiedPath, followSymlinks = true),
+                ).asRoot()
+            verifiedFallback.use {
+                assertEquals(DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK, it.semantics)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
 
         val anchored =
@@ -6475,6 +6541,42 @@ private class TestFailureMappedRegion(
             }
             if (Files.getFileAttributeView(nioPath, DosFileAttributeView::class.java) != null) {
                 assertNotNull(metadata.dosAttributes)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun secureDirectoryHandleStatMatchesPathMetadataDetails() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-secure-stat-")
+        try {
+            val nioDirectory = tempDir.resolve("region")
+            Files.createDirectories(nioDirectory)
+            val nioFile = nioDirectory.resolve("region.bin")
+            Filesystem.writeAllBytes(Path(nioFile.toString()), "metadata".encodeToByteArray())
+
+            val delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux"))
+            val directoryPath = Path(nioDirectory.toString())
+            val filePath = Path(nioFile.toString())
+            val handle =
+                JvmDirectoryHandle(
+                    path = directoryPath,
+                    delegate = delegate,
+                    secureStream =
+                        TrackingSecureDirectoryStream(
+                            entryAttributes =
+                                mapOf(
+                                    "." to Files.readAttributes(nioDirectory, BasicFileAttributes::class.java),
+                                    "region.bin" to Files.readAttributes(nioFile, BasicFileAttributes::class.java),
+                                ),
+                        ),
+                    openedMetadata = delegate.stat(directoryPath, followSymlinks = true),
+                )
+
+            handle.use {
+                assertEquals(Filesystem.stat(directoryPath), it.statSelf())
+                assertEquals(Filesystem.stat(filePath), it.stat(entryName("region.bin")))
             }
         } finally {
             tempDir.toFile().deleteRecursively()

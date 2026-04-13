@@ -804,14 +804,18 @@ internal class JvmDirectoryHandle(
         },
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
 ) : DirectoryHandle, SelfStatDirectoryHandle {
-    override val semantics: DirectoryHandleSemantics =
-        if (secureStream != null) {
-            DirectoryHandleSemantics.ANCHORED
-        } else {
-            DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
-        }
-
     private val anchorIdentity: FileIdentity? = openedMetadata?.fileIdentity
+    private val anchorRealPath: java.nio.file.Path? = tryJvmRealPath(path, anchorFollowSymlinks)
+
+    override val semantics: DirectoryHandleSemantics
+        get() =
+            if (secureStream != null) {
+                DirectoryHandleSemantics.ANCHORED
+            } else if (anchorIdentity != null) {
+                DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+            } else {
+                DirectoryHandleSemantics.BEST_EFFORT_PATH_FALLBACK
+            }
 
     override fun statSelf(): FileMetadata {
         checkOpen()
@@ -826,7 +830,9 @@ internal class JvmDirectoryHandle(
                             *linkOptions(anchorFollowSymlinks),
                         )?.readAttributes()
                 if (attributes != null) {
-                    return attributes.toFileMetadata(path, followSymlinks = anchorFollowSymlinks)
+                    return attributes
+                        .toFileMetadata(path, followSymlinks = anchorFollowSymlinks)
+                        .withJvmMetadataDetails(path, anchorFollowSymlinks)
                 }
             } catch (_: Exception) {
                 openedMetadata?.let { return it }
@@ -940,7 +946,9 @@ internal class JvmDirectoryHandle(
                             *linkOptions(symlinkPolicy.followsFinalComponent),
                         )?.readAttributes()
                 if (attributes != null) {
-                    return attributes.toFileMetadata(childPath, followSymlinks = symlinkPolicy.followsFinalComponent)
+                    return attributes
+                        .toFileMetadata(childPath, followSymlinks = symlinkPolicy.followsFinalComponent)
+                        .withJvmMetadataDetails(childPath, symlinkPolicy.followsFinalComponent)
                 }
                 throw unsupportedJvmAnchoredDirectoryOperation(childPath, "stat")
             } catch (e: Exception) {
@@ -1206,9 +1214,12 @@ internal class JvmDirectoryHandle(
             return
         }
         val current = delegate.stat(path, anchorFollowSymlinks)
-        if (!current.exists || !current.isDirectory || (anchorIdentity != null && current.fileIdentity != anchorIdentity)) {
+        val identityChanged = anchorIdentity != null && current.fileIdentity != anchorIdentity
+        val realPathChanged =
+            anchorRealPath != null && tryJvmRealPath(path, anchorFollowSymlinks) != anchorRealPath
+        if (!current.exists || !current.isDirectory || identityChanged || realPathChanged) {
             throw FilesystemException(
-                "Directory handle for $path is stale; verified path fallback refused to operate on a different directory",
+                "Directory handle for $path is stale; path fallback refused to operate on a different directory",
                 path = path,
                 code = FilesystemErrorCode.IO,
                 operation = operation,
@@ -2091,6 +2102,16 @@ private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
         emptyArray()
     } else {
         arrayOf(LinkOption.NOFOLLOW_LINKS)
+    }
+
+private fun tryJvmRealPath(
+    path: Path,
+    followSymlinks: Boolean,
+): java.nio.file.Path? =
+    try {
+        nioPathOf(path).toRealPath(*linkOptions(followSymlinks)).normalize()
+    } catch (_: Exception) {
+        null
     }
 
 private fun BasicFileAttributes.toFileMetadata(

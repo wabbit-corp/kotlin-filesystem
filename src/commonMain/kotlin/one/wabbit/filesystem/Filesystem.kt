@@ -192,10 +192,15 @@ data class CopyResult(
  * [VERIFIED_PATH_FALLBACK] means the backend re-resolves the original path for child operations,
  * but verifies that it still names the same directory before using it. This prevents accidental
  * retargeting after replacement, but the handle can become stale after rename or removal.
+ *
+ * [BEST_EFFORT_PATH_FALLBACK] means the backend still re-resolves the original path for child
+ * operations but cannot always prove that it names the exact same directory object. It may still
+ * reject obvious retargeting such as missing paths, non-directories, or canonical-path changes.
  */
 enum class DirectoryHandleSemantics {
     ANCHORED,
     VERIFIED_PATH_FALLBACK,
+    BEST_EFFORT_PATH_FALLBACK,
     ;
 
     val isAnchored: Boolean
@@ -2392,9 +2397,10 @@ enum class ResolutionPolicy {
  * A [RootHandle] resolves [RelativePath] objects relative to an already-open directory capability
  * instead of re-parsing absolute paths on every operation. When [semantics] is
  * [DirectoryHandleSemantics.ANCHORED], intermediate traversal is rooted in the opened directory
- * object itself. When [semantics] is [DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK], the handle
- * still refuses obvious retargeting of the root, but child lookups may be re-resolved by path by
- * the underlying backend.
+ * object itself. Fallback semantics still re-resolve child lookups by path, but
+ * [DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK] can prove that the path still names the same
+ * directory while [DirectoryHandleSemantics.BEST_EFFORT_PATH_FALLBACK] only rejects more obvious
+ * retargeting.
  */
 interface RootHandle {
     val path: Path
