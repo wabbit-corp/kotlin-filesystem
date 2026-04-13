@@ -285,13 +285,8 @@ internal actual object PlatformFilesystem {
         val typedHandle = handle!!
         try {
             val info = readWindowsHandleInfo(typedHandle, path)
-            if (!followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
-                throw FilesystemException(
-                    "Path is a symbolic link and followSymlinks=false: $path",
-                    path = path,
-                    code = FilesystemErrorCode.INVALID_ARGUMENT,
-                    operation = "open-directory",
-                )
+            if (shouldRejectWindowsNoFollowFinalReparse(followSymlinks, info.reparseTag)) {
+                throw windowsNoFollowFinalLinkException(path, "open-directory")
             }
             if (!hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
                 throw FilesystemException(
@@ -354,13 +349,8 @@ internal actual object PlatformFilesystem {
         val typedHandle = handle!!
         try {
             val info = readWindowsHandleInfo(typedHandle, path)
-            if (!options.followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
-                throw FilesystemException(
-                    "Path is a symbolic link and followSymlinks=false: $path",
-                    path = path,
-                    code = FilesystemErrorCode.INVALID_ARGUMENT,
-                    operation = "open",
-                )
+            if (shouldRejectWindowsNoFollowFinalReparse(options.followSymlinks, info.reparseTag)) {
+                throw windowsNoFollowFinalLinkException(path, "open")
             }
             if (hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
                 throw FilesystemException(
@@ -465,13 +455,8 @@ internal actual object PlatformFilesystem {
         val typedHandle = handle!!
         try {
             val info = readWindowsHandleInfo(typedHandle, path)
-            if (!followSymlinks && hasAttribute(info.attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
-                throw FilesystemException(
-                    "Path is a symbolic link and followSymlinks=false: $path",
-                    path = path,
-                    code = FilesystemErrorCode.INVALID_ARGUMENT,
-                    operation = "open-atomic-append",
-                )
+            if (shouldRejectWindowsNoFollowFinalReparse(followSymlinks, info.reparseTag)) {
+                throw windowsNoFollowFinalLinkException(path, "open-atomic-append")
             }
             if (hasAttribute(info.attributes, FILE_ATTRIBUTE_DIRECTORY)) {
                 throw FilesystemException(
@@ -3591,6 +3576,9 @@ internal fun windowsErrorMessageForTesting(error: UInt): String = windowsErrorMe
 
 internal fun windowsErrorCodeForTesting(error: UInt): FilesystemErrorCode = windowsErrorCode(error)
 
+internal fun windowsNoFollowRejectsReparseTagForTesting(tag: UInt?): Boolean =
+    shouldRejectWindowsNoFollowFinalReparse(followSymlinks = false, reparseTag = tag)
+
 private fun classifyWindowsDirectoryOpenFailure(
     path: Path,
     followSymlinks: Boolean,
@@ -3626,17 +3614,14 @@ private fun classifyWindowsOpenFailure(
     error: UInt,
     operation: String,
 ): FilesystemException? {
-    val attributes = findPathAttributes(windowsPath(path))
-    if (attributes != INVALID_FILE_ATTRIBUTES) {
-        if (!options.followSymlinks && hasAttribute(attributes, FILE_ATTRIBUTE_REPARSE_POINT)) {
-            return FilesystemException(
-                "Path is a symbolic link and followSymlinks=false: $path",
-                path = path,
-                code = FilesystemErrorCode.INVALID_ARGUMENT,
-                operation = operation,
-            )
+    val metadata =
+        runCatching { windowsStat(path, followSymlinks = false) }
+            .getOrNull()
+    if (metadata != null && metadata.exists) {
+        if (shouldRejectWindowsNoFollowFinalReparse(options.followSymlinks, metadata.windowsReparseTag?.toUInt())) {
+            return windowsNoFollowFinalLinkException(path, operation)
         }
-        if (hasAttribute(attributes, FILE_ATTRIBUTE_DIRECTORY)) {
+        if (metadata.isDirectory) {
             return FilesystemException(
                 "Path is a directory: $path",
                 path = path,
@@ -3646,18 +3631,30 @@ private fun classifyWindowsOpenFailure(
         }
     }
     return if (windowsErrorCode(error) == FilesystemErrorCode.INVALID_ARGUMENT &&
-        !options.followSymlinks
+        metadata != null &&
+        shouldRejectWindowsNoFollowFinalReparse(options.followSymlinks, metadata.windowsReparseTag?.toUInt())
     ) {
-        FilesystemException(
-            "Path is a symbolic link and followSymlinks=false: $path",
-            path = path,
-            code = FilesystemErrorCode.INVALID_ARGUMENT,
-            operation = operation,
-        )
+        windowsNoFollowFinalLinkException(path, operation)
     } else {
         null
     }
 }
+
+private fun shouldRejectWindowsNoFollowFinalReparse(
+    followSymlinks: Boolean,
+    reparseTag: UInt?,
+): Boolean = !followSymlinks && isWindowsLinkLikeReparseTag(reparseTag)
+
+private fun windowsNoFollowFinalLinkException(
+    path: Path,
+    operation: String,
+): FilesystemException =
+    FilesystemException(
+        "Path is a symbolic link and followSymlinks=false: $path",
+        path = path,
+        code = FilesystemErrorCode.INVALID_ARGUMENT,
+        operation = operation,
+    )
 
 private fun windowsErrorMessage(error: UInt): String {
     val formatted = windowsFormatMessage(error)

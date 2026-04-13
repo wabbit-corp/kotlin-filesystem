@@ -82,6 +82,16 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun nofollowRejectsOnlyLinkLikeReparseTags() {
+        val customTag = 0x90000042u
+
+        assertTrue(windowsNoFollowRejectsReparseTagForTesting(0xA000000Cu))
+        assertTrue(windowsNoFollowRejectsReparseTagForTesting(0xA0000003u))
+        assertFalse(windowsNoFollowRejectsReparseTagForTesting(customTag))
+        assertFalse(windowsNoFollowRejectsReparseTagForTesting(null))
+    }
+
+    @Test
     fun windowsTempDirectoryPathTreatsEmptyEnvironmentValuesAsUnset() {
         assertEquals(
             normalizeWindowsPathString("C:\\Windows\\Temp"),
