@@ -2701,7 +2701,7 @@ private fun jvmFilesystemException(
     targetPath: Path? = null,
     operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
 ): FilesystemException {
-    val code = jvmFilesystemErrorCode(cause)
+    val code = jvmFilesystemErrorCode(cause, path = path, targetPath = targetPath)
 
     val detail = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.simpleName ?: "unknown error"
     val subject =
@@ -2722,13 +2722,18 @@ private fun jvmFilesystemException(
     )
 }
 
-internal fun jvmFilesystemErrorCode(cause: Exception): FilesystemErrorCode =
+internal fun jvmFilesystemErrorCode(
+    cause: Exception,
+    path: Path? = null,
+    targetPath: Path? = null,
+): FilesystemErrorCode =
     when (cause) {
         is NoSuchFileException -> FilesystemErrorCode.NOT_FOUND
+        is NotDirectoryException -> FilesystemErrorCode.NOT_DIRECTORY
         is FileAlreadyExistsException -> FilesystemErrorCode.ALREADY_EXISTS
         is DirectoryNotEmptyException -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
         is AccessDeniedException -> FilesystemErrorCode.ACCESS_DENIED
-        is AtomicMoveNotSupportedException -> atomicMoveErrorCode(cause)
+        is AtomicMoveNotSupportedException -> atomicMoveErrorCode(cause, path, targetPath)
         is OverlappingFileLockException -> FilesystemErrorCode.WOULD_BLOCK
         is NonReadableChannelException,
         is NonWritableChannelException,
@@ -2736,48 +2741,82 @@ internal fun jvmFilesystemErrorCode(cause: Exception): FilesystemErrorCode =
         is IllegalArgumentException -> FilesystemErrorCode.INVALID_ARGUMENT
         is UnsupportedOperationException -> FilesystemErrorCode.UNSUPPORTED
         is ClosedChannelException -> FilesystemErrorCode.IO
-        is IOException,
-        is JvmPathException,
-            -> filesystemCodeFromPathException(cause)
+        is JvmPathException -> bestEffortFilesystemCodeFromPathException(cause)
+        is IOException -> FilesystemErrorCode.IO
         else -> FilesystemErrorCode.UNKNOWN
     }
 
-private fun filesystemCodeFromPathException(cause: Exception): FilesystemErrorCode =
-    when (cause) {
-        is NoSuchFileException -> FilesystemErrorCode.NOT_FOUND
-        is FileAlreadyExistsException -> FilesystemErrorCode.ALREADY_EXISTS
-        is DirectoryNotEmptyException -> FilesystemErrorCode.DIRECTORY_NOT_EMPTY
-        is AccessDeniedException -> FilesystemErrorCode.ACCESS_DENIED
-        is AtomicMoveNotSupportedException -> atomicMoveErrorCode(cause)
-        is JvmPathException ->
-            when {
-                cause.reason?.contains("not a directory", ignoreCase = true) == true ->
-                    FilesystemErrorCode.NOT_DIRECTORY
-                cause.reason?.contains("is a directory", ignoreCase = true) == true ->
-                    FilesystemErrorCode.IS_DIRECTORY
-                else -> FilesystemErrorCode.IO
-            }
-        else -> FilesystemErrorCode.IO
-    }
+private fun bestEffortFilesystemCodeFromPathException(cause: JvmPathException): FilesystemErrorCode =
+    bestEffortPathExceptionReasonCode(cause) ?: FilesystemErrorCode.IO
 
 private fun isMissingStatException(cause: Exception): Boolean =
     when (cause) {
         is NoSuchFileException,
         is NotDirectoryException,
             -> true
-        is JvmPathException ->
-            cause.reason?.contains("not a directory", ignoreCase = true) == true
+        is JvmPathException -> bestEffortPathExceptionReasonCode(cause) == FilesystemErrorCode.NOT_DIRECTORY
         else -> false
     }
 
-private fun atomicMoveErrorCode(cause: AtomicMoveNotSupportedException): FilesystemErrorCode =
-    if (isCrossDeviceAtomicMoveReason(cause.reason)) {
-        FilesystemErrorCode.CROSS_DEVICE
-    } else {
-        FilesystemErrorCode.UNSUPPORTED
+private fun atomicMoveErrorCode(
+    cause: AtomicMoveNotSupportedException,
+    path: Path? = null,
+    targetPath: Path? = null,
+): FilesystemErrorCode =
+    when (isCrossDeviceAtomicMoveByPath(path, targetPath)) {
+        true -> FilesystemErrorCode.CROSS_DEVICE
+        false -> FilesystemErrorCode.UNSUPPORTED
+        null ->
+            if (bestEffortCrossDeviceAtomicMoveReason(cause.reason)) {
+                FilesystemErrorCode.CROSS_DEVICE
+            } else {
+                FilesystemErrorCode.UNSUPPORTED
+            }
     }
 
-private fun isCrossDeviceAtomicMoveReason(reason: String?): Boolean {
+private fun bestEffortPathExceptionReasonCode(cause: JvmPathException): FilesystemErrorCode? =
+    when {
+        cause.reason?.contains("not a directory", ignoreCase = true) == true ->
+            FilesystemErrorCode.NOT_DIRECTORY
+        cause.reason?.contains("is a directory", ignoreCase = true) == true ->
+            FilesystemErrorCode.IS_DIRECTORY
+        else -> null
+    }
+
+private fun isCrossDeviceAtomicMoveByPath(
+    path: Path?,
+    targetPath: Path?,
+): Boolean? {
+    if (path == null || targetPath == null) {
+        return null
+    }
+    val sourceStore = tryJvmFileStoreKey(nioPathOf(path)) ?: return null
+    val targetStore = tryJvmFileStoreKey(nioPathOf(targetPath)) ?: return null
+    return sourceStore != targetStore
+}
+
+private data class JvmFileStoreKey(
+    val name: String,
+    val type: String,
+)
+
+private fun tryJvmFileStoreKey(path: java.nio.file.Path): JvmFileStoreKey? {
+    var current: java.nio.file.Path? = path
+    while (current != null) {
+        try {
+            val store = Files.getFileStore(current)
+            return JvmFileStoreKey(
+                name = store.name(),
+                type = store.type(),
+            )
+        } catch (_: Exception) {
+            current = current.parent
+        }
+    }
+    return null
+}
+
+private fun bestEffortCrossDeviceAtomicMoveReason(reason: String?): Boolean {
     val normalized = reason?.trim()?.lowercase() ?: return false
     return "cross-device" in normalized ||
         "cross device" in normalized ||

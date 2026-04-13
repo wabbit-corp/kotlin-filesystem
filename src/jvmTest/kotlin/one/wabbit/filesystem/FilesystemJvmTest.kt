@@ -5,11 +5,13 @@ import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.DirectoryStream
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.FileSystemException
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.OpenOption
 import java.nio.file.Paths
 import java.nio.file.SecureDirectoryStream
@@ -3718,7 +3720,69 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun atomicMoveNotSupportedIsUnsupportedUnlessReasonLooksCrossDevice() {
+    fun jvmFilesystemErrorCodePrefersTypedExceptionsBeforeReasonFallbacks() {
+        val deniedWithMisleadingReason =
+            AccessDeniedException(
+                "/tmp/file",
+                null,
+                "Not a directory",
+            )
+        val typedNotDirectory = NotDirectoryException("/tmp/file/child")
+        val genericNotDirectory =
+            FileSystemException(
+                "/tmp/file/child",
+                null,
+                "Not a directory",
+            )
+
+        assertEquals(FilesystemErrorCode.ACCESS_DENIED, jvmFilesystemErrorCode(deniedWithMisleadingReason))
+        assertEquals(FilesystemErrorCode.NOT_DIRECTORY, jvmFilesystemErrorCode(typedNotDirectory))
+        assertEquals(FilesystemErrorCode.NOT_DIRECTORY, jvmFilesystemErrorCode(genericNotDirectory))
+    }
+
+    @Test
+    fun atomicMoveNotSupportedPrefersPathEvidenceBeforeReasonFallbacks() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-jvm-atomic-move-classifier-")
+        try {
+            val sourcePath = Path(tempDir.resolve("source.tmp").toString())
+            val targetPath = Path(tempDir.resolve("target.tmp").toString())
+            Filesystem.writeAllBytes(sourcePath, "source".encodeToByteArray())
+
+            val misleadingCrossDeviceReason =
+                AtomicMoveNotSupportedException(
+                    sourcePath.toString(),
+                    targetPath.toString(),
+                    "Invalid cross-device link",
+                )
+            val providerUnsupported =
+                AtomicMoveNotSupportedException(
+                    sourcePath.toString(),
+                    targetPath.toString(),
+                    "Atomic move between providers is not supported",
+                )
+            val fallbackCrossDevice =
+                AtomicMoveNotSupportedException(
+                    "/tmp/source.tmp",
+                    "/mnt/other/target.tmp",
+                    "Invalid cross-device link",
+                )
+
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                jvmFilesystemErrorCode(misleadingCrossDeviceReason, path = sourcePath, targetPath = targetPath),
+            )
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                jvmFilesystemErrorCode(providerUnsupported, path = sourcePath, targetPath = targetPath),
+            )
+            assertEquals(FilesystemErrorCode.CROSS_DEVICE, jvmFilesystemErrorCode(fallbackCrossDevice))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicMoveNotSupportedIsUnsupportedUnlessReasonLooksCrossDeviceWhenOnlyTheExceptionIsAvailable() {
         val providerUnsupported =
             AtomicMoveNotSupportedException(
                 "/tmp/source.tmp",
