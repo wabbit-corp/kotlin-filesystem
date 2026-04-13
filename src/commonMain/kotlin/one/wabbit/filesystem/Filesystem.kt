@@ -2324,6 +2324,11 @@ interface DirectoryHandle {
     fun close()
 }
 
+internal interface SelfStatDirectoryHandle : DirectoryHandle {
+    @Throws(FilesystemException::class)
+    fun statSelf(): FileMetadata
+}
+
 /**
  * Canonical relative path for rooted capability traversal.
  *
@@ -5747,6 +5752,7 @@ internal fun <T : RootHandle> requireAnchoredRootHandle(
 
 private class DirectoryRootHandle(
     private val directory: DirectoryHandle,
+    private val closeDirectoryOnClose: Boolean = true,
 ) : RootHandle {
     override val path: Path
         get() = directory.path
@@ -5766,16 +5772,24 @@ private class DirectoryRootHandle(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy,
     ): FileMetadata =
-        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
-            parent.stat(leaf, resolutionPolicy.leafSymlinkPolicy)
+        if (path.isEmpty) {
+            directory.rootHandleMetadata()
+        } else {
+            withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+                parent.stat(leaf, resolutionPolicy.leafSymlinkPolicy)
+            }
         }
 
     override fun openReadOnly(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy,
     ): ReadableFileHandle =
-        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
-            parent.openReadOnly(leaf, resolutionPolicy.leafSymlinkPolicy)
+        if (path.isEmpty) {
+            throw rootHandleDirectoryOpenError(directory.path)
+        } else {
+            withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+                parent.openReadOnly(leaf, resolutionPolicy.leafSymlinkPolicy)
+            }
         }
 
     override fun openReadWrite(
@@ -5785,14 +5799,18 @@ private class DirectoryRootHandle(
         truncateExisting: Boolean,
         resolutionPolicy: ResolutionPolicy,
     ): FileHandle =
-        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
-            parent.openReadWrite(
-                leaf,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
-                symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
-            )
+        if (path.isEmpty) {
+            throw rootHandleDirectoryOpenError(directory.path)
+        } else {
+            withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+                parent.openReadWrite(
+                    leaf,
+                    create = create,
+                    createNew = createNew,
+                    truncateExisting = truncateExisting,
+                    symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
+                )
+            }
         }
 
     override fun openWriteOnly(
@@ -5802,32 +5820,56 @@ private class DirectoryRootHandle(
         truncateExisting: Boolean,
         resolutionPolicy: ResolutionPolicy,
     ): WritableFileHandle =
-        withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
-            parent.openWriteOnly(
-                leaf,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
-                symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
-            )
+        if (path.isEmpty) {
+            throw rootHandleDirectoryOpenError(directory.path)
+        } else {
+            withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
+                parent.openWriteOnly(
+                    leaf,
+                    create = create,
+                    createNew = createNew,
+                    truncateExisting = truncateExisting,
+                    symlinkPolicy = resolutionPolicy.leafSymlinkPolicy,
+                )
+            }
         }
 
     override fun openDirectory(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy,
     ): RootHandle =
-        openResolvedRelativeDirectory(
-            directory = directory,
-            segments = path.segments,
-            intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
-            finalPolicy = resolutionPolicy.leafSymlinkPolicy,
-            label = "path",
-        ).asRoot()
+        if (path.isEmpty) {
+            DirectoryRootHandle(directory, closeDirectoryOnClose = false)
+        } else {
+            openResolvedRelativeDirectory(
+                directory = directory,
+                segments = path.segments,
+                intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
+                finalPolicy = resolutionPolicy.leafSymlinkPolicy,
+                label = "path",
+            ).asRoot()
+        }
 
     override fun close() {
-        directory.close()
+        if (closeDirectoryOnClose) {
+            directory.close()
+        }
     }
 }
+
+private fun DirectoryHandle.rootHandleMetadata(): FileMetadata =
+    when (this) {
+        is SelfStatDirectoryHandle -> statSelf()
+        else -> Filesystem.stat(path)
+    }
+
+private fun rootHandleDirectoryOpenError(path: Path): FilesystemException =
+    FilesystemException(
+        "Path is a directory: $path",
+        path = path,
+        code = FilesystemErrorCode.IS_DIRECTORY,
+        operation = "open",
+    )
 
 private inline fun <T> withResolvedParentDirectory(
     directory: DirectoryHandle,

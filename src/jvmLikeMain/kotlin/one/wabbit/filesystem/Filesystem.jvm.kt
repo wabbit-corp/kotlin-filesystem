@@ -803,7 +803,7 @@ internal class JvmDirectoryHandle(
             { delegate.openDirectoryListingStream(path) }
         },
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
-) : DirectoryHandle {
+) : DirectoryHandle, SelfStatDirectoryHandle {
     override val semantics: DirectoryHandleSemantics =
         if (secureStream != null) {
             DirectoryHandleSemantics.ANCHORED
@@ -812,6 +812,30 @@ internal class JvmDirectoryHandle(
         }
 
     private val anchorIdentity: FileIdentity? = openedMetadata?.fileIdentity
+
+    override fun statSelf(): FileMetadata {
+        checkOpen()
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val attributes =
+                    secure
+                        .getFileAttributeView(
+                            Paths.get("."),
+                            BasicFileAttributeView::class.java,
+                            *linkOptions(anchorFollowSymlinks),
+                        )?.readAttributes()
+                if (attributes != null) {
+                    return attributes.toFileMetadata(path, followSymlinks = anchorFollowSymlinks)
+                }
+            } catch (_: Exception) {
+                openedMetadata?.let { return it }
+            }
+            openedMetadata?.let { return it }
+        }
+        ensurePathFallbackStillMatches("stat")
+        return delegate.stat(path, anchorFollowSymlinks)
+    }
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         checkOpen()

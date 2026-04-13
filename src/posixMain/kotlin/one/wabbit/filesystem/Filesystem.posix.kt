@@ -1742,7 +1742,17 @@ internal class PosixDirectoryHandle(
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
     override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
-) : DirectoryHandle, PosixRawDirectoryHandle {
+) : DirectoryHandle, SelfStatDirectoryHandle, PosixRawDirectoryHandle {
+    override fun statSelf(): FileMetadata =
+        memScoped {
+            checkOpen()
+            val info = alloc<PosixStat>()
+            if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
+                throw errnoException("stat", path)
+            }
+            metadataFromStat(path, info, true)
+        }
+
     override val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.ANCHORED
 

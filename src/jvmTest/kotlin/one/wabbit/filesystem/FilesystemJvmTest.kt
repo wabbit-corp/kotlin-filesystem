@@ -2383,6 +2383,50 @@ class FilesystemJvmTest {
     }
 
     @Test
+    fun rootHandleSupportsEmptyRelativePathConsistently() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-root-empty-relative-")
+        try {
+            val regionDir = tempDir.resolve("region")
+            Files.createDirectories(regionDir)
+
+            Filesystem.openRoot(Path(tempDir.toString())).use { root ->
+                assertTrue(root.exists(RelativePath.EMPTY))
+                assertTrue(root.stat(RelativePath.EMPTY).isDirectory)
+                assertTrue(root.stat(RelativePath.EMPTY, resolutionPolicy = ResolutionPolicy.RejectAnyInPath).isDirectory)
+
+                root.openDirectory(RelativePath.EMPTY).use { self ->
+                    assertEquals(root.path, self.path)
+                    assertEquals(root.semantics, self.semantics)
+                    assertEquals(listOf(entryName("region")), self.listSorted())
+                    assertTrue(self.stat(RelativePath.EMPTY).isDirectory)
+                }
+
+                assertEquals(listOf(entryName("region")), root.listSorted())
+
+                val readError =
+                    assertFailsWith<FilesystemException> {
+                        root.openReadOnly(RelativePath.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.IS_DIRECTORY, readError.code)
+
+                val readWriteError =
+                    assertFailsWith<FilesystemException> {
+                        root.openReadWrite(RelativePath.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.IS_DIRECTORY, readWriteError.code)
+
+                val writeError =
+                    assertFailsWith<FilesystemException> {
+                        root.openWriteOnly(RelativePath.EMPTY)
+                    }
+                assertEquals(FilesystemErrorCode.IS_DIRECTORY, writeError.code)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun relativePathRejectsAbsoluteAndEscapingForms() {
         assertFailsWith<IllegalArgumentException> {
             RelativePath.parse("../evil")

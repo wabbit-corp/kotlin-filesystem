@@ -1012,9 +1012,35 @@ private class WindowsDirectoryHandle(
     private val anchorFollowSymlinks: Boolean,
     private val anchorIdentity: FileIdentity?,
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
-) : DirectoryHandle {
+) : DirectoryHandle, SelfStatDirectoryHandle {
     override val semantics: DirectoryHandleSemantics
         get() = DirectoryHandleSemantics.VERIFIED_PATH_FALLBACK
+
+    override fun statSelf(): FileMetadata {
+        checkOpen()
+        ensurePathFallbackStillMatches("stat")
+        val info = readWindowsHandleInfo(handle, path)
+        return FileMetadata(
+            path = path,
+            type = EntryType.DIRECTORY,
+            size = null,
+            fileIdentity = info.identity,
+            allocation = windowsAllocationInfo(info.attributes),
+            createdAt = info.createdAt,
+            modifiedAt = info.modifiedAt,
+            accessedAt = info.accessedAt,
+            dosAttributes = windowsDosAttributes(info.attributes),
+            linkCount = info.linkCount,
+            windowsReparseMetadata =
+                info.reparseTag?.let { tag ->
+                    WindowsReparseMetadata(
+                        tag = tag.toLong(),
+                        isLinkLike = isWindowsLinkLikeReparseTag(tag),
+                    )
+                },
+            windowsReparseTag = info.reparseTag?.toLong(),
+        )
+    }
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         checkOpen()
