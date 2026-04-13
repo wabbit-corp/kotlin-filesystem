@@ -220,29 +220,200 @@ internal interface PosixDescriptorHandle : OpenFileHandle {
     val fd: Int
 }
 
+data class PosixRawFileMetadata(
+    val rawPath: PosixRawPath,
+    val type: EntryType,
+    val size: Long? = null,
+    val fileIdentity: FileIdentity? = null,
+    val allocation: FileAllocationInfo? = null,
+    val createdAt: Instant? = null,
+    val modifiedAt: Instant? = null,
+    val accessedAt: Instant? = null,
+    val changedAt: Instant? = null,
+    val permissions: PosixPermissions? = null,
+    val dosAttributes: DosFileAttributes? = null,
+    val owner: FileOwner? = null,
+    val group: FileGroup? = null,
+    val linkCount: Long? = null,
+    val posixFileFlags: PosixFileFlags? = null,
+    val windowsReparseMetadata: WindowsReparseMetadata? = null,
+    val windowsReparseTag: Long? = null,
+) {
+    val utf8PathOrNull: String?
+        get() = rawPath.utf8OrNull()
+
+    val displayPath: String
+        get() = rawPath.toString()
+
+    val exists: Boolean
+        get() = type != EntryType.MISSING
+
+    val isRegularFile: Boolean
+        get() = type == EntryType.FILE
+
+    val isDirectory: Boolean
+        get() = type == EntryType.DIRECTORY
+
+    val isSymbolicLink: Boolean
+        get() = type == EntryType.SYMLINK
+
+    val isFifo: Boolean
+        get() = type == EntryType.FIFO
+
+    val isSocket: Boolean
+        get() = type == EntryType.SOCKET
+
+    val isBlockDevice: Boolean
+        get() = type == EntryType.BLOCK_DEVICE
+
+    val isCharacterDevice: Boolean
+        get() = type == EntryType.CHARACTER_DEVICE
+
+    val isSpecialFile: Boolean
+        get() = type.isSpecialFile
+
+    val timestamps: FileTimestamps
+        get() =
+            FileTimestamps(
+                createdAt = createdAt,
+                modifiedAt = modifiedAt,
+                accessedAt = accessedAt,
+                changedAt = changedAt,
+            )
+
+    fun toDisplayMetadata(): FileMetadata =
+        FileMetadata(
+            path = Path(displayPath),
+            type = type,
+            size = size,
+            fileIdentity = fileIdentity,
+            allocation = allocation,
+            createdAt = createdAt,
+            modifiedAt = modifiedAt,
+            accessedAt = accessedAt,
+            changedAt = changedAt,
+            permissions = permissions,
+            dosAttributes = dosAttributes,
+            owner = owner,
+            group = group,
+            linkCount = linkCount,
+            posixFileFlags = posixFileFlags,
+            windowsReparseMetadata = windowsReparseMetadata,
+            windowsReparseTag = windowsReparseTag,
+        )
+
+    companion object {
+        fun missing(rawPath: PosixRawPath): PosixRawFileMetadata =
+            PosixRawFileMetadata(
+                rawPath = rawPath,
+                type = EntryType.MISSING,
+            )
+    }
+}
+
+sealed interface PosixRawStatResult {
+    val rawPath: PosixRawPath
+
+    val exists: Boolean
+        get() = this is PosixRawFound
+
+    val metadataOrNull: PosixRawFileMetadata?
+        get() =
+            when (this) {
+                is PosixRawFound -> metadata
+                is PosixRawMissing -> null
+            }
+}
+
+data class PosixRawFound(
+    val metadata: PosixRawFileMetadata,
+) : PosixRawStatResult {
+    init {
+        require(metadata.exists) {
+            "PosixRawFound requires existing metadata for ${metadata.displayPath}"
+        }
+    }
+
+    override val rawPath: PosixRawPath
+        get() = metadata.rawPath
+}
+
+data class PosixRawMissing(
+    override val rawPath: PosixRawPath,
+) : PosixRawStatResult
+
+fun PosixRawFileMetadata.toStatResult(): PosixRawStatResult =
+    if (exists) {
+        PosixRawFound(this)
+    } else {
+        PosixRawMissing(rawPath)
+    }
+
 data class PosixRawDirectoryEntry(
-    val entry: DirectoryEntry,
     val rawName: PosixRawName,
     val rawPath: PosixRawPath,
+    val typeHint: EntryType? = null,
+    val fileIdentity: FileIdentity? = null,
+    val metadata: PosixRawFileMetadata? = null,
 ) {
+    val utf8NameOrNull: String?
+        get() = rawName.utf8OrNull()
+
+    val utf8PathOrNull: String?
+        get() = rawPath.utf8OrNull()
+
+    val displayName: String
+        get() = rawName.toString()
+
+    val displayPath: String
+        get() = rawPath.toString()
+
+    val bestEffortType: EntryType?
+        get() = metadata?.type ?: typeHint
+
+    val bestEffortFileIdentity: FileIdentity?
+        get() = metadata?.fileIdentity ?: fileIdentity
+
+    val entry: DirectoryEntry
+        get() = toDisplayDirectoryEntry()
+
     val name: EntryName
         get() = entry.name
 
     val path: Path?
         get() = entry.path
 
-    val typeHint: EntryType?
-        get() = entry.bestEffortType
+    fun toUtf8DirectoryEntryOrNull(): DirectoryEntry? {
+        val utf8Name = utf8NameOrNull ?: return null
+        val directoryName = runCatching { EntryName.parse(utf8Name) }.getOrNull() ?: return null
+        val utf8Path = utf8PathOrNull
+        return DirectoryEntry(
+            name = directoryName,
+            typeHint = bestEffortType,
+            fileIdentity = bestEffortFileIdentity,
+            path = utf8Path?.let(::Path),
+            metadata = metadata?.takeIf { utf8Path != null }?.toDisplayMetadata(),
+        )
+    }
 
-    val fileIdentity: FileIdentity?
-        get() = entry.bestEffortFileIdentity
-
-    val metadata: FileMetadata?
-        get() = entry.metadata
+    fun toDisplayDirectoryEntry(): DirectoryEntry =
+        DirectoryEntry(
+            name = EntryName.parse(displayName),
+            typeHint = bestEffortType,
+            fileIdentity = bestEffortFileIdentity,
+            path = Path(displayPath),
+            metadata = metadata?.toDisplayMetadata(),
+        )
 }
 
-interface PosixRawDirectoryHandle : DirectoryHandle {
+interface PosixRawDirectoryHandle {
     val rawPath: PosixRawPath
+
+    val utf8PathOrNull: String?
+        get() = rawPath.utf8OrNull()
+
+    val displayPath: String
+        get() = rawPath.toString()
 
     fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit)
 
@@ -270,12 +441,12 @@ interface PosixRawDirectoryHandle : DirectoryHandle {
     fun stat(
         name: PosixRawName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): FileMetadata
+    ): PosixRawFileMetadata
 
     fun statResult(
         name: PosixRawName,
         symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
-    ): StatResult = stat(name, symlinkPolicy).toStatResult()
+    ): PosixRawStatResult = stat(name, symlinkPolicy).toStatResult()
 
     fun exists(
         name: PosixRawName,
@@ -335,6 +506,8 @@ interface PosixRawDirectoryHandle : DirectoryHandle {
     )
 
     fun readRawLink(name: PosixRawName): PosixRawPath
+
+    fun close()
 }
 
 fun DirectoryHandle.asPosixRawDirectoryHandle(): PosixRawDirectoryHandle? = this as? PosixRawDirectoryHandle
@@ -352,8 +525,8 @@ fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
 private fun PosixRawDirectoryHandle.requirePosixDirectoryHandle(): PosixDirectoryHandle =
     this as? PosixDirectoryHandle
         ?: throw FilesystemException(
-            "Directory handle is not backed by a POSIX directory descriptor: $path",
-            path = path,
+            "Directory handle is not backed by a POSIX directory descriptor: $displayPath",
+            path = Path(displayPath),
             code = FilesystemErrorCode.UNSUPPORTED,
             operationKind = FilesystemOperation.OPEN_POSIX_DIRECTORY,
             operationDetail = "open-posix-directory",

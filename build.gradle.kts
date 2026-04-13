@@ -357,34 +357,15 @@ plugins.withId("org.jetbrains.dokka") {
 }
 
 kotlin {
-    fun KotlinNativeTarget.registerFilesystemInterop(name: String, defFileName: String) {
-        compilations.getByName("main").cinterops.maybeCreate(name).apply {
-            defFile(project.file("src/nativeInterop/cinterop/$defFileName"))
-            includeDirs(project.file("src/nativeInterop/cinterop"))
-        }
-    }
-
     val linuxX64Target = targets.getByName("linuxX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
-    linuxX64Target.registerFilesystemInterop("statx", "statx.def")
-    linuxX64Target.registerFilesystemInterop("linux_timestamps", "linux_timestamps.def")
-    linuxX64Target.registerFilesystemInterop("linux_move_noreplace", "linux_move_noreplace.def")
-    linuxX64Target.registerFilesystemInterop("linux_clone", "linux_clone.def")
+    val statxInterop = linuxX64Target.compilations.getByName("main").cinterops.maybeCreate("statx")
+    statxInterop.defFile(project.file("src/nativeInterop/cinterop/statx.def"))
+    statxInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
 
     val mingwX64Target = targets.getByName("mingwX64") as org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
-    mingwX64Target.registerFilesystemInterop("ntdll", "ntdll.def")
-    mingwX64Target.registerFilesystemInterop("windows_file_id", "windows_file_id.def")
-    mingwX64Target.registerFilesystemInterop("windows_random", "windows_random.def")
-
-    listOf("linuxX64", "macosX64", "macosArm64", "iosArm64", "iosSimulatorArm64").forEach { targetName ->
-        val target = targets.getByName(targetName) as KotlinNativeTarget
-        target.registerFilesystemInterop("posix_raw", "posix_raw.def")
-    }
-
-    listOf("macosX64", "macosArm64", "iosArm64", "iosSimulatorArm64").forEach { targetName ->
-        val target = targets.getByName(targetName) as KotlinNativeTarget
-        target.registerFilesystemInterop("apple_timestamps", "apple_timestamps.def")
-        target.registerFilesystemInterop("apple_move_noreplace", "apple_move_noreplace.def")
-    }
+    val ntdllInterop = mingwX64Target.compilations.getByName("main").cinterops.maybeCreate("ntdll")
+    ntdllInterop.defFile(project.file("src/nativeInterop/cinterop/ntdll.def"))
+    ntdllInterop.includeDirs(project.file("src/nativeInterop/cinterop"))
 }
 
 val extraBuildFile = file("build.extra.gradle.kts")
