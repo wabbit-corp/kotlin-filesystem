@@ -2232,12 +2232,12 @@ internal fun jvmFileIdentity(
     followSymlinks: Boolean,
     realPathProvider: (java.nio.file.Path) -> java.nio.file.Path = { it.toRealPath() },
 ): FileIdentity? {
-    attributes.fileKey()?.let { return FileIdentity("fileKey:$it") }
+    attributes.fileKey()?.let { return FileIdentity.fromUtf8("fileKey:$it") }
     if (!followSymlinks || !attributes.isDirectory) {
         return null
     }
     return try {
-        FileIdentity("realPath:${realPathProvider(nioPathOf(path)).normalize()}")
+        FileIdentity.fromUtf8("realPath:${realPathProvider(nioPathOf(path)).normalize()}")
     } catch (_: Exception) {
         null
     }

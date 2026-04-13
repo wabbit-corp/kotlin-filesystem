@@ -234,6 +234,14 @@ class FilesystemJvmTest {
         assertEquals(fileId, WindowsFileId.fromBytes(byteArrayOf(0x00, 0xff.toByte(), 0x10)))
         assertEquals(fileId, WindowsFileObjectId(volumeSerialNumber = 7uL, fileId = fileId).fileId)
 
+        val fileIdentity = FileIdentity.fromBytes(byteArrayOf(1, 2, 3))
+        val copiedIdentity = FileIdentity.fromBytes(byteArrayOf(1, 2, 3))
+        val fileIdentityBytes = fileIdentity.toByteArray()
+        fileIdentityBytes[0] = 0x7f
+        assertContentEquals(byteArrayOf(1, 2, 3), fileIdentity.toByteArray())
+        assertEquals(fileIdentity, copiedIdentity)
+        assertEquals(fileIdentity.hashCode(), copiedIdentity.hashCode())
+
         assertTrue(FileOwner(id = Uid(42uL)).id is Uid)
         assertTrue(FileGroup(id = Gid(7uL)).id is Gid)
         val sid = Sid("S-1-5-18")
@@ -3467,17 +3475,18 @@ class FilesystemJvmTest {
                 realPathProvider = { java.nio.file.Path.of("/tmp/root") },
             )
 
-        assertEquals(FileIdentity("realPath:/tmp/root"), identity)
+        assertContentEquals("realPath:/tmp/root".encodeToByteArray(), assertNotNull(identity).toByteArray())
     }
 
     @Test
     fun fileStampMirrorsWeakMetadataFields() {
+        val opaqueIdentity = FileIdentity.fromBytes("opaque".encodeToByteArray())
         val metadata =
             FileMetadata(
                 path = Path("/tmp/region/r.0.0.mca"),
                 type = EntryType.FILE,
                 size = 4_096L,
-                fileIdentity = FileIdentity("opaque"),
+                fileIdentity = opaqueIdentity,
                 modifiedAt = Instant.fromEpochMilliseconds(1234L),
             )
 
@@ -3486,7 +3495,7 @@ class FilesystemJvmTest {
                 type = EntryType.FILE,
                 size = 4_096L,
                 modifiedAt = Instant.fromEpochMilliseconds(1234L),
-                identity = FileIdentity("opaque"),
+                identity = opaqueIdentity,
             ),
             metadata.toStamp(),
         )

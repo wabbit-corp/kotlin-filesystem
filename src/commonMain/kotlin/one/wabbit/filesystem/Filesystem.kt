@@ -844,13 +844,41 @@ data class FileTimestampUpdate(
  * It is not a content fingerprint, may be absent, and may change after delete/recreate,
  * atomic replace, copy, restore, or on providers/filesystems with weaker identity support.
  *
- * Do not parse [key]. Backends may optionally attach structured [objectId] details when the
- * platform exposes stable same-file fields such as POSIX device/inode or a Windows file id.
+ * The byte payload is opaque. Do not parse it, assume a schema, or treat it as stable across
+ * providers, filesystems, or library versions. Backends may optionally attach structured
+ * [objectId] details when the platform exposes stable same-file fields such as POSIX
+ * device/inode or a Windows file id.
  */
-data class FileIdentity(
-    val key: String,
+class FileIdentity private constructor(
+    private val bytes: ByteArray,
     val objectId: FileObjectId? = null,
-)
+) {
+    val size: Int
+        get() = bytes.size
+
+    fun toByteArray(): ByteArray = bytes.copyOf()
+
+    override fun equals(other: Any?): Boolean =
+        other is FileIdentity &&
+            bytes.contentEquals(other.bytes) &&
+            objectId == other.objectId
+
+    override fun hashCode(): Int = 31 * bytes.contentHashCode() + (objectId?.hashCode() ?: 0)
+
+    override fun toString(): String = "FileIdentity(size=$size, objectId=$objectId)"
+
+    companion object {
+        fun fromBytes(
+            bytes: ByteArray,
+            objectId: FileObjectId? = null,
+        ): FileIdentity = FileIdentity(bytes.copyOf(), objectId)
+
+        internal fun fromUtf8(
+            value: String,
+            objectId: FileObjectId? = null,
+        ): FileIdentity = FileIdentity(value.encodeToByteArray(), objectId)
+    }
+}
 
 sealed interface FileObjectId
 

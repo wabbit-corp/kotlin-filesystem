@@ -354,8 +354,8 @@ private fun appleMetadata(
         type = type,
         size = logicalSize,
         fileIdentity =
-            FileIdentity(
-                key = "apple:${stat.st_dev}:${stat.st_ino}",
+            FileIdentity.fromUtf8(
+                "apple:${stat.st_dev}:${stat.st_ino}",
                 objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
             ),
         allocation = appleAllocationInfo(stat.st_blocks.toLong(), logicalSize),

@@ -2756,8 +2756,8 @@ private fun MemScope.readWindowsFileIdentity(
     val fileIdInfo = alloc<kotlin_filesystem_windows_file_id_info_result>()
     if (kotlin_filesystem_windows_query_file_id_info(handle, fileIdInfo.ptr) != 0) {
         val fileId = WindowsFileId.fromHex(windowsFileIdHex(fileIdInfo))
-        return FileIdentity(
-            key = "windows:${fileIdInfo.volume_serial_number}:${fileId.toHexString()}",
+        return FileIdentity.fromUtf8(
+            "windows:${fileIdInfo.volume_serial_number}:${fileId.toHexString()}",
             objectId =
                 WindowsFileObjectId(
                     volumeSerialNumber = fileIdInfo.volume_serial_number.toULong(),
@@ -2770,8 +2770,8 @@ private fun MemScope.readWindowsFileIdentity(
         WindowsFileId.fromULong(
             combineDwords(fallbackInfo.nFileIndexHigh, fallbackInfo.nFileIndexLow).toULong(),
         )
-    return FileIdentity(
-        key = "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${fallbackFileId.toHexString()}",
+    return FileIdentity.fromUtf8(
+        "windows:${fallbackInfo.dwVolumeSerialNumber.toULong()}:${fallbackFileId.toHexString()}",
         objectId =
             WindowsFileObjectId(
                 volumeSerialNumber = fallbackInfo.dwVolumeSerialNumber.toULong(),

@@ -759,8 +759,8 @@ private fun linuxMetadata(
         type = type,
         size = logicalSize,
         fileIdentity =
-            FileIdentity(
-                key = "linux:${stat.st_dev}:${stat.st_ino}",
+            FileIdentity.fromUtf8(
+                "linux:${stat.st_dev}:${stat.st_ino}",
                 objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
             ),
         allocation = posixAllocationInfo(stat.st_blocks.toLong(), logicalSize),
