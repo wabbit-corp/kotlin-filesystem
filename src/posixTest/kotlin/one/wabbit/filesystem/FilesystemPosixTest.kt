@@ -397,6 +397,47 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun copyCanStreamIntoFifoTargetWhenSpecialFilePolicyExplicit() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-target-fifo-explicit-")
+        var readerFd = -1
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.fifo")
+            val payload = "region".encodeToByteArray()
+            Filesystem.writeAllBytes(source, payload)
+            check(mkfifo(target.toString(), 0x180.convert()) == 0) { "mkfifo failed for $target" }
+
+            readerFd = open(target.toString(), O_NONBLOCK or O_RDWR)
+            check(readerFd >= 0) { "open failed for $target" }
+
+            val copied =
+                Filesystem.copy(
+                    source = source,
+                    target = target,
+                    options =
+                        CopyOptions(
+                            replaceExisting = true,
+                            specialFilePolicy = SpecialFilePolicy.STREAM_IF_EXPLICIT,
+                        ),
+                )
+
+            assertEquals(payload.size.toLong(), copied)
+            val received = ByteArray(payload.size)
+            val count =
+                received.usePinned {
+                    read(readerFd, it.addressOf(0), received.size.convert())
+                }
+            assertEquals(payload.size.toLong(), count)
+            assertContentEquals(payload, received)
+        } finally {
+            if (readerFd >= 0) {
+                posixClose(readerFd)
+            }
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun copyTreeRejectsFifoLeavesBeforeStreaming() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-copy-tree-fifo-leaf-")
         try {

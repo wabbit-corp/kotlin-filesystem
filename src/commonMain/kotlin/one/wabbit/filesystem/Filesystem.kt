@@ -1685,6 +1685,24 @@ data class DeleteOptions(
     val allowDeleteRoot: Boolean = false,
 )
 
+/**
+ * Controls how copy-style APIs handle special filesystem entries such as FIFOs and device nodes.
+ *
+ * [REFUSE] is the safe default. Copying a special entry throws before any streaming begins.
+ *
+ * [STREAM_IF_EXPLICIT] allows best-effort byte streaming through special entries when the backend
+ * can open them. This does not preserve the special entry type and may block on FIFOs, sockets,
+ * devices, or other special files depending on peer availability and platform behavior.
+ */
+enum class SpecialFilePolicy {
+    REFUSE,
+    STREAM_IF_EXPLICIT,
+    ;
+
+    val allowsStreaming: Boolean
+        get() = this == STREAM_IF_EXPLICIT
+}
+
 data class CopyOptions(
     val replaceExisting: Boolean = false,
     val sourceSymlinkPolicy: CopySourceSymlinkPolicy = CopySourceSymlinkPolicy.Follow,
@@ -1702,6 +1720,7 @@ data class CopyOptions(
     val preserveTimestamps: Boolean = false,
     val metadataPreservation: MetadataPreservationProfile? = null,
     val bufferSize: Int = 64 * 1024,
+    val specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
 ) {
     val followSourceSymlinks: Boolean
         get() = sourceSymlinkPolicy.followsFinalComponent
@@ -1742,6 +1761,7 @@ data class TreeTransferOptions(
     val preserveTimestamps: Boolean = false,
     val metadataPreservation: MetadataPreservationProfile? = null,
     val bufferSize: Int = 64 * 1024,
+    val specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
 ) {
     val followSourceSymlinks: Boolean
         get() = sourceSymlinkPolicy.followsFinalComponent
@@ -3167,6 +3187,7 @@ interface FilesystemProvider {
         targetSymlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
         createParentDirectories: Boolean = false,
         bufferSize: Int = 64 * 1024,
+        specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
     ): Long
 
     @Throws(FilesystemException::class)
@@ -3178,6 +3199,7 @@ interface FilesystemProvider {
         followTargetSymlinks: Boolean,
         createParentDirectories: Boolean,
         bufferSize: Int,
+        specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
     ): Long
 
     @Throws(FilesystemException::class)
@@ -4151,6 +4173,7 @@ object Filesystem {
         targetSymlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
         createParentDirectories: Boolean = false,
         bufferSize: Int = DEFAULT_COPY_BUFFER_SIZE,
+        specialFilePolicy: SpecialFilePolicy = SpecialFilePolicy.REFUSE,
     ): Long =
         copy(
             source = source,
@@ -4162,6 +4185,7 @@ object Filesystem {
                     targetSymlinkPolicy = targetSymlinkPolicy,
                     createParentDirectories = createParentDirectories,
                     bufferSize = bufferSize,
+                    specialFilePolicy = specialFilePolicy,
                 ),
         )
 
@@ -4174,6 +4198,7 @@ object Filesystem {
         followTargetSymlinks: Boolean,
         createParentDirectories: Boolean,
         bufferSize: Int,
+        specialFilePolicy: SpecialFilePolicy,
     ): Long =
         copy(
             source = source,
@@ -4183,6 +4208,7 @@ object Filesystem {
             targetSymlinkPolicy = lookupSymlinkPolicy(followTargetSymlinks),
             createParentDirectories = createParentDirectories,
             bufferSize = bufferSize,
+            specialFilePolicy = specialFilePolicy,
         )
 
     /**
@@ -5108,6 +5134,7 @@ object LocalFileSystem : FilesystemProvider {
         targetSymlinkPolicy: LookupSymlinkPolicy,
         createParentDirectories: Boolean,
         bufferSize: Int,
+        specialFilePolicy: SpecialFilePolicy,
     ): Long =
         Filesystem.copy(
             source = source,
@@ -5117,6 +5144,7 @@ object LocalFileSystem : FilesystemProvider {
             targetSymlinkPolicy = targetSymlinkPolicy,
             createParentDirectories = createParentDirectories,
             bufferSize = bufferSize,
+            specialFilePolicy = specialFilePolicy,
         )
 
     override fun copy(
@@ -5127,6 +5155,7 @@ object LocalFileSystem : FilesystemProvider {
         followTargetSymlinks: Boolean,
         createParentDirectories: Boolean,
         bufferSize: Int,
+        specialFilePolicy: SpecialFilePolicy,
     ): Long =
         Filesystem.copy(
             source,
@@ -5136,6 +5165,7 @@ object LocalFileSystem : FilesystemProvider {
             followTargetSymlinks,
             createParentDirectories,
             bufferSize,
+            specialFilePolicy,
         )
 
     override fun copyTree(
@@ -6334,10 +6364,11 @@ private fun requireSupportedCopySourceEntry(
     target: Path,
     metadata: FileMetadata,
     operation: String,
+    specialFilePolicy: SpecialFilePolicy,
 ) {
-    if (metadata.type.requiresExplicitSpecialFilePolicy) {
+    if (metadata.type.requiresExplicitSpecialFilePolicy && !specialFilePolicy.allowsStreaming) {
         throw FilesystemException(
-            "$operation does not support streaming special filesystem entries without an explicit special-file policy: $source -> $target",
+            "$operation does not support streaming special filesystem entries unless CopyOptions.specialFilePolicy or TreeTransferOptions.specialFilePolicy is set to SpecialFilePolicy.STREAM_IF_EXPLICIT: $source -> $target",
             path = source,
             targetPath = target,
             code = FilesystemErrorCode.UNSUPPORTED,
@@ -6351,10 +6382,11 @@ private fun requireSupportedCopyTargetEntry(
     target: Path,
     metadata: FileMetadata,
     operation: String,
+    specialFilePolicy: SpecialFilePolicy,
 ) {
-    if (metadata.exists && metadata.type.requiresExplicitSpecialFilePolicy) {
+    if (metadata.exists && metadata.type.requiresExplicitSpecialFilePolicy && !specialFilePolicy.allowsStreaming) {
         throw FilesystemException(
-            "$operation does not support writing through special filesystem entries without an explicit special-file policy: $source -> $target",
+            "$operation does not support writing through special filesystem entries unless CopyOptions.specialFilePolicy or TreeTransferOptions.specialFilePolicy is set to SpecialFilePolicy.STREAM_IF_EXPLICIT: $source -> $target",
             path = source,
             targetPath = target,
             code = FilesystemErrorCode.UNSUPPORTED,
@@ -6430,6 +6462,7 @@ private fun treeTransfer(
             target = target,
             metadata = sourceMetadataEffective,
             operation = mode.operation,
+            specialFilePolicy = effectiveOptions.specialFilePolicy,
         )
     }
 
@@ -6537,6 +6570,7 @@ private fun treeTransferLeaf(
             target = target,
             metadata = sourceMetadataEffective,
             operation = mode.operation,
+            specialFilePolicy = options.specialFilePolicy,
         )
     }
     val targetMetadataNoFollow = Filesystem.stat(target, followSymlinks = false)
@@ -6847,6 +6881,7 @@ private fun treeTransferCopyOptions(options: TreeTransferOptions): CopyOptions =
         createParentDirectories = false,
         metadataPreservation = options.effectiveMetadataPreservation,
         bufferSize = options.bufferSize,
+        specialFilePolicy = options.specialFilePolicy,
     )
 
 private fun treeTransferCopyResult(copyResult: CopyResult): TreeTransferResult {
@@ -7191,6 +7226,7 @@ private fun copyPathResult(
         target = target,
         metadata = sourceMetadataEffective,
         operation = "copy",
+        specialFilePolicy = options.specialFilePolicy,
     )
     val targetMetadataEffective =
         if (Filesystem.stat(target, followSymlinks = false).exists) {
@@ -7203,6 +7239,7 @@ private fun copyPathResult(
         target = target,
         metadata = targetMetadataEffective,
         operation = "copy",
+        specialFilePolicy = options.specialFilePolicy,
     )
     if (options.createParentDirectories) {
         parentOf(target)?.let(Filesystem::createDirectories)
