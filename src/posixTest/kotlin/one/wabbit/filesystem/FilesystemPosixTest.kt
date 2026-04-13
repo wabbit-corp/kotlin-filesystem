@@ -60,6 +60,21 @@ import platform.posix.write
 
 private fun entryName(value: String): EntryName = EntryName.parse(value)
 
+private fun isCaseInsensitiveDirectory(path: Path): Boolean {
+    val token = "CaseProbe-${Random.nextInt().toUInt().toString(16)}"
+    val probe = childOf(path, "$token.tmp")
+    val alias = childOf(path, "${token.lowercase()}.tmp")
+    Filesystem.atomicReplaceBytes(probe, byteArrayOf(1))
+    return try {
+        probe != alias && Filesystem.exists(alias, followSymlinks = false)
+    } finally {
+        Filesystem.delete(probe, recursive = false, ignoreMissing = true)
+        if (alias != probe) {
+            Filesystem.delete(alias, recursive = false, ignoreMissing = true)
+        }
+    }
+}
+
 class FilesystemPosixTest {
     @Test
     fun retryPosixIntCallRetriesEintrUntilSuccess() {
@@ -468,6 +483,37 @@ class FilesystemPosixTest {
             assertEquals(3L, result.metadataRequestedEntries)
             assertEquals(3L, result.metadataFullyAppliedEntries)
             assertEquals(0L, result.metadataPartiallyAppliedEntries)
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun replaceTreeKeepsCaseOnlyMatchingTargetFilesOnCaseInsensitiveFilesystems() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-replace-tree-case-file-")
+        try {
+            if (!isCaseInsensitiveDirectory(tempDir)) {
+                return
+            }
+
+            val source = childOf(tempDir, "source")
+            val target = childOf(tempDir, "target")
+            Filesystem.createDirectories(source)
+            Filesystem.createDirectories(target)
+            Filesystem.atomicReplaceBytes(childOf(source, "foo.txt"), "new".encodeToByteArray())
+            Filesystem.atomicReplaceBytes(childOf(target, "Foo.txt"), "old".encodeToByteArray())
+
+            val result = Filesystem.replaceTree(source, target)
+
+            val targetEntries = Filesystem.list(target).map(::fileNameOf)
+            assertEquals(1, targetEntries.size)
+            assertTrue(targetEntries.single().equals("foo.txt", ignoreCase = true))
+            assertContentEquals(
+                "new".encodeToByteArray(),
+                Filesystem.readAllBytes(childOf(target, targetEntries.single())),
+            )
+            assertEquals(0L, result.entriesDeleted)
+            assertEquals(1L, result.entriesReplaced)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }

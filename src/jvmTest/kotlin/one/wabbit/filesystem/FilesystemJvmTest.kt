@@ -37,6 +37,21 @@ import kotlinx.io.files.Path
 
 private fun entryName(value: String): EntryName = EntryName.parse(value)
 
+private fun isCaseInsensitiveDirectory(directory: java.nio.file.Path): Boolean {
+    val probeName = "CaseProbe-${System.nanoTime()}.tmp"
+    val probe = directory.resolve(probeName)
+    val alias = directory.resolve(probeName.lowercase())
+    Files.writeString(probe, "probe")
+    return try {
+        probe != alias && Files.exists(alias, LinkOption.NOFOLLOW_LINKS)
+    } finally {
+        Files.deleteIfExists(probe)
+        if (alias != probe) {
+            Files.deleteIfExists(alias)
+        }
+    }
+}
+
 class FilesystemJvmTest {
     @Test
     fun posixModeBitsClassifySpecialEntryKinds() {
@@ -1384,6 +1399,64 @@ class FilesystemJvmTest {
             assertEquals(1L, result.directoriesCreated)
             assertEquals(3L, result.entriesDeleted)
             assertEquals(2L, result.entriesReplaced)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceTreeKeepsCaseOnlyMatchingTargetFilesOnCaseInsensitiveFilesystems() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-tree-case-file-")
+        try {
+            if (!isCaseInsensitiveDirectory(tempDir)) {
+                return
+            }
+
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source)
+            Files.createDirectories(target)
+            Files.writeString(source.resolve("foo.txt"), "new")
+            Files.writeString(target.resolve("Foo.txt"), "old")
+
+            val result = Filesystem.replaceTree(Path(source.toString()), Path(target.toString()))
+
+            val targetEntries = Filesystem.list(Path(target.toString())).map(::fileNameOf)
+            assertEquals(1, targetEntries.size)
+            assertTrue(targetEntries.single().equals("foo.txt", ignoreCase = true))
+            assertEquals("new", Files.readString(target.resolve(targetEntries.single())))
+            assertEquals(0L, result.entriesDeleted)
+            assertEquals(1L, result.entriesReplaced)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceTreeKeepsCaseOnlyMatchingTargetDirectoriesOnCaseInsensitiveFilesystems() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-replace-tree-case-dir-")
+        try {
+            if (!isCaseInsensitiveDirectory(tempDir)) {
+                return
+            }
+
+            val source = tempDir.resolve("source")
+            val target = tempDir.resolve("target")
+            Files.createDirectories(source.resolve("foo"))
+            Files.createDirectories(target.resolve("Foo"))
+            Files.writeString(source.resolve("foo").resolve("fresh.txt"), "fresh")
+            Files.writeString(target.resolve("Foo").resolve("stale.txt"), "stale")
+
+            val result = Filesystem.replaceTree(Path(source.toString()), Path(target.toString()))
+
+            val targetEntries = Filesystem.list(Path(target.toString())).map(::fileNameOf)
+            assertEquals(1, targetEntries.size)
+            val survivingDirectory = targetEntries.single()
+            assertTrue(survivingDirectory.equals("foo", ignoreCase = true))
+            val survivingPath = target.resolve(survivingDirectory)
+            assertEquals("fresh", Files.readString(survivingPath.resolve("fresh.txt")))
+            assertFalse(Files.exists(survivingPath.resolve("stale.txt")))
+            assertEquals(1L, result.entriesDeleted)
         } finally {
             tempDir.toFile().deleteRecursively()
         }

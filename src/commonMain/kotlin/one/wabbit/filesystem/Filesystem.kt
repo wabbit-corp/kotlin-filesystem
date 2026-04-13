@@ -6544,17 +6544,18 @@ private fun treeTransferDirectory(
         pending.addLast(frame.copy(phase = TreeDirectoryFramePhase.EXIT))
 
         val childDirectories = ArrayList<TreeDirectoryFrame>()
-        val sourceNames = HashSet<String>()
+        val plannedTargetChildren = TreeTransferPlannedTargetChildren()
         for (sourceChild in Filesystem.list(frame.source, ListOptions(treeTransferListingSymlinkPolicy(options.sourceSymlinkPolicy)))) {
             val childName = fileNameOf(sourceChild)
-            sourceNames += childName
+            val childTarget = childOf(frame.target, childName)
+            plannedTargetChildren.add(childName, childTarget)
 
             val sourceChildMetadataNoFollow = Filesystem.stat(sourceChild, followSymlinks = false)
             if (!sourceChildMetadataNoFollow.exists) {
                 throw FilesystemException(
                     "Source entry disappeared during ${mode.operation}: $sourceChild",
                     path = sourceChild,
-                    targetPath = childOf(frame.target, childName),
+                    targetPath = childTarget,
                     code = FilesystemErrorCode.NOT_FOUND,
                     operation = mode.operation,
                 )
@@ -6570,13 +6571,12 @@ private fun treeTransferDirectory(
                 throw FilesystemException(
                     "Source entry disappeared under the selected symlink policy: $sourceChild",
                     path = sourceChild,
-                    targetPath = childOf(frame.target, childName),
+                    targetPath = childTarget,
                     code = FilesystemErrorCode.NOT_FOUND,
                     operation = mode.operation,
                 )
             }
 
-            val childTarget = childOf(frame.target, childName)
             when {
                 sourceChildCopiesLinkItself ->
                     result +=
@@ -6611,7 +6611,7 @@ private fun treeTransferDirectory(
 
         if (options.deleteExtraneous) {
             for (targetChild in Filesystem.list(frame.target, ListOptions(treeTransferListingSymlinkPolicy(options.targetSymlinkPolicy)))) {
-                if (fileNameOf(targetChild) !in sourceNames) {
+                if (!plannedTargetChildren.matchesExistingTargetEntry(targetChild)) {
                     result += deleteTreeTransferEntry(targetChild, options)
                 }
             }
@@ -6623,6 +6623,30 @@ private fun treeTransferDirectory(
     }
 
     return result
+}
+
+private class TreeTransferPlannedTargetChildren {
+    private val rawNames = HashSet<String>()
+    private val foldedNameCandidates = HashMap<String, MutableList<Path>>()
+
+    fun add(
+        childName: String,
+        childTarget: Path,
+    ) {
+        rawNames += childName
+        foldedNameCandidates.getOrPut(foldTreeTransferName(childName)) { ArrayList() } += childTarget
+    }
+
+    fun matchesExistingTargetEntry(targetChild: Path): Boolean {
+        val targetName = fileNameOf(targetChild)
+        if (targetName in rawNames) {
+            return true
+        }
+        val candidates = foldedNameCandidates[foldTreeTransferName(targetName)] ?: return false
+        return candidates.any { candidate ->
+            Filesystem.sameFile(candidate, targetChild, followSymlinks = false)
+        }
+    }
 }
 
 private fun treeTransferFollowSourceSymlinks(
@@ -6790,10 +6814,11 @@ private fun pathsLexicallyOverlap(
 ): Boolean {
     val firstPath = lexicalTreePath(first)
     val secondPath = lexicalTreePath(second)
-    if (firstPath.basePath != secondPath.basePath) {
+    val style = platformLexicalPathStyle()
+    if (!lexicalPathComponentEquals(firstPath.basePath, secondPath.basePath, style)) {
         return false
     }
-    return firstPath.segments.isPrefixOf(secondPath.segments) || secondPath.segments.isPrefixOf(firstPath.segments)
+    return firstPath.segments.isPrefixOf(secondPath.segments, style) || secondPath.segments.isPrefixOf(firstPath.segments, style)
 }
 
 private fun treeTransferWouldOverlapResolvedTargetAncestors(
@@ -6883,17 +6908,33 @@ private fun lexicalTreePath(path: Path): LexicalTreePath {
     return LexicalTreePath(basePath = basePath, segments = normalizedSegments)
 }
 
-private fun List<String>.isPrefixOf(other: List<String>): Boolean {
+private fun List<String>.isPrefixOf(
+    other: List<String>,
+    style: LexicalPathStyle,
+): Boolean {
     if (size > other.size) {
         return false
     }
     for (index in indices) {
-        if (this[index] != other[index]) {
+        if (!lexicalPathComponentEquals(this[index], other[index], style)) {
             return false
         }
     }
     return true
 }
+
+private fun lexicalPathComponentEquals(
+    first: String,
+    second: String,
+    style: LexicalPathStyle,
+): Boolean =
+    if (style == LexicalPathStyle.WINDOWS) {
+        first.equals(second, ignoreCase = true)
+    } else {
+        first == second
+    }
+
+private fun foldTreeTransferName(name: String): String = name.lowercase()
 
 private fun findNextPathSeparator(
     path: String,
