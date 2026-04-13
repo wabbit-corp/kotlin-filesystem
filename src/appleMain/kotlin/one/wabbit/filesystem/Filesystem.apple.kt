@@ -44,6 +44,10 @@ import platform.posix.stat as PosixStat
 import platform.posix.timespec
 import platform.posix.utimensat
 
+internal actual val POSIX_SEEK_DATA_WHENCE: Int = 4
+
+internal actual val POSIX_SEEK_HOLE_WHENCE: Int = 3
+
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = APPLE_FILESYSTEM_CAPABILITIES
 
@@ -216,6 +220,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
     ): CopyResult? = appleFastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
+    actual fun sparseCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        bufferSize: Int,
+    ): CopyResult? = posixSparseCopyFileToOpenHandle(source, sourceHandle, target, targetHandle, bufferSize)
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)

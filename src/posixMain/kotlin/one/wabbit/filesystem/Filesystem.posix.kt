@@ -49,6 +49,7 @@ import platform.posix.ENOENT
 import platform.posix.ENOTDIR
 import platform.posix.ENOTEMPTY
 import platform.posix.ENOTSUP
+import platform.posix.ENXIO
 import platform.posix.EOPNOTSUPP
 import platform.posix.EPERM
 import platform.posix.EXDEV
@@ -98,6 +99,7 @@ import platform.posix.getenv
 import platform.posix.getpagesize
 import platform.posix.lchown
 import platform.posix.link
+import platform.posix.lseek
 import platform.posix.memcpy
 import platform.posix.mmap
 import platform.posix.msync
@@ -119,6 +121,10 @@ import platform.posix.symlink as posixSymlink
 
 internal const val DEFAULT_FILE_MODE = 438
 private const val DEFAULT_DIRECTORY_MODE = 511
+
+internal expect val POSIX_SEEK_DATA_WHENCE: Int
+
+internal expect val POSIX_SEEK_HOLE_WHENCE: Int
 
 private val POSIX_DOT_BYTES = byteArrayOf('.'.code.toByte())
 private val POSIX_DOT_DOT_BYTES = byteArrayOf('.'.code.toByte(), '.'.code.toByte())
@@ -3276,6 +3282,95 @@ internal fun mapPosixForTesting(
 }
 
 internal fun posixCompositeSegmentLengthForTesting(): Long = getpagesize().toLong().coerceAtLeast(4096L) + 4096L
+
+internal fun posixSparseCopyFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+    bufferSize: Int,
+): CopyResult? {
+    val sourceFd = (sourceHandle as? PosixDescriptorHandle)?.fd ?: return null
+    if (targetHandle !is PosixDescriptorHandle) {
+        return null
+    }
+    val logicalSize = sourceHandle.size()
+    if (logicalSize == 0L) {
+        targetHandle.truncate(0L)
+        return CopyResult(bytesCopied = 0L, method = CopyMethod.BUFFERED)
+    }
+
+    val firstDataOffset = retryPosixSsizeCall { lseek(sourceFd, 0, POSIX_SEEK_DATA_WHENCE) }
+    if (firstDataOffset < 0L) {
+        return when (val error = errno) {
+            EINVAL,
+            ENOSYS,
+            ENOTSUP,
+            EOPNOTSUPP,
+                -> null
+            ENXIO -> {
+                targetHandle.truncate(0L)
+                targetHandle.truncate(logicalSize)
+                CopyResult(bytesCopied = logicalSize, method = CopyMethod.SPARSE_AWARE)
+            }
+            else -> throw errnoException("copy-sparse", source, error, targetPath = target)
+        }
+    }
+
+    val initialHoleOffset =
+        if (firstDataOffset == 0L) {
+            val firstHole = retryPosixSsizeCall { lseek(sourceFd, 0, POSIX_SEEK_HOLE_WHENCE) }
+            if (firstHole < 0L) {
+                throw errnoException("copy-sparse", source, errno, targetPath = target)
+            }
+            if (firstHole >= logicalSize) {
+                return null
+            }
+            firstHole
+        } else {
+            null
+        }
+
+    targetHandle.truncate(0L)
+    targetHandle.truncate(logicalSize)
+
+    var observedHole = firstDataOffset > 0L
+    var extentOffset = firstDataOffset
+    var pendingHoleOffset = initialHoleOffset
+    while (extentOffset < logicalSize) {
+        val holeOffset =
+            pendingHoleOffset ?: retryPosixSsizeCall { lseek(sourceFd, extentOffset, POSIX_SEEK_HOLE_WHENCE) }
+        pendingHoleOffset = null
+        if (holeOffset < 0L) {
+            throw errnoException("copy-sparse", source, errno, targetPath = target)
+        }
+        val extentLength = holeOffset - extentOffset
+        if (extentLength > 0L) {
+            copyExtentRange(sourceHandle, targetHandle, extentOffset, extentLength, bufferSize)
+        }
+        if (holeOffset >= logicalSize) {
+            break
+        }
+        val nextDataOffset = retryPosixSsizeCall { lseek(sourceFd, holeOffset, POSIX_SEEK_DATA_WHENCE) }
+        if (nextDataOffset < 0L) {
+            val error = errno
+            if (error == ENXIO) {
+                observedHole = true
+                break
+            }
+            throw errnoException("copy-sparse", source, error, targetPath = target)
+        }
+        if (nextDataOffset > holeOffset) {
+            observedHole = true
+        }
+        extentOffset = nextDataOffset
+    }
+
+    return CopyResult(
+        bytesCopied = logicalSize,
+        method = if (observedHole) CopyMethod.SPARSE_AWARE else CopyMethod.BUFFERED,
+    )
+}
 
 private fun posixSegmentAt(
     segments: List<PosixMappedSegment>,

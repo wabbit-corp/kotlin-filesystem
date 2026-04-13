@@ -82,6 +82,40 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun platformSparseCopyUsesAllocatedRangesWhenAvailable() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-copy-sparse-")
+        try {
+            val source = childOf(tempDir, "source.bin")
+            val target = childOf(tempDir, "target.bin")
+            Filesystem.openReadWrite(source, create = true, truncateExisting = true).use { handle ->
+                handle.truncate(64 * 1024L)
+                handle.writeFullyAt(4 * 1024L, "ABCD".encodeToByteArray())
+                handle.writeFullyAt(32 * 1024L, "EFGH".encodeToByteArray())
+            }
+
+            val result =
+                Filesystem.openReadOnly(source).use { input ->
+                    Filesystem.openWriteOnly(target, create = true, truncateExisting = true).use { output ->
+                        assertNotNull(
+                            PlatformFilesystem.sparseCopyFileToOpenHandle(source, input, target, output, bufferSize = 4096),
+                        )
+                    }
+                }
+
+            assertEquals(CopyMethod.SPARSE_AWARE, result.method)
+            assertEquals(64 * 1024L, result.bytesCopied)
+            assertEquals(64 * 1024L, Filesystem.stat(target).size)
+            assertTrue(assertNotNull(Filesystem.stat(target).allocation).isSparse == true)
+            Filesystem.openReadOnly(target).use { handle ->
+                assertEquals("ABCD", handle.readBytesAt(4 * 1024L, 4).decodeToString())
+                assertEquals("EFGH", handle.readBytesAt(32 * 1024L, 4).decodeToString())
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun nofollowRejectsOnlyLinkLikeReparseTags() {
         val customTag = 0x90000042u
 

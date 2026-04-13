@@ -77,6 +77,10 @@ private const val RESOLVE_NO_SYMLINKS_LINUX: ULong = 0x04u
 private const val RESOLVE_BENEATH_LINUX: ULong = 0x08u
 private const val RESOLVE_IN_ROOT_LINUX: ULong = 0x10u
 
+internal actual val POSIX_SEEK_DATA_WHENCE: Int = 3
+
+internal actual val POSIX_SEEK_HOLE_WHENCE: Int = 4
+
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = LINUX_FILESYSTEM_CAPABILITIES
 
@@ -346,6 +350,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
     ): CopyResult? = linuxFastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
+
+    actual fun sparseCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        bufferSize: Int,
+    ): CopyResult? = posixSparseCopyFileToOpenHandle(source, sourceHandle, target, targetHandle, bufferSize)
 
     actual fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean) {
         delegate.move(source, target, replaceExisting, atomic)

@@ -7452,7 +7452,7 @@ private fun validateTempNameFragment(
     }
 }
 
-private data class CopyExtent(
+internal data class CopyExtent(
     val offset: Long,
     val length: Long,
 )
@@ -7668,11 +7668,12 @@ fun ReadableFileHandle.copyTo(
 }
 
 /**
- * Copies logical bytes while skipping all-zero runs and punching holes on the destination when
- * the backend supports it.
+ * Copies logical bytes while preserving sparse layout when the backend can enumerate allocated
+ * extents. Otherwise it falls back to scanning all-zero runs and punching holes on the destination
+ * when the backend supports it.
  *
- * This is a sparse-aware best effort rather than an exact allocated-block clone: zero-filled data
- * can be represented as holes in the destination.
+ * This is a sparse-aware best effort rather than an exact allocated-block clone. When extent
+ * queries are unavailable, zero-filled data can still be represented as holes in the destination.
  */
 fun ReadableFileHandle.copySparseTo(
     destination: WritableFileHandle,
@@ -7681,6 +7682,8 @@ fun ReadableFileHandle.copySparseTo(
     require(bufferSize > 0) {
         "bufferSize must be > 0, got $bufferSize"
     }
+
+    PlatformFilesystem.sparseCopyFileToOpenHandle(path, this, destination.path, destination, bufferSize)?.let { return it }
 
     val buffer = ByteArray(bufferSize)
     val zeroRuns = ArrayList<CopyExtent>()
@@ -7734,6 +7737,32 @@ fun ReadableFileHandle.copySparseTo(
         bytesCopied = readOffset,
         method = if (observedZeroRun) CopyMethod.SPARSE_AWARE else CopyMethod.BUFFERED,
     )
+}
+
+internal fun copyExtentRange(
+    source: ReadableFileHandle,
+    destination: WritableFileHandle,
+    offset: Long,
+    length: Long,
+    bufferSize: Int,
+) {
+    requireOffset(offset)
+    requirePositiveLength(length)
+    require(bufferSize > 0) {
+        "bufferSize must be > 0, got $bufferSize"
+    }
+
+    val buffer = ByteArray(bufferSize)
+    var currentOffset = offset
+    var remaining = length
+    while (remaining > 0L) {
+        val requested = minOf(buffer.size.toLong(), remaining).toInt()
+        val read = source.readAt(currentOffset, buffer, 0, requested)
+        requireExactRead(source.path, "copy-sparse", currentOffset, requested, read)
+        destination.writeFullyAt(currentOffset, buffer, 0, read)
+        currentOffset += read.toLong()
+        remaining -= read.toLong()
+    }
 }
 
 fun ReadableMemoryMappedRegion.readUpToAt(
@@ -7945,6 +7974,14 @@ internal expect object PlatformFilesystem {
         sourceHandle: ReadableFileHandle,
         target: Path,
         targetHandle: WritableFileHandle,
+    ): CopyResult?
+
+    fun sparseCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        bufferSize: Int,
     ): CopyResult?
 
     fun move(source: Path, target: Path, replaceExisting: Boolean, atomic: Boolean)

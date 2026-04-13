@@ -56,6 +56,7 @@ import platform.windows.ERROR_INVALID_FUNCTION
 import platform.windows.ERROR_INVALID_HANDLE
 import platform.windows.ERROR_INVALID_PARAMETER
 import platform.windows.ERROR_LOCK_VIOLATION
+import platform.windows.ERROR_MORE_DATA
 import platform.windows.ERROR_NOT_SAME_DEVICE
 import platform.windows.ERROR_NOT_SUPPORTED
 import platform.windows.ERROR_NO_MORE_FILES
@@ -214,6 +215,9 @@ private const val WINDOWS_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: UInt = 0
 private const val WINDOWS_SYMLINK_REPARSE_FLAG_RELATIVE: UInt = 0x1u
 private const val WINDOWS_FSCTL_SET_REPARSE_POINT: UInt = 0x000900A4u
 private const val WINDOWS_FSCTL_GET_REPARSE_POINT: UInt = 0x000900A8u
+private const val WINDOWS_FSCTL_QUERY_ALLOCATED_RANGES: UInt = 0x000940CFu
+private const val WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE = 16
+private const val WINDOWS_QUERY_ALLOCATED_RANGES_BATCH = 256
 private const val WINDOWS_IO_REPARSE_TAG_MOUNT_POINT: UInt = 0xA0000003u
 private const val WINDOWS_IO_REPARSE_TAG_SYMLINK: UInt = 0xA000000Cu
 private const val WINDOWS_MAXIMUM_REPARSE_DATA_BUFFER_SIZE: Int = 16 * 1024
@@ -827,6 +831,14 @@ internal actual object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
     ): CopyResult? = null
+
+    actual fun sparseCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        bufferSize: Int,
+    ): CopyResult? = windowsSparseCopyFileToOpenHandle(source, sourceHandle, target, targetHandle, bufferSize)
 
     actual fun move(
         source: Path,
@@ -2811,6 +2823,191 @@ private fun windowsAllocationInfo(attributes: UInt): FileAllocationInfo =
         isCompressed = hasAttribute(attributes, WINDOWS_FILE_ATTRIBUTE_COMPRESSED),
     )
 
+private fun windowsSparseCopyFileToOpenHandle(
+    source: Path,
+    sourceHandle: ReadableFileHandle,
+    target: Path,
+    targetHandle: WritableFileHandle,
+    bufferSize: Int,
+): CopyResult? {
+    val typedSourceHandle = windowsFileHandleOf(sourceHandle) ?: return null
+    val typedTargetHandle = windowsFileHandleOf(targetHandle) ?: return null
+    val logicalSize = sourceHandle.size()
+    if (logicalSize == 0L) {
+        targetHandle.truncate(0L)
+        return CopyResult(bytesCopied = 0L, method = CopyMethod.BUFFERED)
+    }
+
+    val initialBatch = windowsQueryAllocatedRanges(typedSourceHandle, source, 0L, logicalSize) ?: return null
+    if (
+        !initialBatch.hasMore &&
+        initialBatch.ranges.size == 1 &&
+        initialBatch.ranges[0].offset == 0L &&
+        initialBatch.ranges[0].length >= logicalSize
+    ) {
+        return null
+    }
+    if (!windowsMarkHandleSparse(typedTargetHandle, target)) {
+        return null
+    }
+
+    targetHandle.truncate(0L)
+    targetHandle.truncate(logicalSize)
+
+    var observedHole = false
+    var nextExpectedOffset = 0L
+    var queryOffset = 0L
+    var batch = initialBatch
+
+    while (true) {
+        if (batch.ranges.isEmpty()) {
+            observedHole = observedHole || nextExpectedOffset < logicalSize
+            break
+        }
+
+        batch.ranges.forEach { extent ->
+            if (extent.offset > nextExpectedOffset) {
+                observedHole = true
+            }
+            copyExtentRange(sourceHandle, targetHandle, extent.offset, extent.length, bufferSize)
+            nextExpectedOffset = extent.offset + extent.length
+            queryOffset = nextExpectedOffset
+        }
+
+        if (!batch.hasMore || queryOffset >= logicalSize) {
+            if (nextExpectedOffset < logicalSize) {
+                observedHole = true
+            }
+            break
+        }
+
+        batch = windowsQueryAllocatedRanges(typedSourceHandle, source, queryOffset, logicalSize - queryOffset)
+            ?: throw FilesystemException(
+                "copy-sparse query unexpectedly became unsupported for $source",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.IO,
+                operation = "copy-sparse",
+            )
+    }
+
+    return CopyResult(
+        bytesCopied = logicalSize,
+        method = if (observedHole) CopyMethod.SPARSE_AWARE else CopyMethod.BUFFERED,
+    )
+}
+
+private data class WindowsAllocatedRangeBatch(
+    val ranges: List<CopyExtent>,
+    val hasMore: Boolean,
+)
+
+private fun windowsQueryAllocatedRanges(
+    handle: platform.windows.HANDLE,
+    path: Path,
+    offset: Long,
+    length: Long,
+): WindowsAllocatedRangeBatch? {
+    requireOffset(offset)
+    require(length >= 0L) {
+        "length must be >= 0, got $length"
+    }
+    if (length == 0L) {
+        return WindowsAllocatedRangeBatch(emptyList(), hasMore = false)
+    }
+
+    val input = ByteArray(WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE)
+    writeWindowsLongLe(input, 0, offset)
+    writeWindowsLongLe(input, 8, length)
+    val output = ByteArray(WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE * WINDOWS_QUERY_ALLOCATED_RANGES_BATCH)
+    val bytesReturned = UIntArray(1)
+
+    val (ok, error) =
+        bytesReturned.usePinned { count ->
+            input.usePinned { inputPinned ->
+                output.usePinned { outputPinned ->
+                    val result =
+                        DeviceIoControl(
+                            handle,
+                            WINDOWS_FSCTL_QUERY_ALLOCATED_RANGES,
+                            inputPinned.addressOf(0),
+                            input.size.toUInt(),
+                            outputPinned.addressOf(0),
+                            output.size.toUInt(),
+                            count.addressOf(0).reinterpret(),
+                            null,
+                        )
+                    (result != 0) to if (result != 0) 0u else GetLastError()
+                }
+            }
+        }
+
+    if (!ok && windowsAllocatedRangesUnsupported(error)) {
+        return null
+    }
+
+    val returned = bytesReturned[0].toInt()
+    if (!ok && error != ERROR_MORE_DATA.toUInt()) {
+        throw windowsException(
+            "copy-sparse",
+            path,
+            error,
+            operationKind = FilesystemOperation.COPY,
+        )
+    }
+    require(returned % WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE == 0) {
+        "FSCTL_QUERY_ALLOCATED_RANGES returned $returned bytes, not a whole number of range records"
+    }
+
+    val count = returned / WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE
+    val ranges = ArrayList<CopyExtent>(count)
+    repeat(count) { index ->
+        val base = index * WINDOWS_ALLOCATED_RANGE_BUFFER_SIZE
+        val rangeOffset = readWindowsLongLe(output, base)
+        val rangeLength = readWindowsLongLe(output, base + 8)
+        if (rangeLength > 0L) {
+            ranges += CopyExtent(offset = rangeOffset, length = rangeLength)
+        }
+    }
+    return WindowsAllocatedRangeBatch(
+        ranges = ranges,
+        hasMore = !ok && error == ERROR_MORE_DATA.toUInt(),
+    )
+}
+
+private fun windowsMarkHandleSparse(
+    handle: platform.windows.HANDLE,
+    path: Path,
+): Boolean {
+    val bytesReturned = UIntArray(1)
+    val ok =
+        bytesReturned.usePinned { count ->
+            DeviceIoControl(
+                handle,
+                FSCTL_SET_SPARSE.toUInt(),
+                null,
+                0u,
+                null,
+                0u,
+                count.addressOf(0).reinterpret(),
+                null,
+            )
+        }
+    if (ok != 0) {
+        return true
+    }
+    val error = GetLastError()
+    if (windowsAllocatedRangesUnsupported(error)) {
+        return false
+    }
+    throw windowsException(
+        "copy-sparse",
+        path,
+        error,
+        operationKind = FilesystemOperation.FSCTL_SET_SPARSE,
+    )
+}
+
 private fun findPathAttributes(path: String): UInt =
     memScoped {
         val normalizedPath =
@@ -3125,6 +3322,20 @@ private fun readWindowsUIntLe(
     return (b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)).toUInt()
 }
 
+private fun readWindowsLongLe(
+    buffer: ByteArray,
+    offset: Int,
+): Long {
+    require(offset >= 0 && offset + 7 < buffer.size) {
+        "offset $offset is outside buffer size ${buffer.size}"
+    }
+    var value = 0L
+    for (index in 0 until 8) {
+        value = value or ((buffer[offset + index].toLong() and 0xffL) shl (index * 8))
+    }
+    return value
+}
+
 private fun createWindowsJunctionFromLinkInfo(
     link: Path,
     info: LinkInfo,
@@ -3275,6 +3486,22 @@ private fun writeWindowsUIntLe(
     buffer[offset + 1] = ((code ushr 8) and 0xff).toByte()
     buffer[offset + 2] = ((code ushr 16) and 0xff).toByte()
     buffer[offset + 3] = ((code ushr 24) and 0xff).toByte()
+}
+
+private fun writeWindowsLongLe(
+    buffer: ByteArray,
+    offset: Int,
+    value: Long,
+) {
+    require(offset >= 0 && offset + 7 < buffer.size) {
+        "offset $offset is outside buffer size ${buffer.size}"
+    }
+    require(value >= 0L) {
+        "value must be >= 0, got $value"
+    }
+    for (index in 0 until 8) {
+        buffer[offset + index] = ((value ushr (index * 8)) and 0xffL).toByte()
+    }
 }
 
 private fun bestEffortDeleteWindowsPathNoFollow(path: Path) {
@@ -3726,6 +3953,11 @@ private fun windowsErrorCode(error: UInt): FilesystemErrorCode =
     }
 
 private fun windowsHolePunchUnsupported(error: UInt): Boolean =
+    error == ERROR_INVALID_FUNCTION.toUInt() ||
+        error == ERROR_NOT_SUPPORTED.toUInt() ||
+        error == ERROR_INVALID_PARAMETER.toUInt()
+
+private fun windowsAllocatedRangesUnsupported(error: UInt): Boolean =
     error == ERROR_INVALID_FUNCTION.toUInt() ||
         error == ERROR_NOT_SUPPORTED.toUInt() ||
         error == ERROR_INVALID_PARAMETER.toUInt()

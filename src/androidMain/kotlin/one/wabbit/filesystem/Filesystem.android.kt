@@ -178,6 +178,14 @@ internal actual object PlatformFilesystem {
         targetHandle: WritableFileHandle,
     ): CopyResult? = delegate.fastCopyFileToOpenHandle(source, sourceHandle, target, targetHandle)
 
+    actual fun sparseCopyFileToOpenHandle(
+        source: Path,
+        sourceHandle: ReadableFileHandle,
+        target: Path,
+        targetHandle: WritableFileHandle,
+        bufferSize: Int,
+    ): CopyResult? = null
+
     actual fun move(
         source: Path,
         target: Path,
