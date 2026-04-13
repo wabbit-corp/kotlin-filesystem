@@ -8,9 +8,14 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+extern int renameat(int, const char *, int, const char *);
+#endif
 
 static inline int kotlin_filesystem_posix_openat(
     int dirfd,
@@ -54,6 +59,14 @@ static inline int kotlin_filesystem_posix_symlink(
     return symlink((const char *)target, (const char *)linkpath);
 }
 
+static inline int kotlin_filesystem_posix_symlinkat(
+    const uint8_t *target,
+    int newdirfd,
+    const uint8_t *linkpath
+) {
+    return symlinkat((const char *)target, newdirfd, (const char *)linkpath);
+}
+
 static inline int kotlin_filesystem_posix_linkat(
     int olddirfd,
     const uint8_t *oldpath,
@@ -62,6 +75,23 @@ static inline int kotlin_filesystem_posix_linkat(
     int flags
 ) {
     return linkat(olddirfd, (const char *)oldpath, newdirfd, (const char *)newpath, flags);
+}
+
+static inline int kotlin_filesystem_posix_unlinkat(
+    int dirfd,
+    const uint8_t *path,
+    int flags
+) {
+    return unlinkat(dirfd, (const char *)path, flags);
+}
+
+static inline int kotlin_filesystem_posix_renameat(
+    int olddirfd,
+    const uint8_t *oldpath,
+    int newdirfd,
+    const uint8_t *newpath
+) {
+    return renameat(olddirfd, (const char *)oldpath, newdirfd, (const char *)newpath);
 }
 
 static inline int kotlin_filesystem_posix_at_symlink_nofollow(void) {
@@ -86,6 +116,14 @@ static inline int kotlin_filesystem_posix_at_empty_path(void) {
 
 static inline int kotlin_filesystem_posix_at_fdcwd(void) {
     return AT_FDCWD;
+}
+
+static inline int kotlin_filesystem_posix_unlinkat_removedir(void) {
+#ifdef AT_REMOVEDIR
+    return AT_REMOVEDIR;
+#else
+    return 0;
+#endif
 }
 
 static inline int kotlin_filesystem_posix_o_tmpfile(void) {

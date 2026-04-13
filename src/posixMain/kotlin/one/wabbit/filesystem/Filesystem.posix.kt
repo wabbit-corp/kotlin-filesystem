@@ -7,12 +7,17 @@ import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofoll
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fchmod
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_linkat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdtemp
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemp
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemps
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_openat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_readlinkat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_renameat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_symlinkat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_unlinkat
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_unlinkat_removedir
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -265,6 +270,30 @@ interface PosixRawDirectoryHandle : DirectoryHandle {
 
     fun createDirectory(name: PosixRawName)
 
+    fun delete(
+        name: PosixRawName,
+        ignoreMissing: Boolean = false,
+    )
+
+    fun move(
+        name: PosixRawName,
+        targetDirectory: PosixRawDirectoryHandle,
+        targetName: PosixRawName,
+        replaceExisting: Boolean = false,
+        atomic: Boolean = false,
+    )
+
+    fun createHardLink(
+        name: PosixRawName,
+        existingDirectory: PosixRawDirectoryHandle,
+        existingName: PosixRawName,
+    )
+
+    fun createSymbolicLink(
+        name: PosixRawName,
+        target: PosixRawPath,
+    )
+
     fun readRawLink(name: PosixRawName): PosixRawPath
 }
 
@@ -277,6 +306,15 @@ fun DirectoryHandle.requirePosixRawDirectoryHandle(): PosixRawDirectoryHandle =
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
             operation = "open-posix-raw-directory",
+        )
+
+private fun PosixRawDirectoryHandle.requirePosixDirectoryHandle(): PosixDirectoryHandle =
+    this as? PosixDirectoryHandle
+        ?: throw FilesystemException(
+            "Directory handle is not backed by a POSIX directory descriptor: $path",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = "open-posix-directory",
         )
 
 fun FilesystemProvider.importPosixReadableFileDescriptor(
@@ -614,6 +652,7 @@ internal class PosixFilesystemDelegate(
     private val copyTimestamps: (Path, PosixStat, Path, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile,
     private val copyTimestampsToHandle: (Path, PosixStat, Path, Int, MetadataPreservationProfile) -> MetadataPreservationProfile,
     private val moveNoReplace: (Path, Path, Boolean) -> Unit,
+    private val moveNoReplaceRelative: (Int, PosixRawName, Path, Int, PosixRawName, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
 ) {
@@ -657,6 +696,7 @@ internal class PosixFilesystemDelegate(
                 metadataFromStat = metadataFromStat,
                 dataSync = dataSync,
                 fullSync = fullSync,
+                moveNoReplaceRelative = moveNoReplaceRelative,
                 preallocate = preallocate,
                 punchHole = punchHole,
             )
@@ -712,6 +752,7 @@ internal class PosixFilesystemDelegate(
                 metadataFromStat = metadataFromStat,
                 dataSync = dataSync,
                 fullSync = fullSync,
+                moveNoReplaceRelative = moveNoReplaceRelative,
                 preallocate = preallocate,
                 punchHole = punchHole,
                 rawPath = syscallPath,
@@ -1397,6 +1438,7 @@ internal class PosixDirectoryHandle(
     private val metadataFromStat: (Path, PosixStat, Boolean) -> FileMetadata,
     private val dataSync: (Path, Int) -> Unit,
     private val fullSync: (Path, Int) -> Unit,
+    private val moveNoReplaceRelative: (Int, PosixRawName, Path, Int, PosixRawName, Path, Boolean) -> Unit,
     private val preallocate: (Path, Int, Long) -> PreallocationResult,
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
     override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
@@ -1599,6 +1641,7 @@ internal class PosixDirectoryHandle(
                 metadataFromStat = metadataFromStat,
                 dataSync = dataSync,
                 fullSync = fullSync,
+                moveNoReplaceRelative = moveNoReplaceRelative,
                 preallocate = preallocate,
                 punchHole = punchHole,
                 rawPath = rawPath.resolve(name),
@@ -1625,6 +1668,169 @@ internal class PosixDirectoryHandle(
             throw errnoException("mkdir", childPath, errno)
         }
     }
+
+    override fun delete(
+        name: Path,
+        ignoreMissing: Boolean,
+    ) {
+        delete(posixRawNameOf(name), ignoreMissing)
+    }
+
+    override fun delete(
+        name: PosixRawName,
+        ignoreMissing: Boolean,
+    ) {
+        checkOpen()
+        val childPath = rawChildDisplayPath(path, name)
+        val deleted =
+            memScoped {
+                val rawName = name.toCString(this)
+                retryPosixIntCall { kotlin_filesystem_posix_unlinkat(fd, rawName.reinterpret(), 0) }
+            }
+        if (deleted == 0) {
+            return
+        }
+
+        val deleteError = errno
+        if (ignoreMissing && (deleteError == ENOENT || deleteError == ENOTDIR)) {
+            return
+        }
+        if (deleteError == EISDIR || deleteError == EPERM) {
+            val removedDirectory =
+                memScoped {
+                    val rawName = name.toCString(this)
+                    retryPosixIntCall {
+                        kotlin_filesystem_posix_unlinkat(
+                            fd,
+                            rawName.reinterpret(),
+                            kotlin_filesystem_posix_unlinkat_removedir(),
+                        )
+                    }
+                }
+            if (removedDirectory == 0) {
+                return
+            }
+            val removeDirError = errno
+            if (ignoreMissing && (removeDirError == ENOENT || removeDirError == ENOTDIR)) {
+                return
+            }
+            throw errnoException("delete", childPath, removeDirError)
+        }
+
+        throw errnoException("delete", childPath, deleteError)
+    }
+
+    override fun move(
+        name: Path,
+        targetDirectory: DirectoryHandle,
+        targetName: Path,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        move(posixRawNameOf(name), targetDirectory.requirePosixRawDirectoryHandle(), posixRawNameOf(targetName), replaceExisting, atomic)
+    }
+
+    override fun move(
+        name: PosixRawName,
+        targetDirectory: PosixRawDirectoryHandle,
+        targetName: PosixRawName,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        checkOpen()
+        val targetHandle = targetDirectory.requirePosixDirectoryHandle()
+        targetHandle.checkOpen()
+        val sourcePath = rawChildDisplayPath(path, name)
+        val targetPath = rawChildDisplayPath(targetHandle.path, targetName)
+
+        if (!replaceExisting) {
+            moveNoReplaceRelative(fd, name, sourcePath, targetHandle.fd, targetName, targetPath, atomic)
+            return
+        }
+
+        val rc =
+            memScoped {
+                val rawSource = name.toCString(this)
+                val rawTarget = targetName.toCString(this)
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_renameat(
+                        fd,
+                        rawSource.reinterpret(),
+                        targetHandle.fd,
+                        rawTarget.reinterpret(),
+                    )
+                }
+            }
+        if (rc != 0) {
+            throw errnoException(if (atomic) "rename-atomic" else "rename", sourcePath, errno, targetPath = targetPath)
+        }
+    }
+
+    override fun createHardLink(
+        name: Path,
+        existingDirectory: DirectoryHandle,
+        existingName: Path,
+    ) {
+        createHardLink(posixRawNameOf(name), existingDirectory.requirePosixRawDirectoryHandle(), posixRawNameOf(existingName))
+    }
+
+    override fun createHardLink(
+        name: PosixRawName,
+        existingDirectory: PosixRawDirectoryHandle,
+        existingName: PosixRawName,
+    ) {
+        checkOpen()
+        val existingHandle = existingDirectory.requirePosixDirectoryHandle()
+        existingHandle.checkOpen()
+        val linkPath = rawChildDisplayPath(path, name)
+        val existingPath = rawChildDisplayPath(existingHandle.path, existingName)
+        val rc =
+            memScoped {
+                val rawExisting = existingName.toCString(this)
+                val rawLink = name.toCString(this)
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_linkat(
+                        existingHandle.fd,
+                        rawExisting.reinterpret(),
+                        fd,
+                        rawLink.reinterpret(),
+                        0,
+                    )
+                }
+            }
+        if (rc != 0) {
+            throw errnoException("hardlink", existingPath, errno, targetPath = linkPath)
+        }
+    }
+
+    override fun createSymbolicLink(
+        name: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        createSymbolicLink(posixRawNameOf(name), PosixRawPath.utf8(target.toString()))
+    }
+
+    override fun createSymbolicLink(
+        name: PosixRawName,
+        target: PosixRawPath,
+    ) {
+        checkOpen()
+        val linkPath = rawChildDisplayPath(path, name)
+        val rc =
+            memScoped {
+                val rawTarget = target.toCString(this)
+                val rawLink = name.toCString(this)
+                retryPosixIntCall {
+                    kotlin_filesystem_posix_symlinkat(rawTarget.reinterpret(), fd, rawLink.reinterpret())
+                }
+            }
+        if (rc != 0) {
+            throw errnoException("symlink", Path(target.toString()), errno, targetPath = linkPath)
+        }
+    }
+
+    override fun readLink(name: Path): Path = Path(readRawLink(posixRawNameOf(name)).toString())
 
     override fun readRawLink(name: PosixRawName): PosixRawPath {
         checkOpen()

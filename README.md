@@ -27,7 +27,7 @@ Current feature set:
 - public metadata mutation for timestamps, POSIX mode bits, and DOS attributes
 - replace durability reporting that distinguishes full crash durability from platforms without parent-directory durability
 - directory creation, streaming and materialized listing helpers, typed `DirectoryEntry` enumeration hints, lazy walks, and streaming recursive delete
-- `DirectoryHandle` APIs for single-entry relative open/stat/list/create/sync operations
+- `DirectoryHandle` APIs for single-entry relative open/stat/list/create/delete/move/link/readlink/sync operations
 - `RootHandle` APIs for multi-segment rooted open/stat/list and nested directory traversal with explicit resolution policy
 - POSIX raw-name APIs for byte-true directory traversal when filenames are not valid Unicode
 - symbolic-link and hard-link APIs
@@ -171,8 +171,8 @@ Public mutation is intentionally narrower than inspection:
 - POSIX-native targets now also expose a raw-name layer through `PosixRawDirectoryHandle`:
   - open a normal anchor directory with `Filesystem.openDirectory(...)` and call `requirePosixRawDirectoryHandle()`
   - or call the POSIX-only convenience `Filesystem.openPosixRawDirectory(...)`
-  - use `PosixRawName` for single directory entries and `readRawLink(...)` for byte-true symlink targets
-  - raw entry operations are backed by `openat`/`fstatat`/`mkdirat`/`readlinkat` wrappers so invalid UTF-8 names do not get lossy string-decoded on the way in or out
+  - use `PosixRawName` for single directory entries and `PosixRawPath` / `readRawLink(...)` for byte-true symlink targets
+  - raw entry operations are backed by `openat`/`fstatat`/`mkdirat`/`unlinkat`/`renameat`/`linkat`/`symlinkat`/`readlinkat` wrappers so invalid UTF-8 names do not get lossy string-decoded on the way in or out
 - `createDirectory(...)` is strict single-level creation and now fails with `ALREADY_EXISTS` if the
   path already exists. Use `createDirectories(...)` for idempotent parent creation.
 - Recursive `delete(...)` uses explicit post-order traversal instead of `walk(...).toList().reversed()`,
@@ -222,6 +222,7 @@ Public mutation is intentionally narrower than inspection:
   - JVM uses `SecureDirectoryStream` when the provider exposes it and otherwise degrades to verified-path fallback semantics.
   - Native POSIX routes rooted child stat/open/create work through handle-relative `openat`/`fstatat`/`mkdirat` operations, including the raw-name POSIX escape hatch for non-Unicode filenames.
   - Native Windows currently exposes rooted traversal with `VERIFIED_PATH_FALLBACK` semantics; the root is guarded against obvious retargeting, but child operations are still path-reopened until NT root-directory-relative opens are added.
+- `DirectoryHandle` mutation is strongest on native POSIX, where relative delete/move/link/readlink are anchored to the opened directory fd. JVM secure-directory handles can do anchored relative delete and replace-existing move through `SecureDirectoryStream`, but the JDK does not expose anchored hard-link, symlink-creation, or readlink primitives, so those remain unavailable on anchored JVM handles and only work on verified-path fallback handles.
 - `ResolutionPolicy.RejectAnyInPath` on `RootHandle` is the honest whole-path symlink knob. On
   anchored backends it rejects symlinks segment-by-segment during rooted traversal instead of doing
   a separate user-space preflight walk.

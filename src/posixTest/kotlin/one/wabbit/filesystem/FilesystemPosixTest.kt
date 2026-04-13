@@ -758,6 +758,63 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun anchoredDirectoryHandleRelativeDeleteMoveAndLinkOpsStayAnchoredAfterRename() {
+        val tempDir = createTempDirectory("kotlin-filesystem-posix-dir-relative-ops-")
+        try {
+            val sourceDir = childOf(tempDir, "source")
+            val targetDir = childOf(tempDir, "target")
+            val renamedSourceDir = childOf(tempDir, "source-old")
+            val renamedTargetDir = childOf(tempDir, "target-old")
+            val sourceFile = childOf(sourceDir, "source.bin")
+            val replacementSourceFile = childOf(sourceDir, "replacement.bin")
+            val replacementTargetFile = childOf(targetDir, "replacement-target.bin")
+            Filesystem.createDirectories(sourceDir)
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(sourceFile, "original".encodeToByteArray())
+
+            Filesystem.openDirectory(sourceDir).use { sourceHandle ->
+                Filesystem.openDirectory(targetDir).use { targetHandle ->
+                    Filesystem.move(sourceDir, renamedSourceDir, replaceExisting = false, atomic = false)
+                    Filesystem.move(targetDir, renamedTargetDir, replaceExisting = false, atomic = false)
+                    Filesystem.createDirectories(sourceDir)
+                    Filesystem.createDirectories(targetDir)
+                    Filesystem.atomicReplaceBytes(replacementSourceFile, "replacement-source".encodeToByteArray())
+                    Filesystem.atomicReplaceBytes(replacementTargetFile, "replacement-target".encodeToByteArray())
+
+                    sourceHandle.createSymbolicLink(Path("source-link"), Path("source.bin"))
+                    assertEquals(Path("source.bin"), sourceHandle.readLink(Path("source-link")))
+
+                    sourceHandle.createHardLink(
+                        name = Path("source-hard.bin"),
+                        existingDirectory = sourceHandle,
+                        existingName = Path("source.bin"),
+                    )
+
+                    sourceHandle.move(
+                        name = Path("source.bin"),
+                        targetDirectory = targetHandle,
+                        targetName = Path("moved.bin"),
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+
+                    sourceHandle.delete(Path("source-link"))
+                }
+            }
+
+            assertFalse(Filesystem.exists(childOf(renamedSourceDir, "source.bin")))
+            assertFalse(Filesystem.exists(childOf(renamedSourceDir, "source-link")))
+            assertTrue(Filesystem.exists(childOf(renamedSourceDir, "source-hard.bin")))
+            assertEquals("original", Filesystem.readAllBytes(childOf(renamedSourceDir, "source-hard.bin")).decodeToString())
+            assertEquals("original", Filesystem.readAllBytes(childOf(renamedTargetDir, "moved.bin")).decodeToString())
+            assertEquals("replacement-source", Filesystem.readAllBytes(replacementSourceFile).decodeToString())
+            assertEquals("replacement-target", Filesystem.readAllBytes(replacementTargetFile).decodeToString())
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun posixOpenPathsSetCloseOnExecOnReturnedDescriptors() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-cloexec-")
         try {

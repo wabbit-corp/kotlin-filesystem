@@ -6,13 +6,18 @@ import one.wabbit.filesystem.apple_copyfile.kotlin_filesystem_apple_fcopyfile_cl
 import one.wabbit.filesystem.apple_copyfile.kotlin_filesystem_apple_fcopyfile_data
 import one.wabbit.filesystem.apple_timestamps.kotlin_filesystem_apple_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
+import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace_at
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.set
 import kotlinx.io.files.Path
 import kotlin.time.Instant
 import platform.posix.AT_FDCWD
@@ -52,6 +57,7 @@ internal actual object PlatformFilesystem {
             copyTimestamps = ::appleCopyTimestamps,
             copyTimestampsToHandle = ::appleCopyTimestampsToHandle,
             moveNoReplace = ::appleMoveNoReplace,
+            moveNoReplaceRelative = ::appleMoveNoReplaceRelative,
             preallocate = ::applePreallocate,
             punchHole = ::applePunchHole,
         )
@@ -534,6 +540,42 @@ private fun appleMoveNoReplace(
     if (kotlin_filesystem_apple_move_noreplace(source.toString(), target.toString()) != 0) {
         throw errnoException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
     }
+}
+
+private fun appleMoveNoReplaceRelative(
+    sourceDirectoryFd: Int,
+    sourceName: PosixRawName,
+    sourcePath: Path,
+    targetDirectoryFd: Int,
+    targetName: PosixRawName,
+    targetPath: Path,
+    atomic: Boolean,
+) {
+    val rc =
+        memScoped {
+            val rawSource = sourceName.rawBytes().toCString(this)
+            val rawTarget = targetName.rawBytes().toCString(this)
+            retryPosixIntCall {
+                kotlin_filesystem_apple_move_noreplace_at(
+                    sourceDirectoryFd,
+                    rawSource.reinterpret(),
+                    targetDirectoryFd,
+                    rawTarget.reinterpret(),
+                )
+            }
+        }
+    if (rc != 0) {
+        throw errnoException(if (atomic) "rename-atomic" else "rename", sourcePath, errno, targetPath = targetPath)
+    }
+}
+
+private fun ByteArray.toCString(scope: kotlinx.cinterop.MemScope): CPointer<ByteVar> {
+    val cString = scope.allocArray<ByteVar>(size + 1)
+    for (index in indices) {
+        cString[index] = this[index]
+    }
+    cString[size] = 0
+    return cString
 }
 
 private fun applePreallocate(

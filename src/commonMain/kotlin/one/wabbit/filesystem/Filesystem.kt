@@ -1760,6 +1760,33 @@ interface DirectoryHandle {
 
     fun createDirectory(name: Path)
 
+    fun delete(
+        name: Path,
+        ignoreMissing: Boolean = false,
+    )
+
+    fun move(
+        name: Path,
+        targetDirectory: DirectoryHandle,
+        targetName: Path,
+        replaceExisting: Boolean = false,
+        atomic: Boolean = false,
+    )
+
+    fun createHardLink(
+        name: Path,
+        existingDirectory: DirectoryHandle,
+        existingName: Path,
+    )
+
+    fun createSymbolicLink(
+        name: Path,
+        target: Path,
+        targetIsDirectory: Boolean? = null,
+    )
+
+    fun readLink(name: Path): Path
+
     fun sync()
 
     fun close()

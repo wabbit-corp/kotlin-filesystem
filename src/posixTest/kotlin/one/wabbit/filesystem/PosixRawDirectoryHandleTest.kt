@@ -14,6 +14,7 @@ import kotlin.native.Platform
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
@@ -135,6 +136,55 @@ class PosixRawDirectoryHandleTest {
                     assertNull(readBack.utf8OrNull())
                 } else {
                     assertNotNull(readBack.utf8OrNull())
+                }
+            }
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
+    fun rawDirectoryHandleSupportsRelativeDeleteMoveAndLinkOps() {
+        val tempDir = Filesystem.createTempDirectory(prefix = "kotlin-filesystem-posix-raw-relative-", suffix = "")
+        try {
+            Filesystem.openPosixRawDirectory(tempDir).use { sourceDirectory ->
+                val targetDirPath = Filesystem.createTempDirectory(tempDir, prefix = "target-", suffix = "")
+                Filesystem.openPosixRawDirectory(PosixRawPath.utf8(targetDirPath.toString())).use { targetDirectory ->
+                    val rawName = testRawName()
+                    val hardLinkName = PosixRawName.utf8("hard-link.bin")
+                    val symlinkName = testRawLinkName()
+                    val movedName = PosixRawName.utf8("moved.bin")
+                    val payload = "raw-relative-entry".encodeToByteArray()
+                    val rawTarget = testRawLinkTarget()
+
+                    sourceDirectory.openReadWrite(rawName, create = true).use { handle ->
+                        handle.writeFullyAt(0L, payload)
+                        handle.truncate(payload.size.toLong())
+                    }
+
+                    sourceDirectory.createSymbolicLink(symlinkName, rawTarget)
+                    assertEquals(rawTarget, sourceDirectory.readRawLink(symlinkName))
+
+                    sourceDirectory.createHardLink(
+                        name = hardLinkName,
+                        existingDirectory = sourceDirectory,
+                        existingName = rawName,
+                    )
+
+                    sourceDirectory.move(
+                        name = rawName,
+                        targetDirectory = targetDirectory,
+                        targetName = movedName,
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+
+                    sourceDirectory.delete(symlinkName)
+
+                    assertFalse(sourceDirectory.exists(rawName))
+                    assertFalse(sourceDirectory.exists(symlinkName))
+                    assertTrue(sourceDirectory.exists(hardLinkName))
+                    assertTrue(targetDirectory.exists(movedName))
                 }
             }
         } finally {

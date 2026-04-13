@@ -2,4 +2,4 @@ headers = linux_move_noreplace_wrapper.h
 headerFilter = linux_move_noreplace_wrapper.h
 package = one.wabbit.filesystem.move_noreplace
 compilerOpts = -D_GNU_SOURCE
-staticFunctions = kotlin_filesystem_linux_move_noreplace
+staticFunctions = kotlin_filesystem_linux_move_noreplace kotlin_filesystem_linux_move_noreplace_at

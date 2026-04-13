@@ -7,9 +7,12 @@ import one.wabbit.filesystem.linux_fastcopy.kotlin_filesystem_linux_copy_file_ra
 import one.wabbit.filesystem.linux_fastcopy.kotlin_filesystem_linux_sendfile
 import one.wabbit.filesystem.linux_timestamps.kotlin_filesystem_linux_utimensat_set
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace
+import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_linux_move_noreplace_at
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_empty_path
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_follow
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.ULongVar
 import kotlinx.cinterop.alloc
@@ -87,6 +90,7 @@ internal actual object PlatformFilesystem {
             copyTimestamps = ::linuxCopyTimestamps,
             copyTimestampsToHandle = ::linuxCopyTimestampsToHandle,
             moveNoReplace = ::linuxMoveNoReplace,
+            moveNoReplaceRelative = ::linuxMoveNoReplaceRelative,
             preallocate = ::linuxPreallocate,
             punchHole = ::linuxPunchHole,
         )
@@ -152,6 +156,7 @@ internal actual object PlatformFilesystem {
                 metadataFromStat = ::linuxMetadata,
                 dataSync = ::linuxDataSync,
                 fullSync = ::linuxFullSync,
+                moveNoReplaceRelative = ::linuxMoveNoReplaceRelative,
                 preallocate = ::linuxPreallocate,
                 punchHole = ::linuxPunchHole,
             )
@@ -959,6 +964,42 @@ private fun linuxMoveNoReplace(
     if (kotlin_filesystem_linux_move_noreplace(source.toString(), target.toString()) != 0) {
         throw errnoException(if (atomic) "rename-atomic" else "rename", source, targetPath = target)
     }
+}
+
+private fun linuxMoveNoReplaceRelative(
+    sourceDirectoryFd: Int,
+    sourceName: PosixRawName,
+    sourcePath: Path,
+    targetDirectoryFd: Int,
+    targetName: PosixRawName,
+    targetPath: Path,
+    atomic: Boolean,
+) {
+    val rc =
+        memScoped {
+            val rawSource = sourceName.rawBytes().toCString(this)
+            val rawTarget = targetName.rawBytes().toCString(this)
+            retryPosixIntCall {
+                kotlin_filesystem_linux_move_noreplace_at(
+                    sourceDirectoryFd,
+                    rawSource.reinterpret(),
+                    targetDirectoryFd,
+                    rawTarget.reinterpret(),
+                )
+            }
+        }
+    if (rc != 0) {
+        throw errnoException(if (atomic) "rename-atomic" else "rename", sourcePath, errno, targetPath = targetPath)
+    }
+}
+
+private fun ByteArray.toCString(scope: kotlinx.cinterop.MemScope): CPointer<ByteVar> {
+    val cString = scope.allocArray<ByteVar>(size + 1)
+    for (index in indices) {
+        cString[index] = this[index]
+    }
+    cString[size] = 0
+    return cString
 }
 
 private fun linuxPreallocate(

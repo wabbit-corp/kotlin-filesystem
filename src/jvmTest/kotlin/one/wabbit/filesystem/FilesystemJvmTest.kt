@@ -16,6 +16,7 @@ import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
@@ -1703,6 +1704,164 @@ class FilesystemJvmTest {
             }
         } finally {
             tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun verifiedPathFallbackDirectoryHandleSupportsRelativeDeleteMoveAndLinkOps() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-dir-handle-relative-ops-")
+        try {
+            val sourceDir = tempDir.resolve("source")
+            val targetDir = tempDir.resolve("target")
+            Files.createDirectories(sourceDir)
+            Files.createDirectories(targetDir)
+            Files.writeString(sourceDir.resolve("source.bin"), "original")
+
+            val delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux"))
+            val sourcePath = Path(sourceDir.toString())
+            val targetPath = Path(targetDir.toString())
+            val sourceHandle =
+                JvmDirectoryHandle(
+                    path = sourcePath,
+                    delegate = delegate,
+                    secureStream = null,
+                    anchorFollowSymlinks = true,
+                    openedMetadata = delegate.stat(sourcePath, followSymlinks = true),
+                )
+            val targetHandle =
+                JvmDirectoryHandle(
+                    path = targetPath,
+                    delegate = delegate,
+                    secureStream = null,
+                    anchorFollowSymlinks = true,
+                    openedMetadata = delegate.stat(targetPath, followSymlinks = true),
+                )
+
+            sourceHandle.use { sourceDirectory ->
+                targetHandle.use { targetDirectory ->
+                    sourceDirectory.createHardLink(
+                        name = Path("source-hard.bin"),
+                        existingDirectory = sourceDirectory,
+                        existingName = Path("source.bin"),
+                    )
+
+                    sourceDirectory.move(
+                        name = Path("source.bin"),
+                        targetDirectory = targetDirectory,
+                        targetName = Path("moved.bin"),
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+
+                    try {
+                        sourceDirectory.createSymbolicLink(Path("source-link"), Path("../target/moved.bin"))
+                        assertEquals(Path("../target/moved.bin"), sourceDirectory.readLink(Path("source-link")))
+                        sourceDirectory.delete(Path("source-link"))
+                        assertFalse(Files.exists(sourceDir.resolve("source-link")))
+                    } catch (_: FilesystemException) {
+                    }
+                }
+            }
+
+            assertFalse(Files.exists(sourceDir.resolve("source.bin")))
+            assertTrue(Files.exists(sourceDir.resolve("source-hard.bin")))
+            assertEquals("original", Files.readString(sourceDir.resolve("source-hard.bin")))
+            assertEquals("original", Files.readString(targetDir.resolve("moved.bin")))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun secureDirectoryHandleDeleteAndMoveUseSecureStream() {
+        val sourceStream =
+            TrackingSecureDirectoryStream(
+                entryAttributes =
+                    mapOf(
+                        "child.bin" to testJvmBasicAttributes(isRegularFile = true),
+                        "nested" to testJvmBasicAttributes(isDirectory = true),
+                    ),
+            )
+        val targetStream = TrackingSecureDirectoryStream()
+        val sourceHandle =
+            JvmDirectoryHandle(
+                path = Path("/virtual/source"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = sourceStream,
+            )
+        val targetHandle =
+            JvmDirectoryHandle(
+                path = Path("/virtual/target"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = targetStream,
+            )
+
+        sourceHandle.use {
+            targetHandle.use { target ->
+                it.delete(Path("child.bin"))
+                it.delete(Path("nested"))
+                it.move(
+                    name = Path("child.bin"),
+                    targetDirectory = target,
+                    targetName = Path("moved.bin"),
+                    replaceExisting = true,
+                    atomic = false,
+                )
+            }
+        }
+
+        assertEquals(listOf("child.bin"), sourceStream.deletedFiles)
+        assertEquals(listOf("nested"), sourceStream.deletedDirectories)
+        assertEquals(listOf("child.bin->moved.bin"), sourceStream.moves)
+    }
+
+    @Test
+    fun secureDirectoryHandleRelativeLinkOpsAreUnsupported() {
+        val secureStream =
+            TrackingSecureDirectoryStream(
+                entryAttributes =
+                    mapOf(
+                        "source-link" to testJvmBasicAttributes(isSymbolicLink = true),
+                    ),
+            )
+        val handle =
+            JvmDirectoryHandle(
+                path = Path("/virtual/source"),
+                delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities(osName = "Linux")),
+                secureStream = secureStream,
+            )
+
+        handle.use {
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                assertFailsWith<FilesystemException> {
+                    it.createSymbolicLink(Path("source-link"), Path("target.bin"))
+                }.code,
+            )
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                assertFailsWith<FilesystemException> {
+                    it.readLink(Path("source-link"))
+                }.code,
+            )
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                assertFailsWith<FilesystemException> {
+                    it.createHardLink(Path("source-hard.bin"), it, Path("source.bin"))
+                }.code,
+            )
+            assertEquals(
+                FilesystemErrorCode.UNSUPPORTED,
+                assertFailsWith<FilesystemException> {
+                    it.move(
+                        name = Path("source.bin"),
+                        targetDirectory = it,
+                        targetName = Path("moved.bin"),
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+                }.code,
+            )
         }
     }
 
@@ -5687,12 +5846,19 @@ private class OneShotDirectoryStream(
 private class TrackingSecureDirectoryStream(
     private val listEntries: List<java.nio.file.Path> = emptyList(),
     private val byteChannelFactory: (() -> SeekableByteChannel)? = null,
+    private val entryAttributes: Map<String, BasicFileAttributes> = emptyMap(),
 ) : SecureDirectoryStream<java.nio.file.Path> {
     var iteratorCalls: Int = 0
         private set
 
     var listingOpenCount: Int = 0
         private set
+
+    val deletedFiles: MutableList<String> = mutableListOf()
+
+    val deletedDirectories: MutableList<String> = mutableListOf()
+
+    val moves: MutableList<String> = mutableListOf()
 
     var closed: Boolean = false
         private set
@@ -5723,15 +5889,21 @@ private class TrackingSecureDirectoryStream(
         vararg attrs: FileAttribute<*>,
     ): SeekableByteChannel = byteChannelFactory?.invoke() ?: throw UnsupportedOperationException()
 
-    override fun deleteFile(path: java.nio.file.Path) = throw UnsupportedOperationException()
+    override fun deleteFile(path: java.nio.file.Path) {
+        deletedFiles += path.toString()
+    }
 
-    override fun deleteDirectory(path: java.nio.file.Path) = throw UnsupportedOperationException()
+    override fun deleteDirectory(path: java.nio.file.Path) {
+        deletedDirectories += path.toString()
+    }
 
     override fun move(
         srcpath: java.nio.file.Path,
         targetdir: SecureDirectoryStream<java.nio.file.Path>,
         targetpath: java.nio.file.Path,
-    ) = throw UnsupportedOperationException()
+    ) {
+        moves += "${srcpath}->${targetpath}"
+    }
 
     override fun <V : FileAttributeView?> getFileAttributeView(type: Class<V>): V? = null
 
@@ -5739,7 +5911,24 @@ private class TrackingSecureDirectoryStream(
         path: java.nio.file.Path,
         type: Class<V>,
         vararg options: LinkOption,
-    ): V? = null
+    ): V? {
+        if (type == BasicFileAttributeView::class.java) {
+            val attributes = entryAttributes[path.toString()] ?: return null
+            @Suppress("UNCHECKED_CAST")
+            return object : BasicFileAttributeView {
+                override fun name(): String = "basic"
+
+                override fun readAttributes(): BasicFileAttributes = attributes
+
+                override fun setTimes(
+                    lastModifiedTime: FileTime?,
+                    lastAccessTime: FileTime?,
+                    createTime: FileTime?,
+                ) = throw UnsupportedOperationException()
+            } as V
+        }
+        return null
+    }
 }
 
 private class ListingSecureDirectoryStream(
@@ -5815,6 +6004,31 @@ private data class AncestorSymlinkFixture(
     val realFileNio: java.nio.file.Path,
     val symlinkComponent: Path,
 )
+
+private fun testJvmBasicAttributes(
+    isRegularFile: Boolean = false,
+    isDirectory: Boolean = false,
+    isSymbolicLink: Boolean = false,
+): BasicFileAttributes =
+    object : BasicFileAttributes {
+        override fun lastModifiedTime(): FileTime = FileTime.fromMillis(0L)
+
+        override fun lastAccessTime(): FileTime = FileTime.fromMillis(0L)
+
+        override fun creationTime(): FileTime = FileTime.fromMillis(0L)
+
+        override fun isRegularFile(): Boolean = isRegularFile
+
+        override fun isDirectory(): Boolean = isDirectory
+
+        override fun isSymbolicLink(): Boolean = isSymbolicLink
+
+        override fun isOther(): Boolean = !isRegularFile && !isDirectory && !isSymbolicLink
+
+        override fun size(): Long = 0L
+
+        override fun fileKey(): Any? = null
+    }
 
 private inline fun withAncestorSymlinkFixture(
     prefix: String,

@@ -5,9 +5,8 @@
 #define _GNU_SOURCE
 #endif
 
-#include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
+#include <stdint.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -17,6 +16,22 @@
 
 static inline int kotlin_filesystem_linux_move_noreplace(const char *source, const char *target) {
     return (int)syscall(SYS_renameat2, AT_FDCWD, source, AT_FDCWD, target, RENAME_NOREPLACE);
+}
+
+static inline int kotlin_filesystem_linux_move_noreplace_at(
+    int source_dirfd,
+    const uint8_t *source,
+    int target_dirfd,
+    const uint8_t *target
+) {
+    return (int)syscall(
+        SYS_renameat2,
+        source_dirfd,
+        (const char *)source,
+        target_dirfd,
+        (const char *)target,
+        RENAME_NOREPLACE
+    );
 }
 
 #endif

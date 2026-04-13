@@ -982,6 +982,131 @@ internal class JvmDirectoryHandle(
         }
     }
 
+    override fun delete(
+        name: Path,
+        ignoreMissing: Boolean,
+    ) {
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        val secure = secureStream
+        if (secure != null) {
+            try {
+                val metadata = stat(name, SymlinkPolicy.NoFollowFinal)
+                if (!metadata.exists) {
+                    if (ignoreMissing) {
+                        return
+                    }
+                    throw FilesystemException(
+                        "Path does not exist: $childPath",
+                        path = childPath,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = "delete",
+                    )
+                }
+                if (metadata.isDirectory) {
+                    secure.deleteDirectory(nioRelativeDirectoryEntry(name))
+                } else {
+                    secure.deleteFile(nioRelativeDirectoryEntry(name))
+                }
+                return
+            } catch (e: Exception) {
+                if (ignoreMissing && isMissingStatException(e)) {
+                    return
+                }
+                if (e is FilesystemException) {
+                    throw e
+                }
+                throw jvmFilesystemException("delete", childPath, e)
+            }
+        }
+
+        ensurePathFallbackStillMatches("delete")
+        delegate.deleteLeaf(childPath, ignoreMissing)
+    }
+
+    override fun move(
+        name: Path,
+        targetDirectory: DirectoryHandle,
+        targetName: Path,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        checkOpen()
+        val sourcePath = directoryEntryPath(path, name)
+        val targetHandle = requireJvmDirectoryHandle(targetDirectory, sourcePath, "rename")
+        targetHandle.checkOpen()
+        val targetPath = directoryEntryPath(targetHandle.path, targetName)
+        val operation = if (atomic) "rename-atomic" else "rename"
+
+        val secure = secureStream
+        val targetSecure = targetHandle.secureStream
+        if (secure != null || targetSecure != null) {
+            if (secure == null || targetSecure == null || !replaceExisting) {
+                throw unsupportedJvmAnchoredDirectoryOperation(sourcePath, operation)
+            }
+            try {
+                secure.move(
+                    nioRelativeDirectoryEntry(name),
+                    targetSecure,
+                    nioRelativeDirectoryEntry(targetName),
+                )
+                return
+            } catch (e: Exception) {
+                if (e is FilesystemException) {
+                    throw e
+                }
+                throw jvmFilesystemException(operation, sourcePath, e, targetPath = targetPath)
+            }
+        }
+
+        ensurePathFallbackStillMatches(operation)
+        targetHandle.ensurePathFallbackStillMatches(operation)
+        delegate.move(sourcePath, targetPath, replaceExisting, atomic)
+    }
+
+    override fun createHardLink(
+        name: Path,
+        existingDirectory: DirectoryHandle,
+        existingName: Path,
+    ) {
+        checkOpen()
+        val linkPath = directoryEntryPath(path, name)
+        if (secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, "hardlink")
+        }
+        val existingHandle = requireJvmDirectoryHandle(existingDirectory, linkPath, "hardlink")
+        if (existingHandle.secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(directoryEntryPath(existingHandle.path, existingName), "hardlink")
+        }
+        ensurePathFallbackStillMatches("hardlink")
+        existingHandle.ensurePathFallbackStillMatches("hardlink")
+        delegate.createHardLink(linkPath, directoryEntryPath(existingHandle.path, existingName))
+    }
+
+    override fun createSymbolicLink(
+        name: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        checkOpen()
+        val linkPath = directoryEntryPath(path, name)
+        if (secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, "symlink")
+        }
+        ensurePathFallbackStillMatches("symlink")
+        delegate.createSymbolicLink(linkPath, target, targetIsDirectory)
+    }
+
+    override fun readLink(name: Path): Path {
+        checkOpen()
+        val childPath = directoryEntryPath(path, name)
+        if (secureStream != null) {
+            throw unsupportedJvmAnchoredDirectoryOperation(childPath, "readlink")
+        }
+        ensurePathFallbackStillMatches("readlink")
+        return delegate.readLink(childPath)
+    }
+
     override fun sync() {
         checkOpen()
         ensurePathFallbackStillMatches("fsync-directory")
@@ -2313,6 +2438,19 @@ private fun unsupportedJvmAnchoredDirectoryOperation(
         operation = operation,
         cause = cause,
     )
+
+private fun requireJvmDirectoryHandle(
+    handle: DirectoryHandle,
+    path: Path,
+    operation: String,
+): JvmDirectoryHandle =
+    handle as? JvmDirectoryHandle
+        ?: throw FilesystemException(
+            "Directory handle is not backed by this JVM filesystem implementation: ${handle.path}",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
 
 private fun tryReadJvmOpenMetadata(path: Path): FileMetadata? =
     try {

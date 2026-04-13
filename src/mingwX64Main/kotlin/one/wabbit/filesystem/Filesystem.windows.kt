@@ -1153,6 +1153,68 @@ private class WindowsDirectoryHandle(
         PlatformFilesystem.createDirectory(directoryEntryPath(path, name), CreationAttributes.NONE)
     }
 
+    override fun delete(
+        name: Path,
+        ignoreMissing: Boolean,
+    ) {
+        checkOpen()
+        ensurePathFallbackStillMatches("delete")
+        PlatformFilesystem.deleteLeaf(directoryEntryPath(path, name), ignoreMissing)
+    }
+
+    override fun move(
+        name: Path,
+        targetDirectory: DirectoryHandle,
+        targetName: Path,
+        replaceExisting: Boolean,
+        atomic: Boolean,
+    ) {
+        checkOpen()
+        val targetHandle = requireWindowsDirectoryHandle(targetDirectory, path, if (atomic) "rename-atomic" else "rename")
+        targetHandle.checkOpen()
+        val operation = if (atomic) "rename-atomic" else "rename"
+        ensurePathFallbackStillMatches(operation)
+        targetHandle.ensurePathFallbackStillMatches(operation)
+        PlatformFilesystem.move(
+            directoryEntryPath(path, name),
+            directoryEntryPath(targetHandle.path, targetName),
+            replaceExisting,
+            atomic,
+        )
+    }
+
+    override fun createHardLink(
+        name: Path,
+        existingDirectory: DirectoryHandle,
+        existingName: Path,
+    ) {
+        checkOpen()
+        ensurePathFallbackStillMatches("hardlink")
+        val existingHandle = requireWindowsDirectoryHandle(existingDirectory, path, "hardlink")
+        existingHandle.checkOpen()
+        existingHandle.ensurePathFallbackStillMatches("hardlink")
+        PlatformFilesystem.createHardLink(
+            directoryEntryPath(path, name),
+            directoryEntryPath(existingHandle.path, existingName),
+        )
+    }
+
+    override fun createSymbolicLink(
+        name: Path,
+        target: Path,
+        targetIsDirectory: Boolean?,
+    ) {
+        checkOpen()
+        ensurePathFallbackStillMatches("symlink")
+        PlatformFilesystem.createSymbolicLink(directoryEntryPath(path, name), target, targetIsDirectory)
+    }
+
+    override fun readLink(name: Path): Path {
+        checkOpen()
+        ensurePathFallbackStillMatches("readlink")
+        return PlatformFilesystem.readLink(directoryEntryPath(path, name))
+    }
+
     override fun sync() {
         checkOpen()
         ensurePathFallbackStillMatches("fsync-directory")
@@ -1183,6 +1245,19 @@ private class WindowsDirectoryHandle(
         }
     }
 }
+
+private fun requireWindowsDirectoryHandle(
+    handle: DirectoryHandle,
+    path: Path,
+    operation: String,
+): WindowsDirectoryHandle =
+    handle as? WindowsDirectoryHandle
+        ?: throw FilesystemException(
+            "Directory handle is not backed by the native Windows filesystem implementation: ${handle.path}",
+            path = path,
+            code = FilesystemErrorCode.UNSUPPORTED,
+            operation = operation,
+        )
 
 private fun importWindowsReadableHandle(
     path: Path,

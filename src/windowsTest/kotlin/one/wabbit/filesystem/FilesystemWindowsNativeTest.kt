@@ -520,6 +520,53 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun verifiedPathFallbackDirectoryHandleSupportsRelativeDeleteMoveAndLinkOps() {
+        val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-dir-relative-ops-")
+        try {
+            val sourceDir = childOf(tempDir, "source")
+            val targetDir = childOf(tempDir, "target")
+            val sourceFile = childOf(sourceDir, "source.bin")
+            val movedFile = childOf(targetDir, "moved.bin")
+            val hardLink = childOf(sourceDir, "source-hard.bin")
+            val symlink = childOf(sourceDir, "source-link")
+            Filesystem.createDirectories(sourceDir)
+            Filesystem.createDirectories(targetDir)
+            Filesystem.atomicReplaceBytes(sourceFile, "original".encodeToByteArray())
+
+            Filesystem.openDirectory(sourceDir).use { sourceHandle ->
+                Filesystem.openDirectory(targetDir).use { targetHandle ->
+                    sourceHandle.createHardLink(
+                        name = Path("source-hard.bin"),
+                        existingDirectory = sourceHandle,
+                        existingName = Path("source.bin"),
+                    )
+
+                    sourceHandle.move(
+                        name = Path("source.bin"),
+                        targetDirectory = targetHandle,
+                        targetName = Path("moved.bin"),
+                        replaceExisting = false,
+                        atomic = false,
+                    )
+
+                    if (createWindowsFileSymlink(symlink, movedFile)) {
+                        assertEquals(Path(movedFile.toString()), sourceHandle.readLink(Path("source-link")))
+                        sourceHandle.delete(Path("source-link"))
+                        assertFalse(Filesystem.exists(symlink))
+                    }
+                }
+            }
+
+            assertFalse(Filesystem.exists(sourceFile))
+            assertTrue(Filesystem.exists(hardLink))
+            assertEquals("original", Filesystem.readAllBytes(hardLink).decodeToString())
+            assertEquals("original", Filesystem.readAllBytes(movedFile).decodeToString())
+        } finally {
+            Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
+        }
+    }
+
+    @Test
     fun openAtomicAppendReportsItsOwnOperationForDirectoryFailures() {
         val tempDir = createWindowsTempDirectory("kotlin-filesystem-win-native-atomic-append-dir-")
         try {
