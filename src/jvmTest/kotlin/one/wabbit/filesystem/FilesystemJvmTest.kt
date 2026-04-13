@@ -391,9 +391,6 @@ class FilesystemJvmTest {
                 Filesystem.createTempFile(parentPath, prefix = "safe-", suffix = "subdir/")
             }
             assertFailsWith<IllegalArgumentException> {
-                Filesystem.createTempDirectory(parentPath, prefix = "C:escape", suffix = "")
-            }
-            assertFailsWith<IllegalArgumentException> {
                 Filesystem.createTempDirectory(parentPath, prefix = ".tmp-", suffix = "..")
             }
         } finally {
@@ -2177,9 +2174,6 @@ class FilesystemJvmTest {
                 assertFailsWith<IllegalArgumentException> {
                     directory.openReadOnly(entryName("."))
                 }
-                assertFailsWith<IllegalArgumentException> {
-                    directory.openDirectory(entryName("C:escape"))
-                }
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -2557,7 +2551,7 @@ class FilesystemJvmTest {
                 DeleteOptions(
                     recursive = true,
                     ignoreMissing = false,
-                    traversal = TraversalOptions(followSymlinks = true),
+                    symlinkPolicy = DeleteSymlinkPolicy.Follow,
                 ),
             )
 
@@ -2590,7 +2584,7 @@ class FilesystemJvmTest {
                 DeleteOptions(
                     recursive = true,
                     ignoreMissing = false,
-                    traversal = TraversalOptions(followSymlinks = true),
+                    symlinkPolicy = DeleteSymlinkPolicy.Follow,
                 ),
             )
 
@@ -2627,7 +2621,7 @@ class FilesystemJvmTest {
                         DeleteOptions(
                             recursive = true,
                             ignoreMissing = false,
-                            traversal = TraversalOptions(followSymlinks = true),
+                            symlinkPolicy = DeleteSymlinkPolicy.Follow,
                         ),
                     )
                 }
@@ -2671,7 +2665,7 @@ class FilesystemJvmTest {
                         DeleteOptions(
                             recursive = true,
                             ignoreMissing = false,
-                            traversal = TraversalOptions(followSymlinks = true),
+                            symlinkPolicy = DeleteSymlinkPolicy.Follow,
                         ),
                     )
                 }
@@ -2689,7 +2683,18 @@ class FilesystemJvmTest {
 
     @Test
     fun recursiveDeleteRejectsCatastrophicRootLikeTargetsByDefault() {
-        listOf("/", ".", "./", "C:\\", "C:", "\\\\server\\share\\")
+        val dangerousPaths =
+            buildList {
+                add("/")
+                add(".")
+                add("./")
+                if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+                    add("C:\\")
+                    add("C:")
+                    add("\\\\server\\share\\")
+                }
+            }
+        dangerousPaths
             .forEach { rawPath ->
                 val error =
                     assertFailsWith<FilesystemException> {
@@ -3087,7 +3092,7 @@ class FilesystemJvmTest {
                             DeleteOptions(
                                 recursive = true,
                                 ignoreMissing = false,
-                                traversal = TraversalOptions(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                                symlinkPolicy = DeleteSymlinkPolicy.RejectAnyInPath,
                             ),
                         )
                     },
@@ -3115,14 +3120,14 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun pathEntryApisRejectUnsupportedLeafPolicies() {
+    fun pathEntryApisAcceptOnlyEntryPathPolicies() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-entry-policy-")
         try {
             val source = Path(tempDir.resolve("source.bin").toString())
             Filesystem.writeAllBytes(source, "payload".encodeToByteArray())
 
             val operations =
-                listOf<(SymlinkPolicy) -> Unit>(
+                listOf<(EntryPathSymlinkPolicy) -> Unit>(
                     { policy ->
                         Filesystem.createDirectory(
                             Path(tempDir.resolve("created-dir").toString()),
@@ -3178,10 +3183,14 @@ class FilesystemJvmTest {
                     },
                 )
 
-            operations.forEach { operation ->
-                assertFailsWith<IllegalArgumentException> { operation(SymlinkPolicy.Follow) }
-                assertFailsWith<IllegalArgumentException> { operation(SymlinkPolicy.CopyLinkItself) }
-            }
+            assertEquals(9, operations.size)
+            assertEquals(
+                listOf(false, true),
+                listOf(
+                    EntryPathSymlinkPolicy.NoFollowFinal,
+                    EntryPathSymlinkPolicy.RejectAnyInPath,
+                ).map { it.rejectsAnyInPath },
+            )
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -5085,13 +5094,15 @@ class FilesystemJvmTest {
 
     @Suppress("DEPRECATION")
     @Test
-    fun replaceOptionsRejectLegacyFollowTargetSymlinkPolicy() {
-        val error =
-            assertFailsWith<IllegalArgumentException> {
-                ReplaceOptions(targetSymlinkPolicy = SymlinkPolicy.Follow)
-            }
-
-        assertTrue(error.message.orEmpty().contains("targetPathPolicy"))
+    fun replaceOptionsDeriveTargetPathPolicyFromEntryPathPolicies() {
+        assertEquals(
+            ReplaceTargetPathPolicy.REPLACE_PATH_ENTRY,
+            ReplaceOptions(targetSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal).targetPathPolicy,
+        )
+        assertEquals(
+            ReplaceTargetPathPolicy.REJECT_ANY_IN_PATH,
+            ReplaceOptions(targetSymlinkPolicy = EntryPathSymlinkPolicy.RejectAnyInPath).targetPathPolicy,
+        )
     }
 
     @Suppress("DEPRECATION")

@@ -887,9 +887,8 @@ internal class JvmDirectoryHandle(
 
     override fun stat(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileMetadata {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("stat")
         val childPath = directoryEntryPath(path, name)
@@ -922,7 +921,7 @@ internal class JvmDirectoryHandle(
 
     override fun openReadOnly(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle = openRelative(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
     override fun openReadWrite(
@@ -930,7 +929,7 @@ internal class JvmDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileHandle =
         openRelative(
             name,
@@ -947,7 +946,7 @@ internal class JvmDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): WritableFileHandle =
         openRelative(
             name,
@@ -961,9 +960,8 @@ internal class JvmDirectoryHandle(
 
     override fun openDirectory(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): DirectoryHandle {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("open-directory")
         val childPath = directoryEntryPath(path, name)
@@ -1140,7 +1138,6 @@ internal class JvmDirectoryHandle(
         name: EntryName,
         options: OpenOptions,
     ): FileHandle {
-        requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("open")
         val childPath = directoryEntryPath(path, name)

@@ -441,22 +441,22 @@ interface PosixRawDirectoryHandle {
 
     fun stat(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): PosixRawFileMetadata
 
     fun statResult(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): PosixRawStatResult = stat(name, symlinkPolicy).toStatResult()
 
     fun exists(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): Boolean = statResult(name, symlinkPolicy).exists
 
     fun openReadOnly(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): PosixRawReadableFileHandle
 
     fun openReadWrite(
@@ -464,7 +464,7 @@ interface PosixRawDirectoryHandle {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): PosixRawFileHandle
 
     fun openWriteOnly(
@@ -472,12 +472,12 @@ interface PosixRawDirectoryHandle {
         create: Boolean = false,
         createNew: Boolean = false,
         truncateExisting: Boolean = false,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.Follow,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): PosixRawWritableFileHandle
 
     fun openDirectory(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy = SymlinkPolicy.NoFollowFinal,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): PosixRawDirectoryHandle
 
     fun createDirectory(name: PosixRawName)
@@ -1796,14 +1796,13 @@ internal class PosixDirectoryHandle(
 
     override fun stat(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileMetadata = stat(posixRawNameOf(name), symlinkPolicy).toDisplayMetadata()
 
     override fun stat(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): PosixRawFileMetadata {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
         return memScoped {
@@ -1824,12 +1823,12 @@ internal class PosixDirectoryHandle(
 
     override fun openReadOnly(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle = openReadOnly(posixRawNameOf(name), symlinkPolicy)
 
     override fun openReadOnly(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): PosixRawReadableFileHandle = openRelativeRaw(name, OpenOptions.readOnly(symlinkPolicy = symlinkPolicy))
 
     override fun openReadWrite(
@@ -1837,7 +1836,7 @@ internal class PosixDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileHandle = openReadWrite(posixRawNameOf(name), create, createNew, truncateExisting, symlinkPolicy)
 
     override fun openReadWrite(
@@ -1845,7 +1844,7 @@ internal class PosixDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): PosixRawFileHandle =
         openRelativeRaw(
             name,
@@ -1862,7 +1861,7 @@ internal class PosixDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): WritableFileHandle = openWriteOnly(posixRawNameOf(name), create, createNew, truncateExisting, symlinkPolicy)
 
     override fun openWriteOnly(
@@ -1870,7 +1869,7 @@ internal class PosixDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): PosixRawWritableFileHandle =
         openRelativeRaw(
             name,
@@ -1884,14 +1883,13 @@ internal class PosixDirectoryHandle(
 
     override fun openDirectory(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): DirectoryHandle = openDirectory(posixRawNameOf(name), symlinkPolicy).requirePosixDirectoryHandle()
 
     override fun openDirectory(
         name: PosixRawName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): PosixRawDirectoryHandle {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
         val flags = O_RDONLY or O_DIRECTORY or (if (!symlinkPolicy.followsFinalComponent) O_NOFOLLOW else 0)
@@ -2160,7 +2158,6 @@ internal class PosixDirectoryHandle(
         name: PosixRawName,
         options: OpenOptions,
     ): PosixRawFileHandle {
-        requireNoCopyLinkItself(options.symlinkPolicy, "DirectoryHandle.open.symlinkPolicy")
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
         val flags =

@@ -487,10 +487,7 @@ private fun linuxOpenAt2(
                 code = FilesystemErrorCode.INVALID_ARGUMENT,
                 operation = operation,
                 platformError =
-                    FilesystemPlatformError(
-                        domain = FilesystemPlatformErrorDomain.POSIX_ERRNO,
-                        rawCode = err.toLong(),
-                    ),
+                    FilesystemPlatformError.PosixErrno(err),
             )
         }
         throw errnoException(operation, path, err)

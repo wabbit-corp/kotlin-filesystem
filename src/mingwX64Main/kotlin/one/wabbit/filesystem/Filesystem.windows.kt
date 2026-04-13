@@ -1083,9 +1083,8 @@ private class WindowsDirectoryHandle(
 
     override fun stat(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileMetadata {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.stat.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("stat")
         return windowsStat(directoryEntryPath(path, name), symlinkPolicy.followsFinalComponent)
@@ -1093,7 +1092,7 @@ private class WindowsDirectoryHandle(
 
     override fun openReadOnly(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): ReadableFileHandle {
         checkOpen()
         ensurePathFallbackStillMatches("open")
@@ -1105,7 +1104,7 @@ private class WindowsDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): FileHandle {
         checkOpen()
         ensurePathFallbackStillMatches("open")
@@ -1125,7 +1124,7 @@ private class WindowsDirectoryHandle(
         create: Boolean,
         createNew: Boolean,
         truncateExisting: Boolean,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): WritableFileHandle {
         checkOpen()
         ensurePathFallbackStillMatches("open")
@@ -1142,9 +1141,8 @@ private class WindowsDirectoryHandle(
 
     override fun openDirectory(
         name: EntryName,
-        symlinkPolicy: SymlinkPolicy,
+        symlinkPolicy: LookupSymlinkPolicy,
     ): DirectoryHandle {
-        requireNoCopyLinkItself(symlinkPolicy, "DirectoryHandle.openDirectory.symlinkPolicy")
         checkOpen()
         ensurePathFallbackStillMatches("open-directory")
         return PlatformFilesystem.openDirectory(
