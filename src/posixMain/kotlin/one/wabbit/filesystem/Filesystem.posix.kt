@@ -724,9 +724,7 @@ fun FilesystemProvider.openPosixRawReadWrite(
     return platformOpenPosixRaw(
         path,
         OpenOptions.readWrite(
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
+            createDisposition = createDisposition(create, createNew, truncateExisting),
             followSymlinks = followSymlinks,
         ),
     )
@@ -742,9 +740,7 @@ fun Filesystem.openPosixRawReadWrite(
     platformOpenPosixRaw(
         path,
         OpenOptions.readWrite(
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
+            createDisposition = createDisposition(create, createNew, truncateExisting),
             followSymlinks = followSymlinks,
         ),
     )
@@ -760,9 +756,7 @@ fun FilesystemProvider.openPosixRawWriteOnly(
     return platformOpenPosixRaw(
         path,
         OpenOptions.writeOnly(
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
+            createDisposition = createDisposition(create, createNew, truncateExisting),
             followSymlinks = followSymlinks,
         ),
     ).also {
@@ -782,9 +776,7 @@ fun Filesystem.openPosixRawWriteOnly(
     platformOpenPosixRaw(
         path,
         OpenOptions.writeOnly(
-            create = create,
-            createNew = createNew,
-            truncateExisting = truncateExisting,
+            createDisposition = createDisposition(create, createNew, truncateExisting),
             followSymlinks = followSymlinks,
         ),
     )
@@ -996,14 +988,18 @@ internal class PosixFilesystemDelegate(
     ): FileHandle {
         val creationMode = posixCreationMode(path, options.creationAttributes, "open", DEFAULT_FILE_MODE)
         val flags =
-            (when {
-                options.read && options.write -> O_RDWR
-                options.write -> O_WRONLY
-                else -> O_RDONLY
+            (when (options.accessMode) {
+                AccessMode.READ_ONLY -> O_RDONLY
+                AccessMode.WRITE_ONLY -> O_WRONLY
+                AccessMode.READ_WRITE -> O_RDWR
             }) or
-                (if (options.create) O_CREAT else 0) or
-                (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
-                (if (options.truncateExisting) O_TRUNC else 0) or
+                (when (options.createDisposition) {
+                    CreateDisposition.OPEN_EXISTING -> 0
+                    CreateDisposition.OPEN_OR_CREATE -> O_CREAT
+                    CreateDisposition.CREATE_NEW -> O_CREAT or O_EXCL
+                    CreateDisposition.TRUNCATE_EXISTING -> O_TRUNC
+                    CreateDisposition.CREATE_OR_TRUNCATE -> O_CREAT or O_TRUNC
+                }) or
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
 
         val fd = openPosixDescriptorWithCloseOnExec(path, flags, operation = "open") { openFlags ->
@@ -1045,14 +1041,18 @@ internal class PosixFilesystemDelegate(
         val displayPath = Path(syscallPath.toString())
         val creationMode = posixCreationMode(displayPath, options.creationAttributes, "open", DEFAULT_FILE_MODE)
         val flags =
-            (when {
-                options.read && options.write -> O_RDWR
-                options.write -> O_WRONLY
-                else -> O_RDONLY
+            (when (options.accessMode) {
+                AccessMode.READ_ONLY -> O_RDONLY
+                AccessMode.WRITE_ONLY -> O_WRONLY
+                AccessMode.READ_WRITE -> O_RDWR
             }) or
-                (if (options.create) O_CREAT else 0) or
-                (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
-                (if (options.truncateExisting) O_TRUNC else 0) or
+                (when (options.createDisposition) {
+                    CreateDisposition.OPEN_EXISTING -> 0
+                    CreateDisposition.OPEN_OR_CREATE -> O_CREAT
+                    CreateDisposition.CREATE_NEW -> O_CREAT or O_EXCL
+                    CreateDisposition.TRUNCATE_EXISTING -> O_TRUNC
+                    CreateDisposition.CREATE_OR_TRUNCATE -> O_CREAT or O_TRUNC
+                }) or
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
         val fd =
             memScoped {
@@ -1849,9 +1849,7 @@ internal class PosixDirectoryHandle(
         openRelativeRaw(
             name,
             OpenOptions.readWrite(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )
@@ -1874,9 +1872,7 @@ internal class PosixDirectoryHandle(
         openRelativeRaw(
             name,
             OpenOptions.writeOnly(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )
@@ -2161,14 +2157,18 @@ internal class PosixDirectoryHandle(
         checkOpen()
         val childPath = rawChildDisplayPath(path, name)
         val flags =
-            (when {
-                options.read && options.write -> O_RDWR
-                options.write -> O_WRONLY
-                else -> O_RDONLY
+            (when (options.accessMode) {
+                AccessMode.READ_ONLY -> O_RDONLY
+                AccessMode.WRITE_ONLY -> O_WRONLY
+                AccessMode.READ_WRITE -> O_RDWR
             }) or
-                (if (options.create) O_CREAT else 0) or
-                (if (options.createNew) (O_CREAT or O_EXCL) else 0) or
-                (if (options.truncateExisting) O_TRUNC else 0) or
+                (when (options.createDisposition) {
+                    CreateDisposition.OPEN_EXISTING -> 0
+                    CreateDisposition.OPEN_OR_CREATE -> O_CREAT
+                    CreateDisposition.CREATE_NEW -> O_CREAT or O_EXCL
+                    CreateDisposition.TRUNCATE_EXISTING -> O_TRUNC
+                    CreateDisposition.CREATE_OR_TRUNCATE -> O_CREAT or O_TRUNC
+                }) or
                 (if (!options.followSymlinks) O_NOFOLLOW else 0)
         val childFd =
             memScoped {

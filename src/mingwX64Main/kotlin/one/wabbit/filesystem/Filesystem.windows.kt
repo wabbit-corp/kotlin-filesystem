@@ -318,15 +318,18 @@ internal actual object PlatformFilesystem {
         options: OpenOptions,
     ): FileHandle {
         val desiredAccess =
-            (if (options.read) GENERIC_READ.toLong() else 0L) or
-                (if (options.write) GENERIC_WRITE.toLong() else 0L)
+            when (options.accessMode) {
+                AccessMode.READ_ONLY -> GENERIC_READ.toLong()
+                AccessMode.WRITE_ONLY -> GENERIC_WRITE.toLong()
+                AccessMode.READ_WRITE -> GENERIC_READ.toLong() or GENERIC_WRITE.toLong()
+            }
         val creationDisposition =
-            when {
-                options.createNew -> CREATE_NEW
-                options.truncateExisting && options.create -> CREATE_ALWAYS
-                options.truncateExisting -> TRUNCATE_EXISTING
-                options.create -> OPEN_ALWAYS
-                else -> OPEN_EXISTING
+            when (options.createDisposition) {
+                CreateDisposition.OPEN_EXISTING -> OPEN_EXISTING
+                CreateDisposition.OPEN_OR_CREATE -> OPEN_ALWAYS
+                CreateDisposition.CREATE_NEW -> CREATE_NEW
+                CreateDisposition.TRUNCATE_EXISTING -> TRUNCATE_EXISTING
+                CreateDisposition.CREATE_OR_TRUNCATE -> CREATE_ALWAYS
             }
         val handle =
             withWindowsCreationSecurityAttributes(path, options.creationAttributes, "open") { securityAttributes ->
@@ -449,7 +452,7 @@ internal actual object PlatformFilesystem {
             classifyWindowsOpenFailure(
                 path,
                 OpenOptions.writeOnly(
-                    create = create,
+                    createDisposition = if (create) CreateDisposition.OPEN_OR_CREATE else CreateDisposition.OPEN_EXISTING,
                     followSymlinks = followSymlinks,
                     creationAttributes = creationAttributes,
                 ),
@@ -1111,9 +1114,7 @@ private class WindowsDirectoryHandle(
         return PlatformFilesystem.open(
             directoryEntryPath(path, name),
             OpenOptions.readWrite(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )
@@ -1131,9 +1132,7 @@ private class WindowsDirectoryHandle(
         return PlatformFilesystem.open(
             directoryEntryPath(path, name),
             OpenOptions.writeOnly(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )

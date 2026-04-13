@@ -1335,32 +1335,53 @@ fun FileMetadata.toStamp(): FileStamp =
         identity = fileIdentity,
     )
 
+enum class AccessMode {
+    READ_ONLY,
+    WRITE_ONLY,
+    READ_WRITE,
+}
+
+enum class CreateDisposition {
+    OPEN_EXISTING,
+    OPEN_OR_CREATE,
+    CREATE_NEW,
+    TRUNCATE_EXISTING,
+    CREATE_OR_TRUNCATE,
+}
+
 data class OpenOptions(
-    val read: Boolean = true,
-    val write: Boolean = false,
-    val create: Boolean = false,
-    val createNew: Boolean = false,
-    val truncateExisting: Boolean = false,
+    val accessMode: AccessMode = AccessMode.READ_ONLY,
+    val createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
     val symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     val creationAttributes: CreationAttributes = CreationAttributes.NONE,
 ) {
     init {
-        require(read || write) {
-            "At least one of read or write must be enabled."
+        require(accessMode != AccessMode.READ_ONLY || createDisposition == CreateDisposition.OPEN_EXISTING) {
+            "Read-only opens cannot create or truncate files."
         }
-        require(!(create && createNew)) {
-            "create and createNew are mutually exclusive."
-        }
-        require(!(create || createNew) || write) {
-            "create and createNew require write access."
-        }
-        require(!truncateExisting || write) {
-            "truncateExisting requires write access."
-        }
-        require(create || createNew || creationAttributes.isEmpty) {
-            "creationAttributes require create or createNew."
+        require(createDisposition.creates || creationAttributes.isEmpty) {
+            "creationAttributes require a create-capable disposition."
         }
     }
+
+    val read: Boolean
+        get() = accessMode != AccessMode.WRITE_ONLY
+
+    val write: Boolean
+        get() = accessMode != AccessMode.READ_ONLY
+
+    val create: Boolean
+        get() =
+            createDisposition == CreateDisposition.OPEN_OR_CREATE ||
+                createDisposition == CreateDisposition.CREATE_OR_TRUNCATE
+
+    val createNew: Boolean
+        get() = createDisposition == CreateDisposition.CREATE_NEW
+
+    val truncateExisting: Boolean
+        get() =
+            createDisposition == CreateDisposition.TRUNCATE_EXISTING ||
+                createDisposition == CreateDisposition.CREATE_OR_TRUNCATE
 
     val followSymlinks: Boolean
         get() = symlinkPolicy.followsFinalComponent
@@ -1371,81 +1392,82 @@ data class OpenOptions(
     companion object {
         fun readOnly(
             symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
-        ): OpenOptions = OpenOptions(read = true, write = false, symlinkPolicy = symlinkPolicy)
+        ): OpenOptions = OpenOptions(accessMode = AccessMode.READ_ONLY, symlinkPolicy = symlinkPolicy)
 
         fun readOnly(
             followSymlinks: Boolean,
-        ): OpenOptions = OpenOptions(read = true, write = false, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+        ): OpenOptions = OpenOptions(accessMode = AccessMode.READ_ONLY, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
 
         fun readWrite(
-            create: Boolean = false,
-            createNew: Boolean = false,
-            truncateExisting: Boolean = false,
+            createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
             symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
             creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
-                read = true,
-                write = true,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                accessMode = AccessMode.READ_WRITE,
+                createDisposition = createDisposition,
                 symlinkPolicy = symlinkPolicy,
                 creationAttributes = creationAttributes,
             )
 
         fun readWrite(
-            create: Boolean = false,
-            createNew: Boolean = false,
-            truncateExisting: Boolean = false,
+            createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
             followSymlinks: Boolean,
             creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
-                read = true,
-                write = true,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                accessMode = AccessMode.READ_WRITE,
+                createDisposition = createDisposition,
                 symlinkPolicy = lookupSymlinkPolicy(followSymlinks),
                 creationAttributes = creationAttributes,
             )
 
         fun writeOnly(
-            create: Boolean = false,
-            createNew: Boolean = false,
-            truncateExisting: Boolean = false,
+            createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
             symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
             creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
-                read = false,
-                write = true,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                accessMode = AccessMode.WRITE_ONLY,
+                createDisposition = createDisposition,
                 symlinkPolicy = symlinkPolicy,
                 creationAttributes = creationAttributes,
             )
 
         fun writeOnly(
-            create: Boolean = false,
-            createNew: Boolean = false,
-            truncateExisting: Boolean = false,
+            createDisposition: CreateDisposition = CreateDisposition.OPEN_EXISTING,
             followSymlinks: Boolean,
             creationAttributes: CreationAttributes = CreationAttributes.NONE,
         ): OpenOptions =
             OpenOptions(
-                read = false,
-                write = true,
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                accessMode = AccessMode.WRITE_ONLY,
+                createDisposition = createDisposition,
                 symlinkPolicy = lookupSymlinkPolicy(followSymlinks),
                 creationAttributes = creationAttributes,
             )
     }
 }
+
+internal val CreateDisposition.creates: Boolean
+    get() =
+        this == CreateDisposition.OPEN_OR_CREATE ||
+            this == CreateDisposition.CREATE_NEW ||
+            this == CreateDisposition.CREATE_OR_TRUNCATE
+
+internal fun createDisposition(
+    create: Boolean,
+    createNew: Boolean,
+    truncateExisting: Boolean,
+): CreateDisposition =
+    when {
+        create && createNew -> throw IllegalArgumentException("create and createNew are mutually exclusive.")
+        createNew && truncateExisting -> throw IllegalArgumentException("createNew already implies an empty new file; truncateExisting is redundant.")
+        create && truncateExisting -> CreateDisposition.CREATE_OR_TRUNCATE
+        create -> CreateDisposition.OPEN_OR_CREATE
+        createNew -> CreateDisposition.CREATE_NEW
+        truncateExisting -> CreateDisposition.TRUNCATE_EXISTING
+        else -> CreateDisposition.OPEN_EXISTING
+    }
 
 @Suppress("DEPRECATION")
 data class ReplaceOptions(
@@ -3627,9 +3649,7 @@ object Filesystem {
         open(
             path,
             OpenOptions.readWrite(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
                 creationAttributes = creationAttributes,
             ),
@@ -3671,9 +3691,7 @@ object Filesystem {
         open(
             path,
             OpenOptions.readWrite(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
                 creationAttributes = creationAttributes,
             ),
@@ -3712,9 +3730,7 @@ object Filesystem {
         open(
             path,
             OpenOptions.writeOnly(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
                 creationAttributes = creationAttributes,
             ),
@@ -3756,9 +3772,7 @@ object Filesystem {
         open(
             path,
             OpenOptions.writeOnly(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
                 creationAttributes = creationAttributes,
             ),

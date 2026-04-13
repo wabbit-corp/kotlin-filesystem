@@ -199,11 +199,24 @@ internal class JvmFilesystemDelegate(
             val creationFileAttributes = jvmCreationFileAttributes(path, options.creationAttributes, operation)
             val openOptions: Set<OpenOption> =
                 buildSet {
-                    if (options.read) add(StandardOpenOption.READ)
-                    if (options.write) add(StandardOpenOption.WRITE)
-                    if (options.create) add(StandardOpenOption.CREATE)
-                    if (options.createNew) add(StandardOpenOption.CREATE_NEW)
-                    if (options.truncateExisting) add(StandardOpenOption.TRUNCATE_EXISTING)
+                    when (options.accessMode) {
+                        AccessMode.READ_ONLY -> add(StandardOpenOption.READ)
+                        AccessMode.WRITE_ONLY -> add(StandardOpenOption.WRITE)
+                        AccessMode.READ_WRITE -> {
+                            add(StandardOpenOption.READ)
+                            add(StandardOpenOption.WRITE)
+                        }
+                    }
+                    when (options.createDisposition) {
+                        CreateDisposition.OPEN_EXISTING -> Unit
+                        CreateDisposition.OPEN_OR_CREATE -> add(StandardOpenOption.CREATE)
+                        CreateDisposition.CREATE_NEW -> add(StandardOpenOption.CREATE_NEW)
+                        CreateDisposition.TRUNCATE_EXISTING -> add(StandardOpenOption.TRUNCATE_EXISTING)
+                        CreateDisposition.CREATE_OR_TRUNCATE -> {
+                            add(StandardOpenOption.CREATE)
+                            add(StandardOpenOption.TRUNCATE_EXISTING)
+                        }
+                    }
                     if (!options.followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
                 }
 
@@ -252,7 +265,7 @@ internal class JvmFilesystemDelegate(
             throw classifyJvmOpenException(
                 path,
                 OpenOptions.writeOnly(
-                    create = create,
+                    createDisposition = if (create) CreateDisposition.OPEN_OR_CREATE else CreateDisposition.OPEN_EXISTING,
                     followSymlinks = followSymlinks,
                     creationAttributes = creationAttributes,
                 ),
@@ -934,9 +947,7 @@ internal class JvmDirectoryHandle(
         openRelative(
             name,
             OpenOptions.readWrite(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )
@@ -951,9 +962,7 @@ internal class JvmDirectoryHandle(
         openRelative(
             name,
             OpenOptions.writeOnly(
-                create = create,
-                createNew = createNew,
-                truncateExisting = truncateExisting,
+                createDisposition = createDisposition(create, createNew, truncateExisting),
                 symlinkPolicy = symlinkPolicy,
             ),
         )
@@ -2349,11 +2358,24 @@ private fun jvmFileChannelOf(handle: OpenFileHandle): FileChannel? =
 
 private fun jvmOpenOptions(options: OpenOptions): Set<OpenOption> =
     buildSet {
-        if (options.read) add(StandardOpenOption.READ)
-        if (options.write) add(StandardOpenOption.WRITE)
-        if (options.create) add(StandardOpenOption.CREATE)
-        if (options.createNew) add(StandardOpenOption.CREATE_NEW)
-        if (options.truncateExisting) add(StandardOpenOption.TRUNCATE_EXISTING)
+        when (options.accessMode) {
+            AccessMode.READ_ONLY -> add(StandardOpenOption.READ)
+            AccessMode.WRITE_ONLY -> add(StandardOpenOption.WRITE)
+            AccessMode.READ_WRITE -> {
+                add(StandardOpenOption.READ)
+                add(StandardOpenOption.WRITE)
+            }
+        }
+        when (options.createDisposition) {
+            CreateDisposition.OPEN_EXISTING -> Unit
+            CreateDisposition.OPEN_OR_CREATE -> add(StandardOpenOption.CREATE)
+            CreateDisposition.CREATE_NEW -> add(StandardOpenOption.CREATE_NEW)
+            CreateDisposition.TRUNCATE_EXISTING -> add(StandardOpenOption.TRUNCATE_EXISTING)
+            CreateDisposition.CREATE_OR_TRUNCATE -> {
+                add(StandardOpenOption.CREATE)
+                add(StandardOpenOption.TRUNCATE_EXISTING)
+            }
+        }
         if (!options.followSymlinks) add(LinkOption.NOFOLLOW_LINKS)
     }
 

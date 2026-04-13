@@ -3559,18 +3559,43 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun openOptionsRejectReadOnlyCreateCombinations() {
+    fun openOptionsRejectReadOnlyMutatingDispositions() {
         val createError =
             assertFailsWith<IllegalArgumentException> {
-                OpenOptions(read = true, write = false, create = true)
+                OpenOptions(
+                    accessMode = AccessMode.READ_ONLY,
+                    createDisposition = CreateDisposition.OPEN_OR_CREATE,
+                )
             }
-        assertEquals("create and createNew require write access.", createError.message)
+        assertEquals("Read-only opens cannot create or truncate files.", createError.message)
 
-        val createNewError =
+        val truncateError =
             assertFailsWith<IllegalArgumentException> {
-                OpenOptions(read = true, write = false, createNew = true)
+                OpenOptions(
+                    accessMode = AccessMode.READ_ONLY,
+                    createDisposition = CreateDisposition.TRUNCATE_EXISTING,
+                )
             }
-        assertEquals("create and createNew require write access.", createNewError.message)
+        assertEquals("Read-only opens cannot create or truncate files.", truncateError.message)
+    }
+
+    @Test
+    fun openOptionsExposeAccessModeAndCreateDispositionThroughDerivedFlags() {
+        val options =
+            OpenOptions.writeOnly(
+                createDisposition = CreateDisposition.CREATE_OR_TRUNCATE,
+                symlinkPolicy = LookupSymlinkPolicy.RejectAnyInPath,
+            )
+
+        assertFalse(options.read)
+        assertTrue(options.write)
+        assertTrue(options.create)
+        assertFalse(options.createNew)
+        assertTrue(options.truncateExisting)
+        assertEquals(AccessMode.WRITE_ONLY, options.accessMode)
+        assertEquals(CreateDisposition.CREATE_OR_TRUNCATE, options.createDisposition)
+        assertFalse(options.followSymlinks)
+        assertTrue(options.rejectSymlinksInPath)
     }
 
     @Test
