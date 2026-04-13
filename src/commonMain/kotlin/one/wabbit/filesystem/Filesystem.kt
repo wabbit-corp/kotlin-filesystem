@@ -1916,8 +1916,10 @@ interface BinaryReadableView {
     val path: Path
     val length: Long
 
+    @Throws(FilesystemException::class)
     fun getByte(offset: Long): Byte
 
+    @Throws(FilesystemException::class)
     fun readInto(
         destination: ByteArray,
         destinationOffset: Int = 0,
@@ -1925,6 +1927,7 @@ interface BinaryReadableView {
         byteCount: Int = destination.size - destinationOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun readBytes(
         sourceOffset: Long = 0L,
         byteCount: Int = remainingByteCount(length, sourceOffset),
@@ -1935,16 +1938,19 @@ interface BinaryReadableView {
         return if (read == byteCount) bytes else bytes.copyOf(read)
     }
 
+    @Throws(FilesystemException::class)
     fun getU16Be(offset: Long): UShort {
         requireWindowSlice(length, offset, 2)
         return (((unsignedByte(getByte(offset)) shl 8) or unsignedByte(getByte(offset + 1L))).toInt()).toUShort()
     }
 
+    @Throws(FilesystemException::class)
     fun getU16Le(offset: Long): UShort {
         requireWindowSlice(length, offset, 2)
         return (((unsignedByte(getByte(offset + 1L)) shl 8) or unsignedByte(getByte(offset))).toInt()).toUShort()
     }
 
+    @Throws(FilesystemException::class)
     fun getU32Be(offset: Long): UInt {
         requireWindowSlice(length, offset, 4)
         return (
@@ -1955,6 +1961,7 @@ interface BinaryReadableView {
         ).toUInt()
     }
 
+    @Throws(FilesystemException::class)
     fun getU32Le(offset: Long): UInt {
         requireWindowSlice(length, offset, 4)
         return (
@@ -1965,6 +1972,7 @@ interface BinaryReadableView {
         ).toUInt()
     }
 
+    @Throws(FilesystemException::class)
     fun getU64Be(offset: Long): ULong {
         requireWindowSlice(length, offset, 8)
         return (
@@ -1979,6 +1987,7 @@ interface BinaryReadableView {
         )
     }
 
+    @Throws(FilesystemException::class)
     fun getU64Le(offset: Long): ULong {
         requireWindowSlice(length, offset, 8)
         return (
@@ -1995,11 +2004,13 @@ interface BinaryReadableView {
 }
 
 interface BinaryWritableView : BinaryReadableView {
+    @Throws(FilesystemException::class)
     fun setByte(
         offset: Long,
         value: Byte,
     )
 
+    @Throws(FilesystemException::class)
     fun writeFrom(
         source: ByteArray,
         sourceOffset: Int = 0,
@@ -2007,6 +2018,7 @@ interface BinaryWritableView : BinaryReadableView {
         byteCount: Int = source.size - sourceOffset,
     ): Int
 
+    @Throws(FilesystemException::class)
     fun putU16Be(
         offset: Long,
         value: UShort,
@@ -2016,6 +2028,7 @@ interface BinaryWritableView : BinaryReadableView {
         setByte(offset + 1L, (value.toInt() and 0xff).toByte())
     }
 
+    @Throws(FilesystemException::class)
     fun putU16Le(
         offset: Long,
         value: UShort,
@@ -2025,6 +2038,7 @@ interface BinaryWritableView : BinaryReadableView {
         setByte(offset + 1L, ((value.toInt() shr 8) and 0xff).toByte())
     }
 
+    @Throws(FilesystemException::class)
     fun putU32Be(
         offset: Long,
         value: UInt,
@@ -2036,6 +2050,7 @@ interface BinaryWritableView : BinaryReadableView {
         setByte(offset + 3L, (value and 0xffu).toByte())
     }
 
+    @Throws(FilesystemException::class)
     fun putU32Le(
         offset: Long,
         value: UInt,
@@ -2047,6 +2062,7 @@ interface BinaryWritableView : BinaryReadableView {
         setByte(offset + 3L, ((value shr 24) and 0xffu).toByte())
     }
 
+    @Throws(FilesystemException::class)
     fun putU64Be(
         offset: Long,
         value: ULong,
@@ -2062,6 +2078,7 @@ interface BinaryWritableView : BinaryReadableView {
         setByte(offset + 7L, (value and 0xffu).toByte())
     }
 
+    @Throws(FilesystemException::class)
     fun putU64Le(
         offset: Long,
         value: ULong,
@@ -2084,20 +2101,25 @@ interface ReadableMemoryMappedWindow : BinaryReadableView {
     val offset: Long
     override val length: Long
 
+    @Throws(FilesystemException::class)
     override fun getByte(offset: Long): Byte
 
+    @Throws(FilesystemException::class)
     operator fun get(index: Long): Byte = getByte(index)
 
+    @Throws(FilesystemException::class)
     operator fun get(index: Int): Byte = getByte(index.toLong())
 }
 
 interface MemoryMappedWindow : ReadableMemoryMappedWindow, BinaryWritableView {
 
+    @Throws(FilesystemException::class)
     override fun setByte(
         offset: Long,
         value: Byte,
     )
 
+    @Throws(FilesystemException::class)
     operator fun set(
         index: Long,
         value: Byte,
@@ -2105,6 +2127,7 @@ interface MemoryMappedWindow : ReadableMemoryMappedWindow, BinaryWritableView {
         setByte(index, value)
     }
 
+    @Throws(FilesystemException::class)
     operator fun set(
         index: Int,
         value: Byte,
@@ -2133,6 +2156,7 @@ interface ReadableMemoryMappedRegion : BinaryReadableView {
         length: Long = this.length - offset,
     ): ReadableMemoryMappedWindow
 
+    @Throws(FilesystemException::class)
     override fun getByte(offset: Long): Byte {
         requireWindowOffset(length, offset)
         val byte = ByteArray(1)
@@ -2143,6 +2167,7 @@ interface ReadableMemoryMappedRegion : BinaryReadableView {
         return byte[0]
     }
 
+    @Throws(FilesystemException::class)
     override fun readInto(
         destination: ByteArray,
         destinationOffset: Int,
@@ -2169,6 +2194,7 @@ interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
         length: Long,
     ): MemoryMappedWindow
 
+    @Throws(FilesystemException::class)
     override fun setByte(
         offset: Long,
         value: Byte,
@@ -2183,6 +2209,7 @@ interface MemoryMappedRegion : ReadableMemoryMappedRegion, BinaryWritableView {
         }
     }
 
+    @Throws(FilesystemException::class)
     override fun writeFrom(
         source: ByteArray,
         sourceOffset: Int,
@@ -7693,6 +7720,7 @@ internal inline fun <R> useAndClose(
     }
 }
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readUpToAt(
     offset: Long,
     destination: ByteArray,
@@ -7720,6 +7748,7 @@ fun ReadableFileHandle.readUpToAt(
     message = "Use readUpToAt(...) for short-read semantics.",
     replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
 )
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readAtMostAt(
     offset: Long,
     destination: ByteArray,
@@ -7731,6 +7760,7 @@ fun ReadableFileHandle.readAtMostAt(
     message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
     replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
 )
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readFullyAt(
     offset: Long,
     destination: ByteArray,
@@ -7738,6 +7768,7 @@ fun ReadableFileHandle.readFullyAt(
     byteCount: Int = destination.size - destinationOffset,
 ): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readExactlyAt(
     offset: Long,
     destination: ByteArray,
@@ -7749,6 +7780,7 @@ fun ReadableFileHandle.readExactlyAt(
     return read
 }
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readBytesAt(
     offset: Long,
     byteCount: Int,
@@ -7761,6 +7793,7 @@ fun ReadableFileHandle.readBytesAt(
     return if (read == byteCount) bytes else bytes.copyOf(read)
 }
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.readAllBytes(): ByteArray {
     val size = size()
     require(size <= Int.MAX_VALUE.toLong()) {
@@ -7769,6 +7802,7 @@ fun ReadableFileHandle.readAllBytes(): ByteArray {
     return readBytesAt(0L, size.toInt())
 }
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.mapEntireReadOnly(
     offset: Long = 0L,
 ): ReadableMemoryMappedRegion {
@@ -7780,6 +7814,7 @@ fun ReadableFileHandle.mapEntireReadOnly(
     return mapReadOnly(offset = offset, length = length)
 }
 
+@Throws(FilesystemException::class)
 fun FileHandle.mapEntireReadWrite(
     offset: Long = 0L,
 ): MemoryMappedRegion {
@@ -7791,6 +7826,7 @@ fun FileHandle.mapEntireReadWrite(
     return mapReadWrite(offset = offset, length = length)
 }
 
+@Throws(FilesystemException::class)
 fun FileHandle.mapEntirePrivate(
     offset: Long = 0L,
 ): MemoryMappedRegion {
@@ -7802,6 +7838,7 @@ fun FileHandle.mapEntirePrivate(
     return mapPrivate(offset = offset, length = length)
 }
 
+@Throws(FilesystemException::class)
 fun WritableFileHandle.writeFullyAt(
     offset: Long,
     source: ByteArray,
@@ -7825,6 +7862,7 @@ fun WritableFileHandle.writeFullyAt(
     )
 }
 
+@Throws(FilesystemException::class)
 fun WritableFileHandle.writeAllBytes(
     source: ByteArray,
     sourceOffset: Int = 0,
@@ -7835,6 +7873,7 @@ fun WritableFileHandle.writeAllBytes(
     return written
 }
 
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.copyTo(
     destination: WritableFileHandle,
     bufferSize: Int = 64 * 1024,
@@ -7869,6 +7908,7 @@ fun ReadableFileHandle.copyTo(
  * This is a sparse-aware best effort rather than an exact allocated-block clone. When extent
  * queries are unavailable, zero-filled data can still be represented as holes in the destination.
  */
+@Throws(FilesystemException::class)
 fun ReadableFileHandle.copySparseTo(
     destination: WritableFileHandle,
     bufferSize: Int = 64 * 1024,
@@ -7959,6 +7999,7 @@ internal fun copyExtentRange(
     }
 }
 
+@Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readUpToAt(
     offset: Long,
     destination: ByteArray,
@@ -7986,6 +8027,7 @@ fun ReadableMemoryMappedRegion.readUpToAt(
     message = "Use readUpToAt(...) for short-read semantics.",
     replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
 )
+@Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readAtMostAt(
     offset: Long,
     destination: ByteArray,
@@ -7997,6 +8039,7 @@ fun ReadableMemoryMappedRegion.readAtMostAt(
     message = "readFullyAt(...) is a short-read API. Use readUpToAt(...) or readExactlyAt(...).",
     replaceWith = ReplaceWith("readUpToAt(offset, destination, destinationOffset, byteCount)"),
 )
+@Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readFullyAt(
     offset: Long,
     destination: ByteArray,
@@ -8004,6 +8047,7 @@ fun ReadableMemoryMappedRegion.readFullyAt(
     byteCount: Int = destination.size - destinationOffset,
 ): Int = readUpToAt(offset, destination, destinationOffset, byteCount)
 
+@Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readExactlyAt(
     offset: Long,
     destination: ByteArray,
@@ -8015,6 +8059,7 @@ fun ReadableMemoryMappedRegion.readExactlyAt(
     return read
 }
 
+@Throws(FilesystemException::class)
 fun ReadableMemoryMappedRegion.readBytesAt(
     offset: Long,
     byteCount: Int,
@@ -8027,6 +8072,7 @@ fun ReadableMemoryMappedRegion.readBytesAt(
     return if (read == byteCount) bytes else bytes.copyOf(read)
 }
 
+@Throws(FilesystemException::class)
 fun MemoryMappedRegion.writeFullyAt(
     offset: Long,
     source: ByteArray,
@@ -8050,6 +8096,7 @@ fun MemoryMappedRegion.writeFullyAt(
     )
 }
 
+@Throws(FilesystemException::class)
 fun MemoryMappedWindow.readInto(
     destination: ByteArray,
     destinationOffset: Int = 0,
@@ -8057,6 +8104,7 @@ fun MemoryMappedWindow.readInto(
     byteCount: Int = destination.size - destinationOffset,
 ): Int = readInto(destination, destinationOffset, sourceOffset.toLong(), byteCount)
 
+@Throws(FilesystemException::class)
 fun MemoryMappedWindow.writeFrom(
     source: ByteArray,
     sourceOffset: Int = 0,
@@ -8064,6 +8112,7 @@ fun MemoryMappedWindow.writeFrom(
     byteCount: Int = source.size - sourceOffset,
 ): Int = writeFrom(source, sourceOffset, destinationOffset.toLong(), byteCount)
 
+@Throws(FilesystemException::class)
 fun MemoryMappedWindow.readBytes(
     sourceOffset: Int = 0,
     byteCount: Int = remainingByteCount(length, sourceOffset.toLong()),
