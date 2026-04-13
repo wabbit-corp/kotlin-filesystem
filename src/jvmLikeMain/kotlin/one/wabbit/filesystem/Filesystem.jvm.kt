@@ -558,6 +558,7 @@ internal class JvmFilesystemDelegate(
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile {
         if (preservation.isEmpty) {
@@ -636,25 +637,37 @@ internal class JvmFilesystemDelegate(
                         BasicFileAttributeView::class.java,
                         *targetLinkOptions,
                     )
+                val modifiedTime =
+                    when {
+                        MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation -> null
+                        sourceMetadataSnapshot != null -> sourceMetadataSnapshot.modifiedAt?.toFileTime()
+                        else -> attributes.lastModifiedTime()
+                    }
+                val accessTime =
+                    when {
+                        MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation -> null
+                        sourceMetadataSnapshot != null -> sourceMetadataSnapshot.accessedAt?.toFileTime()
+                        else -> attributes.lastAccessTime()
+                    }
+                val creationTime =
+                    when {
+                        MetadataPreservationAspect.CREATION_TIME !in preservation -> null
+                        sourceMetadataSnapshot != null -> sourceMetadataSnapshot.createdAt?.toFileTime()
+                        else -> attributes.creationTime()
+                    }
                 targetBasic?.setTimes(
-                    attributes.lastModifiedTime().takeIf {
-                        MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
-                    },
-                    attributes.lastAccessTime().takeIf {
-                        MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
-                    },
-                    attributes.creationTime().takeIf {
-                        MetadataPreservationAspect.CREATION_TIME in preservation
-                    },
+                    modifiedTime,
+                    accessTime,
+                    creationTime,
                 )
                 if (targetBasic != null) {
-                    if (MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation) {
+                    if (modifiedTime != null) {
                         applied += MetadataPreservationAspect.LAST_MODIFIED_TIME
                     }
-                    if (MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation) {
+                    if (accessTime != null) {
                         applied += MetadataPreservationAspect.LAST_ACCESSED_TIME
                     }
-                    if (MetadataPreservationAspect.CREATION_TIME in preservation) {
+                    if (creationTime != null) {
                         applied += MetadataPreservationAspect.CREATION_TIME
                     }
                 }
@@ -671,6 +684,7 @@ internal class JvmFilesystemDelegate(
         target: Path,
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile? {
         // Public JDK APIs expose attribute views by path, not by FileChannel/FileDescriptor.

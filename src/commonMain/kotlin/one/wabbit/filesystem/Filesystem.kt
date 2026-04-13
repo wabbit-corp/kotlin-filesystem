@@ -4581,7 +4581,7 @@ object Filesystem {
             copyFileMetadata = PlatformFilesystem::copyFileMetadata,
             move = ::move,
             syncDirectory = ::syncDirectory,
-            delete = ::delete,
+            delete = { path, recursive, ignoreMissing -> delete(path, recursive, ignoreMissing) },
             writer = writer,
         )
 
@@ -5452,6 +5452,7 @@ internal interface AtomicReplaceTempFile : FileHandle {
 internal fun preserveCopiedFileMetadata(
     source: Path,
     sourceHandle: ReadableFileHandle?,
+    sourceMetadataSnapshot: FileMetadata?,
     target: Path,
     targetHandle: WritableFileHandle,
     followSourceSymlinks: Boolean,
@@ -5464,6 +5465,7 @@ internal fun preserveCopiedFileMetadata(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
     copyFileMetadataByPath:
@@ -5472,6 +5474,7 @@ internal fun preserveCopiedFileMetadata(
             Path,
             Boolean,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
 ): MetadataPreservationResult {
@@ -5485,6 +5488,7 @@ internal fun preserveCopiedFileMetadata(
             target,
             targetHandle,
             followSourceSymlinks,
+            sourceMetadataSnapshot,
             preservation,
         )
     if (appliedByHandle != null) {
@@ -5501,6 +5505,7 @@ internal fun preserveCopiedFileMetadata(
                 target,
                 followSourceSymlinks,
                 followTargetSymlinks,
+                sourceMetadataSnapshot,
                 preservation,
             ).intersect(preservation),
     )
@@ -5508,6 +5513,7 @@ internal fun preserveCopiedFileMetadata(
 
 internal fun preserveAtomicReplaceTempMetadata(
     source: Path,
+    sourceMetadataSnapshot: FileMetadata?,
     targetTemp: AtomicReplaceTempFile,
     targetHandle: WritableFileHandle,
     preservation: MetadataPreservationProfile,
@@ -5518,6 +5524,7 @@ internal fun preserveAtomicReplaceTempMetadata(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
     copyFileMetadataByPath:
@@ -5526,6 +5533,7 @@ internal fun preserveAtomicReplaceTempMetadata(
             Path,
             Boolean,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
 ): MetadataPreservationResult {
@@ -5539,6 +5547,7 @@ internal fun preserveAtomicReplaceTempMetadata(
             targetTemp.path,
             targetHandle,
             false,
+            sourceMetadataSnapshot,
             preservation,
         )
     if (appliedByHandle != null) {
@@ -5562,6 +5571,7 @@ internal fun preserveAtomicReplaceTempMetadata(
                 targetPath,
                 false,
                 true,
+                sourceMetadataSnapshot,
                 preservation,
             ).intersect(preservation),
     )
@@ -5796,9 +5806,11 @@ internal fun atomicReplaceImpl(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, FileMetadata?, MetadataPreservationProfile) -> MetadataPreservationProfile =
+        PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -5833,9 +5845,11 @@ internal fun atomicReplaceImpl(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, FileMetadata?, MetadataPreservationProfile) -> MetadataPreservationProfile =
+        PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -5872,9 +5886,11 @@ internal fun atomicReplaceImpl(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, FileMetadata?, MetadataPreservationProfile) -> MetadataPreservationProfile =
+        PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -5909,9 +5925,11 @@ internal fun atomicReplaceImpl(
             Path,
             WritableFileHandle,
             Boolean,
+            FileMetadata?,
             MetadataPreservationProfile,
         ) -> MetadataPreservationProfile? = PlatformFilesystem::copyFileMetadataToOpenHandle,
-    copyFileMetadata: (Path, Path, Boolean, Boolean, MetadataPreservationProfile) -> MetadataPreservationProfile = PlatformFilesystem::copyFileMetadata,
+    copyFileMetadata: (Path, Path, Boolean, Boolean, FileMetadata?, MetadataPreservationProfile) -> MetadataPreservationProfile =
+        PlatformFilesystem::copyFileMetadata,
     move: (Path, Path, Boolean, Boolean) -> Unit,
     syncDirectory: (Path) -> Unit,
     delete: (Path, Boolean, Boolean) -> Unit,
@@ -5974,6 +5992,7 @@ internal fun atomicReplaceImpl(
                     metadataResult =
                         preserveAtomicReplaceTempMetadata(
                             source = target,
+                            sourceMetadataSnapshot = existingTargetMetadata,
                             targetTemp = tempFile,
                             targetHandle = tempFile,
                             preservation = metadataPreservation,
@@ -6466,6 +6485,7 @@ private fun treeTransferDirectory(
                                     target = frame.target,
                                     followSourceSymlinks = treeTransferFollowSourceSymlinks(frame.sourceMetadataNoFollow, options),
                                     followTargetSymlinks = options.followTargetSymlinks,
+                                    sourceMetadataSnapshot = frame.sourceMetadataEffective,
                                     preservation = metadataPreservation,
                                 ).intersect(metadataPreservation)
                             } else {
@@ -7059,6 +7079,7 @@ private fun copyPathResult(
                     preserveCopiedFileMetadata(
                         source = source,
                         sourceHandle = input,
+                        sourceMetadataSnapshot = sourceMetadataEffective,
                         target = target,
                         targetHandle = output,
                         followSourceSymlinks = options.followSourceSymlinks,
@@ -7133,6 +7154,7 @@ private fun copySymbolicLinkResult(
                         target = target,
                         followSourceSymlinks = false,
                         followTargetSymlinks = false,
+                        sourceMetadataSnapshot = Filesystem.stat(source, followSymlinks = false),
                         preservation = metadataPreservation,
                     ).intersect(metadataPreservation),
             )
@@ -7626,6 +7648,7 @@ internal expect object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile
 
@@ -7635,6 +7658,7 @@ internal expect object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile?
 

@@ -785,6 +785,7 @@ internal actual object PlatformFilesystem {
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile {
         if (preservation.isEmpty) {
@@ -800,7 +801,7 @@ internal actual object PlatformFilesystem {
             desiredAccess = FILE_READ_ATTRIBUTES.toUInt() or FILE_WRITE_ATTRIBUTES.toUInt(),
             operation = "copy-metadata",
         ) { typedHandle ->
-            copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedHandle, preservation)
+            copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedHandle, preservation, sourceMetadataSnapshot)
         }
     }
 
@@ -810,6 +811,7 @@ internal actual object PlatformFilesystem {
         target: Path,
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile? {
         if (preservation.isEmpty) {
@@ -818,7 +820,7 @@ internal actual object PlatformFilesystem {
         val typedTargetHandle = windowsFileHandleOf(targetHandle) ?: return null
         val sourceInfo = readWindowsCopySourceHandleInfo(source, sourceHandle, followSourceSymlinks, preservation)
             ?: return MetadataPreservationProfile.NONE
-        return copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedTargetHandle, preservation)
+        return copyWindowsMetadataFromInfoToHandle(source, target, sourceInfo, typedTargetHandle, preservation, sourceMetadataSnapshot)
     }
 
     actual fun cloneFileToOpenHandle(
@@ -2663,6 +2665,7 @@ private fun copyWindowsMetadataFromInfoToHandle(
     sourceInfo: WindowsHandleInfo,
     targetHandle: platform.windows.HANDLE,
     preservation: MetadataPreservationProfile,
+    sourceMetadataSnapshot: FileMetadata?,
 ): MetadataPreservationProfile {
     var applied = MetadataPreservationProfile.NONE
     if (MetadataPreservationAspect.DOS_ATTRIBUTES in preservation) {
@@ -2680,30 +2683,42 @@ private fun copyWindowsMetadataFromInfoToHandle(
         return applied
     }
 
+    val creationInstant =
+        when {
+            MetadataPreservationAspect.CREATION_TIME !in preservation -> null
+            sourceMetadataSnapshot != null -> sourceMetadataSnapshot.createdAt
+            else -> sourceInfo.createdAt
+        }
+    val accessInstant =
+        when {
+            MetadataPreservationAspect.LAST_ACCESSED_TIME !in preservation -> null
+            sourceMetadataSnapshot != null -> sourceMetadataSnapshot.accessedAt
+            else -> sourceInfo.accessedAt
+        }
+    val writeInstant =
+        when {
+            MetadataPreservationAspect.LAST_MODIFIED_TIME !in preservation -> null
+            sourceMetadataSnapshot != null -> sourceMetadataSnapshot.modifiedAt
+            else -> sourceInfo.modifiedAt
+        }
     memScoped {
-        val creationTime =
-            allocWindowsFileTime(
-                sourceInfo.createdAt?.takeIf {
-                    MetadataPreservationAspect.CREATION_TIME in preservation
-                },
-            )
-        val accessTime =
-            allocWindowsFileTime(
-                sourceInfo.accessedAt?.takeIf {
-                    MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
-                },
-            )
-        val writeTime =
-            allocWindowsFileTime(
-                sourceInfo.modifiedAt?.takeIf {
-                    MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
-                },
-        )
+        val creationTime = allocWindowsFileTime(creationInstant)
+        val accessTime = allocWindowsFileTime(accessInstant)
+        val writeTime = allocWindowsFileTime(writeInstant)
         if (SetFileTime(targetHandle, creationTime, accessTime, writeTime) == 0) {
             throw windowsException("copy-metadata", source, GetLastError(), target)
         }
     }
-    return applied + requestedTimestampPreservation(preservation, includeCreationTime = true)
+    if (creationInstant != null) {
+        applied += MetadataPreservationAspect.CREATION_TIME
+    }
+    if (accessInstant != null) {
+        applied += MetadataPreservationAspect.LAST_ACCESSED_TIME
+    }
+    if (writeInstant != null) {
+        applied += MetadataPreservationAspect.LAST_MODIFIED_TIME
+    }
+    return applied
 }
 
 private fun windowsBorrowedHandleOf(handle: OpenFileHandle?): platform.windows.HANDLE? =

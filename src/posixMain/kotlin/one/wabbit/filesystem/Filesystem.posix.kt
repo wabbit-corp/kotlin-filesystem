@@ -1495,6 +1495,7 @@ internal class PosixFilesystemDelegate(
         target: Path,
         followSourceSymlinks: Boolean,
         followTargetSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile = memScoped {
         if (preservation.isEmpty) {
@@ -1529,7 +1530,19 @@ internal class PosixFilesystemDelegate(
             applied += MetadataPreservationAspect.POSIX_MODE
         }
         if (preservation.preservesAnyTimestamp) {
-            applied += copyTimestamps(source, info, target, followTargetSymlinks, preservation)
+            applied +=
+                if (sourceMetadataSnapshot != null) {
+                    copyPosixSnapshotTimestamps(
+                        source = source,
+                        sourceMetadataSnapshot = sourceMetadataSnapshot,
+                        target = target,
+                        followTargetSymlinks = followTargetSymlinks,
+                        preservation = preservation,
+                        setTimestampsImpl = setTimestampsImpl,
+                    )
+                } else {
+                    copyTimestamps(source, info, target, followTargetSymlinks, preservation)
+                }
         }
         applied
     }
@@ -1540,6 +1553,7 @@ internal class PosixFilesystemDelegate(
         target: Path,
         targetHandle: WritableFileHandle,
         followSourceSymlinks: Boolean,
+        sourceMetadataSnapshot: FileMetadata?,
         preservation: MetadataPreservationProfile,
     ): MetadataPreservationProfile? {
         val targetFd = posixFileDescriptorOf(targetHandle) ?: return null
@@ -1557,10 +1571,66 @@ internal class PosixFilesystemDelegate(
                 applied += MetadataPreservationAspect.POSIX_MODE
             }
             if (preservation.preservesAnyTimestamp) {
-                applied += copyTimestampsToHandle(source, sourceInfo, target, targetFd, preservation)
+                applied +=
+                    if (sourceMetadataSnapshot != null) {
+                        copyPosixSnapshotTimestampsToHandle(
+                            source = source,
+                            sourceMetadataSnapshot = sourceMetadataSnapshot,
+                            target = target,
+                            targetFd = targetFd,
+                            preservation = preservation,
+                        )
+                    } else {
+                        copyTimestampsToHandle(source, sourceInfo, target, targetFd, preservation)
+                    }
             }
         }
         return if (copied) applied else MetadataPreservationProfile.NONE
+    }
+
+    private fun copyPosixSnapshotTimestamps(
+        source: Path,
+        sourceMetadataSnapshot: FileMetadata,
+        target: Path,
+        followTargetSymlinks: Boolean,
+        preservation: MetadataPreservationProfile,
+        setTimestampsImpl: (Path, FileTimestampUpdate, Boolean) -> Unit,
+    ): MetadataPreservationProfile {
+        val update = posixSnapshotTimestampUpdate(sourceMetadataSnapshot, preservation)
+        if (update.isEmpty) {
+            return MetadataPreservationProfile.NONE
+        }
+        setTimestampsImpl(target, update, followTargetSymlinks)
+        return appliedPosixSnapshotTimestampPreservation(update)
+    }
+
+    private fun copyPosixSnapshotTimestampsToHandle(
+        source: Path,
+        sourceMetadataSnapshot: FileMetadata,
+        target: Path,
+        targetFd: Int,
+        preservation: MetadataPreservationProfile,
+    ): MetadataPreservationProfile {
+        val update = posixSnapshotTimestampUpdate(sourceMetadataSnapshot, preservation)
+        if (update.isEmpty) {
+            return MetadataPreservationProfile.NONE
+        }
+        if (
+            retryPosixIntCall {
+                kotlin_filesystem_posix_futimens_set(
+                    targetFd,
+                    update.accessedAt?.epochSeconds ?: 0L,
+                    update.accessedAt?.nanosecondsOfSecond?.toLong() ?: 0L,
+                    if (update.accessedAt != null) 0 else 1,
+                    update.modifiedAt?.epochSeconds ?: 0L,
+                    update.modifiedAt?.nanosecondsOfSecond?.toLong() ?: 0L,
+                    if (update.modifiedAt != null) 0 else 1,
+                )
+            } != 0
+        ) {
+            throw errnoException("copy-metadata", source, targetPath = target)
+        }
+        return appliedPosixSnapshotTimestampPreservation(update)
     }
 
     fun move(
@@ -3158,6 +3228,32 @@ private fun posixHandleIdentity(
         }
         metadataFromStat(path, info, true).fileIdentity
     }
+
+private fun posixSnapshotTimestampUpdate(
+    snapshot: FileMetadata,
+    preservation: MetadataPreservationProfile,
+): FileTimestampUpdate =
+    FileTimestampUpdate(
+        modifiedAt =
+            snapshot.modifiedAt?.takeIf {
+                MetadataPreservationAspect.LAST_MODIFIED_TIME in preservation
+            },
+        accessedAt =
+            snapshot.accessedAt?.takeIf {
+                MetadataPreservationAspect.LAST_ACCESSED_TIME in preservation
+            },
+    )
+
+private fun appliedPosixSnapshotTimestampPreservation(update: FileTimestampUpdate): MetadataPreservationProfile {
+    var applied = MetadataPreservationProfile.NONE
+    if (update.modifiedAt != null) {
+        applied += MetadataPreservationAspect.LAST_MODIFIED_TIME
+    }
+    if (update.accessedAt != null) {
+        applied += MetadataPreservationAspect.LAST_ACCESSED_TIME
+    }
+    return applied
+}
 
 private fun FileMetadata.toPosixRawFileMetadata(rawPath: PosixRawPath): PosixRawFileMetadata =
     PosixRawFileMetadata(
