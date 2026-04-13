@@ -82,6 +82,7 @@ import platform.posix.S_IFDIR
 import platform.posix.S_IFLNK
 import platform.posix.S_IFMT
 import platform.posix.S_IFREG
+import platform.posix.chown
 import platform.posix.close as posixClose
 import platform.posix.chmod
 import platform.posix.closedir
@@ -89,11 +90,13 @@ import platform.posix.dup
 import platform.posix.errno
 import platform.posix.fdopendir
 import platform.posix.fcntl
+import platform.posix.fchown
 import platform.posix.fstat
 import platform.posix.fsync
 import platform.posix.ftruncate
 import platform.posix.getenv
 import platform.posix.getpagesize
+import platform.posix.lchown
 import platform.posix.link
 import platform.posix.memcpy
 import platform.posix.mmap
@@ -1529,6 +1532,16 @@ internal class PosixFilesystemDelegate(
             }
             applied += MetadataPreservationAspect.POSIX_MODE
         }
+        if (MetadataPreservationAspect.OWNER in preservation || MetadataPreservationAspect.GROUP in preservation) {
+            applied +=
+                copyPosixOwnership(
+                    source = source,
+                    target = target,
+                    followTargetSymlinks = followTargetSymlinks,
+                    ownerToCopy = if (MetadataPreservationAspect.OWNER in preservation) info.st_uid else null,
+                    groupToCopy = if (MetadataPreservationAspect.GROUP in preservation) info.st_gid else null,
+                )
+        }
         if (preservation.preservesAnyTimestamp) {
             applied +=
                 if (sourceMetadataSnapshot != null) {
@@ -1570,6 +1583,16 @@ internal class PosixFilesystemDelegate(
                 }
                 applied += MetadataPreservationAspect.POSIX_MODE
             }
+            if (MetadataPreservationAspect.OWNER in preservation || MetadataPreservationAspect.GROUP in preservation) {
+                applied +=
+                    copyPosixOwnershipToHandle(
+                        source = source,
+                        target = target,
+                        targetFd = targetFd,
+                        ownerToCopy = if (MetadataPreservationAspect.OWNER in preservation) sourceInfo.st_uid else null,
+                        groupToCopy = if (MetadataPreservationAspect.GROUP in preservation) sourceInfo.st_gid else null,
+                    )
+            }
             if (preservation.preservesAnyTimestamp) {
                 applied +=
                     if (sourceMetadataSnapshot != null) {
@@ -1602,6 +1625,79 @@ internal class PosixFilesystemDelegate(
         }
         setTimestampsImpl(target, update, followTargetSymlinks)
         return appliedPosixSnapshotTimestampPreservation(update)
+    }
+
+    private fun copyPosixOwnership(
+        source: Path,
+        target: Path,
+        followTargetSymlinks: Boolean,
+        ownerToCopy: platform.posix.uid_t?,
+        groupToCopy: platform.posix.gid_t?,
+    ): MetadataPreservationProfile {
+        if (ownerToCopy == null && groupToCopy == null) {
+            return MetadataPreservationProfile.NONE
+        }
+        val rc =
+            if (followTargetSymlinks) {
+                retryPosixIntCall {
+                    chown(
+                        target.toString(),
+                        ownerToCopy ?: (-1).convert(),
+                        groupToCopy ?: (-1).convert(),
+                    )
+                }
+            } else {
+                val targetPath = normalizeNofollowPath(target)
+                retryPosixIntCall {
+                    lchown(
+                        targetPath.toString(),
+                        ownerToCopy ?: (-1).convert(),
+                        groupToCopy ?: (-1).convert(),
+                    )
+                }
+            }
+        if (rc != 0) {
+            throw errnoException("copy-metadata", source, targetPath = target)
+        }
+        var applied = MetadataPreservationProfile.NONE
+        if (ownerToCopy != null) {
+            applied += MetadataPreservationAspect.OWNER
+        }
+        if (groupToCopy != null) {
+            applied += MetadataPreservationAspect.GROUP
+        }
+        return applied
+    }
+
+    private fun copyPosixOwnershipToHandle(
+        source: Path,
+        target: Path,
+        targetFd: Int,
+        ownerToCopy: platform.posix.uid_t?,
+        groupToCopy: platform.posix.gid_t?,
+    ): MetadataPreservationProfile {
+        if (ownerToCopy == null && groupToCopy == null) {
+            return MetadataPreservationProfile.NONE
+        }
+        if (
+            retryPosixIntCall {
+                fchown(
+                    targetFd,
+                    ownerToCopy ?: (-1).convert(),
+                    groupToCopy ?: (-1).convert(),
+                )
+            } != 0
+        ) {
+            throw errnoException("copy-metadata", source, targetPath = target)
+        }
+        var applied = MetadataPreservationProfile.NONE
+        if (ownerToCopy != null) {
+            applied += MetadataPreservationAspect.OWNER
+        }
+        if (groupToCopy != null) {
+            applied += MetadataPreservationAspect.GROUP
+        }
+        return applied
     }
 
     private fun copyPosixSnapshotTimestampsToHandle(

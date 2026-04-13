@@ -3,9 +3,16 @@ package one.wabbit.filesystem
 import kotlinx.io.files.Path
 
 internal actual object PlatformFilesystem {
-    private val delegate = JvmFilesystemDelegate(desktopJvmFilesystemCapabilities())
+    private val delegate =
+        JvmFilesystemDelegate(
+            capabilities = desktopJvmFilesystemCapabilities(),
+            metadataPreservationCapabilities = desktopJvmMetadataPreservationCapabilities(),
+        )
 
     actual fun capabilities(): FilesystemCapabilities = delegate.capabilities()
+
+    actual fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        delegate.metadataPreservationCapabilities()
 
     actual fun tempDirectory(): Path = delegate.tempDirectory()
 

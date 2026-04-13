@@ -915,6 +915,21 @@ class FilesystemWindowsNativeTest {
     }
 
     @Test
+    fun metadataPreservationCapabilitiesDescribeNativeWindowsAspects() {
+        val capabilities = Filesystem.metadataPreservationCapabilities()
+
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.DOS_ATTRIBUTES])
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.LAST_MODIFIED_TIME])
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.LAST_ACCESSED_TIME])
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.CREATION_TIME])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, capabilities[MetadataPreservationAspect.SECURITY_DESCRIPTOR])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, capabilities[MetadataPreservationAspect.ACL])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, capabilities[MetadataPreservationAspect.WINDOWS_REPARSE_METADATA])
+        assertTrue(MetadataPreservationAspect.DOS_ATTRIBUTES in capabilities.guaranteed)
+        assertFalse(MetadataPreservationAspect.SECURITY_DESCRIPTOR in capabilities.available)
+    }
+
+    @Test
     fun windowsDisableEnvParsingIsNotInverted() {
         assertFalse(windowsEnvDisabledValueForTesting(null))
         assertFalse(windowsEnvDisabledValueForTesting(""))

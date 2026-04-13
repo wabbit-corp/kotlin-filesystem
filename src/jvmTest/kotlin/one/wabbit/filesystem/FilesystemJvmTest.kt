@@ -22,6 +22,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.FileOwnerAttributeView
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
@@ -1743,6 +1744,50 @@ class FilesystemJvmTest {
             if (sourcePermissions != null) {
                 assertEquals(sourcePermissions, Files.getPosixFilePermissions(java.nio.file.Path.of(target.toString())))
                 assertTrue(MetadataPreservationAspect.POSIX_MODE in result.metadataPreservation.applied)
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyOptionsMetadataPreservationCanPreserveOwnerAndGroupWhenViewsExist() {
+        val tempDir = Files.createTempDirectory("kotlin-filesystem-copy-owner-group-")
+        try {
+            val source = tempDir.resolve("source.bin")
+            val target = tempDir.resolve("target.bin")
+            Files.writeString(source, "copy-owner-group")
+
+            val sourceOwnerView = Files.getFileAttributeView(source, FileOwnerAttributeView::class.java)
+            val targetOwnerView = Files.getFileAttributeView(target, FileOwnerAttributeView::class.java)
+            if (sourceOwnerView == null || targetOwnerView == null) {
+                return
+            }
+
+            val sourcePosixView = Files.getFileAttributeView(source, PosixFileAttributeView::class.java)
+            val targetPosixView = Files.getFileAttributeView(target, PosixFileAttributeView::class.java)
+
+            val result =
+                Filesystem.copyResult(
+                    source = Path(source.toString()),
+                    target = Path(target.toString()),
+                    options =
+                        CopyOptions(
+                            metadataPreservation =
+                                MetadataPreservationProfile(
+                                    MetadataPreservationAspect.OWNER,
+                                    MetadataPreservationAspect.GROUP,
+                                ),
+                        ),
+                )
+
+            assertEquals(sourceOwnerView.owner.name, assertNotNull(targetOwnerView.owner).name)
+            assertTrue(MetadataPreservationAspect.OWNER in result.metadataPreservation.applied)
+            if (sourcePosixView != null && targetPosixView != null) {
+                assertEquals(sourcePosixView.readAttributes().group().name, targetPosixView.readAttributes().group().name)
+                assertTrue(MetadataPreservationAspect.GROUP in result.metadataPreservation.applied)
+            } else {
+                assertFalse(MetadataPreservationAspect.GROUP in result.metadataPreservation.applied)
             }
         } finally {
             tempDir.toFile().deleteRecursively()
@@ -6970,6 +7015,31 @@ private class TestFailureMappedRegion(
         assertEquals(CapabilitySupport.EMULATED, desktop.directMappedViews)
         assertEquals(CapabilitySupport.EMULATED, android.memoryMap)
         assertEquals(CapabilitySupport.EMULATED, android.directMappedViews)
+    }
+
+    @Test
+    fun jvmMetadataPreservationCapabilitiesDescribeBackendSupportPerAspect() {
+        val live = Filesystem.metadataPreservationCapabilities()
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, live[MetadataPreservationAspect.LAST_MODIFIED_TIME])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, live[MetadataPreservationAspect.EXTENDED_ATTRIBUTES])
+
+        val linuxDesktop = desktopJvmMetadataPreservationCapabilities(osName = "Linux")
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop[MetadataPreservationAspect.POSIX_MODE])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop[MetadataPreservationAspect.OWNER])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop[MetadataPreservationAspect.GROUP])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, linuxDesktop[MetadataPreservationAspect.ACL])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, linuxDesktop[MetadataPreservationAspect.SECURITY_DESCRIPTOR])
+
+        val windowsDesktop = desktopJvmMetadataPreservationCapabilities(osName = "Windows 11")
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop[MetadataPreservationAspect.DOS_ATTRIBUTES])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop[MetadataPreservationAspect.CREATION_TIME])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, windowsDesktop[MetadataPreservationAspect.OWNER])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, windowsDesktop[MetadataPreservationAspect.WINDOWS_REPARSE_METADATA])
+
+        val android = androidJvmMetadataPreservationCapabilities()
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, android[MetadataPreservationAspect.LAST_MODIFIED_TIME])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, android[MetadataPreservationAspect.ACL])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, android[MetadataPreservationAspect.SECURITY_DESCRIPTOR])
     }
 
     private fun isWindowsHost(): Boolean = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)

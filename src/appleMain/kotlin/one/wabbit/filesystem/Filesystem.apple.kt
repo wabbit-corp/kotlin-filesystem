@@ -47,6 +47,9 @@ import platform.posix.utimensat
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = APPLE_FILESYSTEM_CAPABILITIES
 
+    actual fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        APPLE_METADATA_PRESERVATION_CAPABILITIES
+
     private val delegate =
         PosixFilesystemDelegate(
             capabilities = APPLE_FILESYSTEM_CAPABILITIES,
@@ -520,6 +523,15 @@ private val APPLE_FILESYSTEM_CAPABILITIES =
         memoryMap = CapabilityGuarantee.GUARANTEED,
         directMappedViews = CapabilityGuarantee.GUARANTEED,
         creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
+    )
+
+private val APPLE_METADATA_PRESERVATION_CAPABILITIES =
+    metadataPreservationCapabilitiesOf(
+        MetadataPreservationAspect.POSIX_MODE to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.OWNER to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.GROUP to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.LAST_MODIFIED_TIME to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.LAST_ACCESSED_TIME to CapabilityGuarantee.GUARANTEED,
     )
 
 private fun appleDataSync(

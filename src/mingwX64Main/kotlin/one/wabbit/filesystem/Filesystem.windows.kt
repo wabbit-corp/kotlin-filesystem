@@ -259,6 +259,9 @@ private inline fun <T> withWindowsCreationSecurityAttributes(
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = WINDOWS_FILESYSTEM_CAPABILITIES
 
+    actual fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        WINDOWS_METADATA_PRESERVATION_CAPABILITIES
+
     actual fun tempDirectory(): Path = windowsTempDirectoryPath(getenv("TEMP")?.toKString(), getenv("TMP")?.toKString())
 
     actual fun openDirectory(
@@ -2451,6 +2454,14 @@ private val WINDOWS_FILESYSTEM_CAPABILITIES =
         memoryMap = CapabilityGuarantee.GUARANTEED,
         directMappedViews = CapabilityGuarantee.GUARANTEED,
         creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
+    )
+
+private val WINDOWS_METADATA_PRESERVATION_CAPABILITIES =
+    metadataPreservationCapabilitiesOf(
+        MetadataPreservationAspect.DOS_ATTRIBUTES to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.LAST_MODIFIED_TIME to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.LAST_ACCESSED_TIME to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.CREATION_TIME to CapabilityGuarantee.GUARANTEED,
     )
 
 private val WINDOWS_FILE_SHARE_MODE: UInt =

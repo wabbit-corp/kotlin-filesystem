@@ -697,6 +697,21 @@ class FilesystemPosixTest {
     }
 
     @Test
+    fun metadataPreservationCapabilitiesDescribeNativePosixAspects() {
+        val capabilities = Filesystem.metadataPreservationCapabilities()
+
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.POSIX_MODE])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities[MetadataPreservationAspect.OWNER])
+        assertEquals(CapabilityGuarantee.BEST_EFFORT, capabilities[MetadataPreservationAspect.GROUP])
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.LAST_MODIFIED_TIME])
+        assertEquals(CapabilityGuarantee.GUARANTEED, capabilities[MetadataPreservationAspect.LAST_ACCESSED_TIME])
+        assertEquals(CapabilityGuarantee.UNAVAILABLE, capabilities[MetadataPreservationAspect.ACL])
+        assertTrue(MetadataPreservationAspect.POSIX_MODE in capabilities.guaranteed)
+        assertTrue(MetadataPreservationAspect.OWNER in capabilities.available)
+        assertFalse(MetadataPreservationAspect.SECURITY_DESCRIPTOR in capabilities.available)
+    }
+
+    @Test
     fun nofollowStatTreatsTrailingSeparatorSymlinkAsSymlink() {
         val tempDir = createTempDirectory("kotlin-filesystem-posix-symlink-stat-")
         try {

@@ -548,6 +548,55 @@ data class FilesystemCapabilities(
     val creationTimestamp: CapabilityGuarantee,
 )
 
+/**
+ * Backend-wide metadata preservation guarantees for high-level copy/replace operations.
+ *
+ * This is not a per-path or per-filesystem probe. [CapabilityGuarantee.BEST_EFFORT] means the
+ * backend has code paths for the aspect, but the underlying object, provider, filesystem, or
+ * caller privileges may still prevent it from being applied at runtime.
+ */
+data class MetadataPreservationCapabilities(
+    val guarantees: Map<MetadataPreservationAspect, CapabilityGuarantee>,
+) {
+    init {
+        val missing = MetadataPreservationAspect.entries.filterNot(guarantees::containsKey)
+        require(missing.isEmpty()) {
+            "metadata preservation guarantees must cover every aspect, missing: $missing"
+        }
+    }
+
+    operator fun get(aspect: MetadataPreservationAspect): CapabilityGuarantee = guarantees.getValue(aspect)
+
+    val guaranteed: MetadataPreservationProfile
+        get() = profileFor { it == CapabilityGuarantee.GUARANTEED }
+
+    val bestEffort: MetadataPreservationProfile
+        get() = profileFor { it == CapabilityGuarantee.BEST_EFFORT }
+
+    val available: MetadataPreservationProfile
+        get() = profileFor(CapabilityGuarantee::isAvailable)
+
+    private fun profileFor(matches: (CapabilityGuarantee) -> Boolean): MetadataPreservationProfile =
+        MetadataPreservationProfile(
+            guarantees.entries
+                .filter { (_, guarantee) -> matches(guarantee) }
+                .mapTo(linkedSetOf()) { (aspect, _) -> aspect },
+        )
+}
+
+internal fun metadataPreservationCapabilitiesOf(
+    vararg overrides: Pair<MetadataPreservationAspect, CapabilityGuarantee>,
+): MetadataPreservationCapabilities {
+    val guarantees = LinkedHashMap<MetadataPreservationAspect, CapabilityGuarantee>(MetadataPreservationAspect.entries.size)
+    for (aspect in MetadataPreservationAspect.entries) {
+        guarantees[aspect] = CapabilityGuarantee.UNAVAILABLE
+    }
+    for ((aspect, guarantee) in overrides) {
+        guarantees[aspect] = guarantee
+    }
+    return MetadataPreservationCapabilities(guarantees)
+}
+
 data class FileMetadata(
     val path: Path,
     val type: EntryType,
@@ -2671,6 +2720,8 @@ private fun unsupportedProviderCreationAttributes(
 interface FilesystemProvider {
     fun capabilities(): FilesystemCapabilities
 
+    fun metadataPreservationCapabilities(): MetadataPreservationCapabilities
+
     fun tempDirectory(): Path
 
     @Throws(FilesystemException::class)
@@ -3602,6 +3653,17 @@ object Filesystem {
      * or concrete object being accessed.
      */
     fun capabilities(): FilesystemCapabilities = PlatformFilesystem.capabilities()
+
+    /**
+     * Returns backend-wide metadata preservation guarantees for copy/replace operations.
+     *
+     * This complements [capabilities] for metadata replay details such as owners, ACLs, DOS
+     * attributes, timestamps, and reparse metadata. It is still not a per-path probe: a
+     * [CapabilityGuarantee.BEST_EFFORT] aspect may fail at runtime when the underlying object,
+     * filesystem, provider, or privileges do not allow it.
+     */
+    fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        PlatformFilesystem.metadataPreservationCapabilities()
 
     fun tempDirectory(): Path = PlatformFilesystem.tempDirectory()
 
@@ -4781,6 +4843,9 @@ object Filesystem {
 @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
 object LocalFileSystem : FilesystemProvider {
     override fun capabilities(): FilesystemCapabilities = Filesystem.capabilities()
+
+    override fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        Filesystem.metadataPreservationCapabilities()
 
     override fun tempDirectory(): Path = Filesystem.tempDirectory()
 
@@ -7783,6 +7848,8 @@ fun MemoryMappedWindow.readBytes(
 
 internal expect object PlatformFilesystem {
     fun capabilities(): FilesystemCapabilities
+
+    fun metadataPreservationCapabilities(): MetadataPreservationCapabilities
 
     fun tempDirectory(): Path
 

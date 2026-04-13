@@ -25,6 +25,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileOwnerAttributeView
@@ -124,8 +125,11 @@ fun OpenFileHandle.duplicateFileChannel(): FileChannel =
 
 internal class JvmFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
+    private val metadataPreservationCapabilities: MetadataPreservationCapabilities = desktopJvmMetadataPreservationCapabilities(),
 ) {
     fun capabilities(): FilesystemCapabilities = capabilities
+
+    fun metadataPreservationCapabilities(): MetadataPreservationCapabilities = metadataPreservationCapabilities
 
     fun tempDirectory(): Path = Path(Paths.get(System.getProperty("java.io.tmpdir")).normalize().toString())
 
@@ -601,21 +605,21 @@ internal class JvmFilesystemDelegate(
 
         var applied = MetadataPreservationProfile.NONE
         try {
+            val sourcePosixView =
+                Files.getFileAttributeView(
+                    sourcePath,
+                    PosixFileAttributeView::class.java,
+                    *sourceLinkOptions,
+                )
+            val destinationPosixView =
+                Files.getFileAttributeView(
+                    targetPath,
+                    PosixFileAttributeView::class.java,
+                    *targetLinkOptions,
+                )
             if (MetadataPreservationAspect.POSIX_MODE in preservation) {
-                val sourcePosix =
-                    Files.getFileAttributeView(
-                        sourcePath,
-                        PosixFileAttributeView::class.java,
-                        *sourceLinkOptions,
-                    )
-                val destinationPosix =
-                    Files.getFileAttributeView(
-                        targetPath,
-                        PosixFileAttributeView::class.java,
-                        *targetLinkOptions,
-                    )
-                if (sourcePosix != null && destinationPosix != null) {
-                    destinationPosix.setPermissions(sourcePosix.readAttributes().permissions())
+                if (sourcePosixView != null && destinationPosixView != null) {
+                    destinationPosixView.setPermissions(sourcePosixView.readAttributes().permissions())
                     applied += MetadataPreservationAspect.POSIX_MODE
                 }
             }
@@ -640,6 +644,51 @@ internal class JvmFilesystemDelegate(
                     destinationDos.setSystem(sourceDosAttributes.isSystem)
                     destinationDos.setArchive(sourceDosAttributes.isArchive)
                     applied += MetadataPreservationAspect.DOS_ATTRIBUTES
+                }
+            }
+
+            if (MetadataPreservationAspect.OWNER in preservation) {
+                val sourceOwner =
+                    Files.getFileAttributeView(
+                        sourcePath,
+                        FileOwnerAttributeView::class.java,
+                        *sourceLinkOptions,
+                    )
+                val destinationOwner =
+                    Files.getFileAttributeView(
+                        targetPath,
+                        FileOwnerAttributeView::class.java,
+                        *targetLinkOptions,
+                    )
+                if (sourceOwner != null && destinationOwner != null) {
+                    destinationOwner.setOwner(sourceOwner.owner)
+                    applied += MetadataPreservationAspect.OWNER
+                }
+            }
+
+            if (MetadataPreservationAspect.GROUP in preservation) {
+                if (sourcePosixView != null && destinationPosixView != null) {
+                    destinationPosixView.setGroup(sourcePosixView.readAttributes().group())
+                    applied += MetadataPreservationAspect.GROUP
+                }
+            }
+
+            if (MetadataPreservationAspect.ACL in preservation) {
+                val sourceAcl =
+                    Files.getFileAttributeView(
+                        sourcePath,
+                        AclFileAttributeView::class.java,
+                        *sourceLinkOptions,
+                    )
+                val destinationAcl =
+                    Files.getFileAttributeView(
+                        targetPath,
+                        AclFileAttributeView::class.java,
+                        *targetLinkOptions,
+                    )
+                if (sourceAcl != null && destinationAcl != null) {
+                    destinationAcl.setAcl(ArrayList(sourceAcl.acl))
+                    applied += MetadataPreservationAspect.ACL
                 }
             }
 
@@ -2653,6 +2702,20 @@ internal fun desktopJvmFilesystemCapabilities(
         creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
+internal fun desktopJvmMetadataPreservationCapabilities(
+    osName: String = System.getProperty("os.name") ?: "unknown",
+): MetadataPreservationCapabilities =
+    metadataPreservationCapabilitiesOf(
+        MetadataPreservationAspect.LAST_MODIFIED_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.LAST_ACCESSED_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.CREATION_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.OWNER to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.GROUP to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.ACL to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.DOS_ATTRIBUTES to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.POSIX_MODE to CapabilityGuarantee.BEST_EFFORT,
+    )
+
 internal fun androidJvmFilesystemCapabilities(
     mappedBufferCleanerAvailable: Boolean = JVM_MAPPED_BUFFER_CLEANER != null,
 ): FilesystemCapabilities =
@@ -2678,7 +2741,18 @@ internal fun androidJvmFilesystemCapabilities(
         creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
     )
 
+internal fun androidJvmMetadataPreservationCapabilities(): MetadataPreservationCapabilities =
+    metadataPreservationCapabilitiesOf(
+        MetadataPreservationAspect.LAST_MODIFIED_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.LAST_ACCESSED_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.CREATION_TIME to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.OWNER to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.GROUP to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.POSIX_MODE to CapabilityGuarantee.BEST_EFFORT,
+    )
+
 internal val ANDROID_FILESYSTEM_CAPABILITIES = androidJvmFilesystemCapabilities()
+internal val ANDROID_METADATA_PRESERVATION_CAPABILITIES = androidJvmMetadataPreservationCapabilities()
 
 private inline fun <T> jvmFilesystem(
     path: Path,

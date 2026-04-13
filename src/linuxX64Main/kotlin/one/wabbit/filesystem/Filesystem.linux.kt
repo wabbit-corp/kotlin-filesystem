@@ -80,6 +80,9 @@ private const val RESOLVE_IN_ROOT_LINUX: ULong = 0x10u
 internal actual object PlatformFilesystem {
     actual fun capabilities(): FilesystemCapabilities = LINUX_FILESYSTEM_CAPABILITIES
 
+    actual fun metadataPreservationCapabilities(): MetadataPreservationCapabilities =
+        LINUX_METADATA_PRESERVATION_CAPABILITIES
+
     private val delegate =
         PosixFilesystemDelegate(
             capabilities = LINUX_FILESYSTEM_CAPABILITIES,
@@ -937,6 +940,15 @@ private val LINUX_FILESYSTEM_CAPABILITIES =
         memoryMap = CapabilityGuarantee.GUARANTEED,
         directMappedViews = CapabilityGuarantee.GUARANTEED,
         creationTimestamp = CapabilityGuarantee.BEST_EFFORT,
+    )
+
+private val LINUX_METADATA_PRESERVATION_CAPABILITIES =
+    metadataPreservationCapabilitiesOf(
+        MetadataPreservationAspect.POSIX_MODE to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.OWNER to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.GROUP to CapabilityGuarantee.BEST_EFFORT,
+        MetadataPreservationAspect.LAST_MODIFIED_TIME to CapabilityGuarantee.GUARANTEED,
+        MetadataPreservationAspect.LAST_ACCESSED_TIME to CapabilityGuarantee.GUARANTEED,
     )
 
 private fun linuxDataSync(
