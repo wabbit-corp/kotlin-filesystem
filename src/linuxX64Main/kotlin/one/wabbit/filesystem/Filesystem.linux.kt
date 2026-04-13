@@ -102,11 +102,12 @@ internal actual object PlatformFilesystem {
             punchHole = ::linuxPunchHole,
         )
 
-    actual fun open(path: Path, options: OpenOptions): FileHandle {
-        if (!options.rejectSymlinksInPath) {
-            return delegate.open(path, options)
-        }
+    actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
 
+    actual fun openRejectingSymlinksInPathOrNull(
+        path: Path,
+        options: OpenOptions,
+    ): FileHandle? {
         val creationMode =
             if (options.create || options.createNew) {
                 posixFileCreationMode(path, options.creationAttributes, "open")
@@ -119,7 +120,7 @@ internal actual object PlatformFilesystem {
                 flags = linuxOpenFlags(options),
                 mode = creationMode,
                 operation = "open",
-            ) ?: return delegate.open(path, options)
+            ) ?: return null
         return try {
             if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
                 throw FilesystemException(
@@ -139,15 +140,15 @@ internal actual object PlatformFilesystem {
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
-    ): DirectoryHandle {
-        if (!rejectSymlinksInPath) {
-            return delegate.openDirectory(path, followSymlinks)
-        }
+    ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
 
+    actual fun openDirectoryRejectingSymlinksInPathOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle? {
         val flags = O_RDONLY or O_DIRECTORY or (if (!followSymlinks) O_NOFOLLOW else 0) or O_CLOEXEC
         val fd = linuxOpenAt2(path, flags, mode = 0, operation = "open-directory")
-            ?: return delegate.openDirectory(path, followSymlinks)
+            ?: return null
         return try {
             if (openedPosixType(path, fd) != EntryType.DIRECTORY) {
                 throw FilesystemException(
@@ -186,13 +187,15 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
-    ): AtomicAppendingFileHandle {
-        if (!rejectSymlinksInPath) {
-            return delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
-        }
+    ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
 
+    actual fun openAtomicAppendRejectingSymlinksInPathOrNull(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle? {
         val creationMode =
             if (create) {
                 posixFileCreationMode(path, creationAttributes, "open-atomic-append")
@@ -206,7 +209,7 @@ internal actual object PlatformFilesystem {
                 (if (create) O_CREAT else 0) or
                 (if (!followSymlinks) O_NOFOLLOW else 0)
         val fd = linuxOpenAt2(path, flags, creationMode, "open-atomic-append")
-            ?: return delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
+            ?: return null
         return try {
             if (openedPosixType(path, fd) == EntryType.DIRECTORY) {
                 throw FilesystemException(

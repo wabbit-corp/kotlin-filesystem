@@ -3749,18 +3749,19 @@ object Filesystem {
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): DirectoryHandle {
+        val effectivePath = effectivePathForSymlinkPolicy(path, symlinkPolicy)
         if (symlinkPolicy.rejectsAnyInPath) {
             validateNoSymlinksInPath(
                 path = path,
                 missingPathPolicy = MissingPathPolicy.NONE,
                 operation = "open-directory",
             )
+            PlatformFilesystem.openDirectoryRejectingSymlinksInPathOrNull(
+                effectivePath,
+                symlinkPolicy.followsFinalComponent,
+            )?.let { return it }
         }
-        return PlatformFilesystem.openDirectory(
-            effectivePathForSymlinkPolicy(path, symlinkPolicy),
-            symlinkPolicy.followsFinalComponent,
-            symlinkPolicy.rejectsAnyInPath,
-        )
+        return PlatformFilesystem.openDirectory(effectivePath, symlinkPolicy.followsFinalComponent)
     }
 
     @Throws(FilesystemException::class)
@@ -4035,18 +4036,24 @@ object Filesystem {
         require(create || creationAttributes.isEmpty) {
             "creationAttributes require create=true for openAtomicAppend"
         }
+        val effectivePath = effectivePathForSymlinkPolicy(path, symlinkPolicy)
         if (symlinkPolicy.rejectsAnyInPath) {
             validateNoSymlinksInPath(
                 path = path,
                 missingPathPolicy = if (create) MissingPathPolicy.LEAF_ONLY else MissingPathPolicy.NONE,
                 operation = "open-atomic-append",
             )
+            PlatformFilesystem.openAtomicAppendRejectingSymlinksInPathOrNull(
+                effectivePath,
+                create = create,
+                followSymlinks = symlinkPolicy.followsFinalComponent,
+                creationAttributes = creationAttributes,
+            )?.let { return it }
         }
         return PlatformFilesystem.openAtomicAppend(
-            effectivePathForSymlinkPolicy(path, symlinkPolicy),
+            effectivePath,
             create = create,
             followSymlinks = symlinkPolicy.followsFinalComponent,
-            rejectSymlinksInPath = symlinkPolicy.rejectsAnyInPath,
             creationAttributes = creationAttributes,
         )
     }
@@ -4100,6 +4107,7 @@ object Filesystem {
         path: Path,
         options: OpenOptions = OpenOptions(),
     ): FileHandle {
+        val effectivePath = effectivePathForFollowPolicy(path, options.followSymlinks)
         if (options.rejectSymlinksInPath) {
             validateNoSymlinksInPath(
                 path = path,
@@ -4111,9 +4119,20 @@ object Filesystem {
                     },
                 operation = "open",
             )
+            PlatformFilesystem.openRejectingSymlinksInPathOrNull(
+                effectivePath,
+                options,
+            )?.let { return it }
         }
-        return PlatformFilesystem.open(effectivePathForFollowPolicy(path, options.followSymlinks), options)
+        return PlatformFilesystem.open(effectivePath, platformOpenOptions(options))
     }
+
+    private fun platformOpenOptions(options: OpenOptions): OpenOptions =
+        if (!options.rejectSymlinksInPath) {
+            options
+        } else {
+            options.copy(symlinkPolicy = lookupSymlinkPolicy(options.followSymlinks))
+        }
 
     @Throws(FilesystemException::class)
     fun readAllBytes(
@@ -8125,11 +8144,20 @@ internal expect object PlatformFilesystem {
 
     fun tempDirectory(): Path
 
+    fun openRejectingSymlinksInPathOrNull(
+        path: Path,
+        options: OpenOptions,
+    ): FileHandle?
+
     fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean = false,
     ): DirectoryHandle
+
+    fun openDirectoryRejectingSymlinksInPathOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle?
 
     fun open(path: Path, options: OpenOptions): FileHandle
 
@@ -8144,9 +8172,15 @@ internal expect object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean = false,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle
+
+    fun openAtomicAppendRejectingSymlinksInPathOrNull(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle?
 
     fun stat(path: Path, followSymlinks: Boolean): FileMetadata
 
@@ -9276,7 +9310,7 @@ private fun listEntriesEachImpl(
             )
     }
 
-    PlatformFilesystem.openDirectory(listingPath, options.followSymlinks, rejectSymlinksInPath = false).use { directory ->
+    PlatformFilesystem.openDirectory(listingPath, options.followSymlinks).use { directory ->
         directory.listEntriesEach(visitor)
     }
 }

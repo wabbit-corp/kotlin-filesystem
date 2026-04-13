@@ -120,10 +120,14 @@ class FilesystemLinuxTest {
 
             val error =
                 assertFailsWith<FilesystemException> {
-                    PlatformFilesystem.open(
-                        childOf(linkDir, "payload.bin"),
-                        OpenOptions.readOnly(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
-                    )
+                    checkNotNull(
+                        PlatformFilesystem.openRejectingSymlinksInPathOrNull(
+                            childOf(linkDir, "payload.bin"),
+                            OpenOptions.readOnly(symlinkPolicy = SymlinkPolicy.RejectAnyInPath),
+                        ),
+                    ) {
+                        "Expected Linux whole-path open fast path to be available"
+                    }
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
@@ -144,11 +148,14 @@ class FilesystemLinuxTest {
 
             val error =
                 assertFailsWith<FilesystemException> {
-                    PlatformFilesystem.openDirectory(
-                        childOf(linkDir, "nested"),
-                        followSymlinks = false,
-                        rejectSymlinksInPath = true,
-                    )
+                    checkNotNull(
+                        PlatformFilesystem.openDirectoryRejectingSymlinksInPathOrNull(
+                            childOf(linkDir, "nested"),
+                            followSymlinks = false,
+                        ),
+                    ) {
+                        "Expected Linux whole-path directory open fast path to be available"
+                    }
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
@@ -170,13 +177,16 @@ class FilesystemLinuxTest {
 
             val error =
                 assertFailsWith<FilesystemException> {
-                    PlatformFilesystem.openAtomicAppend(
-                        path = childOf(linkDir, "events.log"),
-                        create = false,
-                        followSymlinks = false,
-                        rejectSymlinksInPath = true,
-                        creationAttributes = CreationAttributes.NONE,
-                    )
+                    checkNotNull(
+                        PlatformFilesystem.openAtomicAppendRejectingSymlinksInPathOrNull(
+                            path = childOf(linkDir, "events.log"),
+                            create = false,
+                            followSymlinks = false,
+                            creationAttributes = CreationAttributes.NONE,
+                        ),
+                    ) {
+                        "Expected Linux whole-path atomic append fast path to be available"
+                    }
                 }
 
             assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)

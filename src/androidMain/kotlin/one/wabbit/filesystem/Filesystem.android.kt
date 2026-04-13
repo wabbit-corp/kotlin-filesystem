@@ -16,11 +16,20 @@ internal actual object PlatformFilesystem {
 
     actual fun tempDirectory(): Path = delegate.tempDirectory()
 
+    actual fun openRejectingSymlinksInPathOrNull(
+        path: Path,
+        options: OpenOptions,
+    ): FileHandle? = null
+
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
     ): DirectoryHandle = delegate.openDirectory(path, followSymlinks)
+
+    actual fun openDirectoryRejectingSymlinksInPathOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle? = null
 
     actual fun open(path: Path, options: OpenOptions): FileHandle = delegate.open(path, options)
 
@@ -35,9 +44,15 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle = delegate.openAtomicAppend(path, create, followSymlinks, creationAttributes)
+
+    actual fun openAtomicAppendRejectingSymlinksInPathOrNull(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle? = null
 
     actual fun stat(
         path: Path,

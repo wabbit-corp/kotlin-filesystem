@@ -268,10 +268,14 @@ internal actual object PlatformFilesystem {
 
     actual fun tempDirectory(): Path = windowsTempDirectoryPath(getenv("TEMP")?.toKString(), getenv("TMP")?.toKString())
 
+    actual fun openRejectingSymlinksInPathOrNull(
+        path: Path,
+        options: OpenOptions,
+    ): FileHandle? = null
+
     actual fun openDirectory(
         path: Path,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
     ): DirectoryHandle {
         val handle =
             openWindowsPathHandle(
@@ -314,6 +318,11 @@ internal actual object PlatformFilesystem {
             throw t
         }
     }
+
+    actual fun openDirectoryRejectingSymlinksInPathOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): DirectoryHandle? = null
 
     actual fun open(
         path: Path,
@@ -425,7 +434,6 @@ internal actual object PlatformFilesystem {
         path: Path,
         create: Boolean,
         followSymlinks: Boolean,
-        rejectSymlinksInPath: Boolean,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
         val creationDisposition = if (create) OPEN_ALWAYS else OPEN_EXISTING
@@ -479,6 +487,13 @@ internal actual object PlatformFilesystem {
             throw e
         }
     }
+
+    actual fun openAtomicAppendRejectingSymlinksInPathOrNull(
+        path: Path,
+        create: Boolean,
+        followSymlinks: Boolean,
+        creationAttributes: CreationAttributes,
+    ): AtomicAppendingFileHandle? = null
 
     actual fun stat(
         path: Path,
@@ -1173,7 +1188,6 @@ private class WindowsDirectoryHandle(
         return PlatformFilesystem.openDirectory(
             directoryEntryPath(path, name),
             symlinkPolicy.followsFinalComponent,
-            rejectSymlinksInPath = false,
         )
     }
 
