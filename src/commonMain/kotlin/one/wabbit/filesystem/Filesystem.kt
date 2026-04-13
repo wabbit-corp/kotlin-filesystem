@@ -445,110 +445,130 @@ enum class FilesystemOperation {
     UNKNOWN,
     ;
 
-    companion object {
-        fun fromLegacyLabel(label: String?): FilesystemOperation =
-            when (label) {
-                null -> UNKNOWN
-                "append" -> APPEND
-                "atomic-replace" -> ATOMIC_REPLACE
-                "atomic-replace-publish" -> ATOMIC_REPLACE_PUBLISH
-                "atomic-replace-temp-verify" -> ATOMIC_REPLACE_TEMP_VERIFY
-                "close" -> CLOSE
-                "CloseHandle" -> CLOSE_HANDLE
-                "closed" -> CLOSED
-                "clone" -> CLONE
-                "copy" -> COPY
-                "copy-fast" -> COPY_FAST
-                "copy-tree" -> COPY_TREE
-                "copy-metadata" -> COPY_METADATA
-                "CreateFileMappingW" -> CREATE_FILE_MAPPING
-                "create-temp" -> CREATE_TEMP_FILE
-                "create-temp-directory" -> CREATE_TEMP_DIRECTORY
-                "delete" -> DELETE
-                "DuplicateHandle" -> DUPLICATE_HANDLE
-                "fallocate-punch-hole" -> FALLOCATE_PUNCH_HOLE
-                "fcntl-unlock" -> FCNTL_UNLOCK
-                "fdatasync" -> FDATASYNC
-                "fdopendir" -> FDOPENDIR
-                "file-channel" -> FILE_CHANNEL
-                "FSCTL_SET_SPARSE" -> FSCTL_SET_SPARSE
-                "FSCTL_SET_ZERO_DATA" -> FSCTL_SET_ZERO_DATA
-                "fstat" -> FSTAT
-                "fstat-open" -> FSTAT_OPEN
-                "F_PREALLOCATE" -> F_PREALLOCATE
-                "fsync" -> FSYNC
-                "fsync-directory" -> FSYNC_DIRECTORY
-                "ftruncate" -> FTRUNCATE
-                "ftruncate-preallocate" -> FTRUNCATE_PREALLOCATE
-                "F_FULLFSYNC" -> FULL_FILE_SYNC
-                "FlushFileBuffers" -> FLUSH_FILE_BUFFERS
-                "FlushViewOfFile" -> FLUSH_VIEW_OF_FILE
-                "getrandom" -> GETRANDOM
-                "hardlink" -> HARDLINK
-                "list" -> LIST
-                "lock" -> LOCK
-                "MapViewOfFile" -> MAP_VIEW_OF_FILE
-                "mmap" -> MEMORY_MAP
-                "mmap-direct-view" -> MEMORY_MAP_DIRECT_VIEW
-                "mmap-window-get" -> MEMORY_MAP_WINDOW_GET
-                "mmap-window-set" -> MEMORY_MAP_WINDOW_SET
-                "mkdir" -> MKDIR
-                "msync" -> MSYNC
-                "munmap" -> MUNMAP
-                "open" -> OPEN
-                "open-atomic-append" -> OPEN_ATOMIC_APPEND
-                "open-directory" -> OPEN_DIRECTORY
-                "open-directory-list" -> OPEN_DIRECTORY_LIST
-                "open-posix-directory" -> OPEN_POSIX_DIRECTORY
-                "open-posix-raw-directory" -> OPEN_POSIX_RAW_DIRECTORY
-                "opendir" -> OPENDIR
-                "posix-directory-descriptor" -> POSIX_DIRECTORY_DESCRIPTOR
-                "posix_fallocate" -> POSIX_FALLOCATE
-                "posix-file-descriptor" -> POSIX_FILE_DESCRIPTOR
-                "pread" -> PREAD
-                "pwrite" -> PWRITE
-                "read-exact" -> READ_EXACT
-                "readlink" -> READLINK
-                "remove" -> REMOVE
-                "rename" -> RENAME
-                "rename-atomic" -> RENAME_ATOMIC
-                "replace-tree" -> REPLACE_TREE
-                "replace-file" -> REPLACE_FILE
-                "same-file" -> SAME_FILE
-                "get-acl" -> GET_ACL
-                "set-acl" -> SET_ACL
-                "list-extended-attributes" -> LIST_EXTENDED_ATTRIBUTES
-                "read-extended-attribute" -> READ_EXTENDED_ATTRIBUTE
-                "set-extended-attribute" -> SET_EXTENDED_ATTRIBUTE
-                "remove-extended-attribute" -> REMOVE_EXTENDED_ATTRIBUTE
-                "read-windows-security-descriptor" -> READ_WINDOWS_SECURITY_DESCRIPTOR
-                "set-windows-security-descriptor" -> SET_WINDOWS_SECURITY_DESCRIPTOR
-                "set-dos-attributes" -> SET_DOS_ATTRIBUTES
-                "set-group" -> SET_GROUP
-                "set-owner" -> SET_OWNER
-                "set-posix-permissions" -> SET_POSIX_PERMISSIONS
-                "set-posix-file-flags" -> SET_POSIX_FILE_FLAGS
-                "set-timestamps" -> SET_TIMESTAMPS
-                "size" -> SIZE
-                "stat" -> STAT
-                "sync-tree" -> SYNC_TREE
-                "symlink" -> SYMLINK
-                "sync-directory" -> SYNC_DIRECTORY
-                "truncate" -> TRUNCATE
-                "tryLock" -> TRY_LOCK
-                "unlock" -> UNLOCK
-                "validate-no-symlinks" -> VALIDATE_NO_SYMLINKS
-                "walk" -> WALK
-                "windows-handle" -> WINDOWS_HANDLE
-                "write-all-bytes" -> WRITE_ALL_BYTES
-                "UnmapViewOfFile" -> UNMAP_VIEW_OF_FILE
-                else -> UNKNOWN
-            }
-
-        @Deprecated("Use fromLegacyLabel only for compatibility shims.")
-        fun fromLabel(label: String?): FilesystemOperation = fromLegacyLabel(label)
-    }
+    companion object
 }
+
+private val LEGACY_OPERATION_KIND_BY_LABEL: Map<String, FilesystemOperation> =
+    linkedMapOf(
+        "append" to FilesystemOperation.APPEND,
+        "atomic-replace" to FilesystemOperation.ATOMIC_REPLACE,
+        "atomic-replace-publish" to FilesystemOperation.ATOMIC_REPLACE_PUBLISH,
+        "atomic-replace-temp-verify" to FilesystemOperation.ATOMIC_REPLACE_TEMP_VERIFY,
+        "close" to FilesystemOperation.CLOSE,
+        "CloseHandle" to FilesystemOperation.CLOSE_HANDLE,
+        "closed" to FilesystemOperation.CLOSED,
+        "clone" to FilesystemOperation.CLONE,
+        "copy" to FilesystemOperation.COPY,
+        "copy-fast" to FilesystemOperation.COPY_FAST,
+        "copy-tree" to FilesystemOperation.COPY_TREE,
+        "copy-metadata" to FilesystemOperation.COPY_METADATA,
+        "CreateFileMappingW" to FilesystemOperation.CREATE_FILE_MAPPING,
+        "create-temp" to FilesystemOperation.CREATE_TEMP_FILE,
+        "create-temp-directory" to FilesystemOperation.CREATE_TEMP_DIRECTORY,
+        "delete" to FilesystemOperation.DELETE,
+        "DuplicateHandle" to FilesystemOperation.DUPLICATE_HANDLE,
+        "fallocate-punch-hole" to FilesystemOperation.FALLOCATE_PUNCH_HOLE,
+        "fcntl-unlock" to FilesystemOperation.FCNTL_UNLOCK,
+        "fdatasync" to FilesystemOperation.FDATASYNC,
+        "fdopendir" to FilesystemOperation.FDOPENDIR,
+        "file-channel" to FilesystemOperation.FILE_CHANNEL,
+        "FSCTL_SET_SPARSE" to FilesystemOperation.FSCTL_SET_SPARSE,
+        "FSCTL_SET_ZERO_DATA" to FilesystemOperation.FSCTL_SET_ZERO_DATA,
+        "fstat" to FilesystemOperation.FSTAT,
+        "fstat-open" to FilesystemOperation.FSTAT_OPEN,
+        "F_PREALLOCATE" to FilesystemOperation.F_PREALLOCATE,
+        "fsync" to FilesystemOperation.FSYNC,
+        "fsync-directory" to FilesystemOperation.FSYNC_DIRECTORY,
+        "ftruncate" to FilesystemOperation.FTRUNCATE,
+        "ftruncate-preallocate" to FilesystemOperation.FTRUNCATE_PREALLOCATE,
+        "F_FULLFSYNC" to FilesystemOperation.FULL_FILE_SYNC,
+        "FlushFileBuffers" to FilesystemOperation.FLUSH_FILE_BUFFERS,
+        "FlushViewOfFile" to FilesystemOperation.FLUSH_VIEW_OF_FILE,
+        "getrandom" to FilesystemOperation.GETRANDOM,
+        "hardlink" to FilesystemOperation.HARDLINK,
+        "list" to FilesystemOperation.LIST,
+        "lock" to FilesystemOperation.LOCK,
+        "MapViewOfFile" to FilesystemOperation.MAP_VIEW_OF_FILE,
+        "mmap" to FilesystemOperation.MEMORY_MAP,
+        "mmap-direct-view" to FilesystemOperation.MEMORY_MAP_DIRECT_VIEW,
+        "mmap-window-get" to FilesystemOperation.MEMORY_MAP_WINDOW_GET,
+        "mmap-window-set" to FilesystemOperation.MEMORY_MAP_WINDOW_SET,
+        "mkdir" to FilesystemOperation.MKDIR,
+        "msync" to FilesystemOperation.MSYNC,
+        "munmap" to FilesystemOperation.MUNMAP,
+        "open" to FilesystemOperation.OPEN,
+        "open-atomic-append" to FilesystemOperation.OPEN_ATOMIC_APPEND,
+        "open-directory" to FilesystemOperation.OPEN_DIRECTORY,
+        "open-directory-list" to FilesystemOperation.OPEN_DIRECTORY_LIST,
+        "open-posix-directory" to FilesystemOperation.OPEN_POSIX_DIRECTORY,
+        "open-posix-raw-directory" to FilesystemOperation.OPEN_POSIX_RAW_DIRECTORY,
+        "opendir" to FilesystemOperation.OPENDIR,
+        "posix-directory-descriptor" to FilesystemOperation.POSIX_DIRECTORY_DESCRIPTOR,
+        "posix_fallocate" to FilesystemOperation.POSIX_FALLOCATE,
+        "posix-file-descriptor" to FilesystemOperation.POSIX_FILE_DESCRIPTOR,
+        "pread" to FilesystemOperation.PREAD,
+        "pwrite" to FilesystemOperation.PWRITE,
+        "read-exact" to FilesystemOperation.READ_EXACT,
+        "readlink" to FilesystemOperation.READLINK,
+        "remove" to FilesystemOperation.REMOVE,
+        "rename" to FilesystemOperation.RENAME,
+        "rename-atomic" to FilesystemOperation.RENAME_ATOMIC,
+        "replace-tree" to FilesystemOperation.REPLACE_TREE,
+        "replace-file" to FilesystemOperation.REPLACE_FILE,
+        "same-file" to FilesystemOperation.SAME_FILE,
+        "get-acl" to FilesystemOperation.GET_ACL,
+        "set-acl" to FilesystemOperation.SET_ACL,
+        "list-extended-attributes" to FilesystemOperation.LIST_EXTENDED_ATTRIBUTES,
+        "read-extended-attribute" to FilesystemOperation.READ_EXTENDED_ATTRIBUTE,
+        "set-extended-attribute" to FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+        "remove-extended-attribute" to FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE,
+        "read-windows-security-descriptor" to FilesystemOperation.READ_WINDOWS_SECURITY_DESCRIPTOR,
+        "set-windows-security-descriptor" to FilesystemOperation.SET_WINDOWS_SECURITY_DESCRIPTOR,
+        "set-dos-attributes" to FilesystemOperation.SET_DOS_ATTRIBUTES,
+        "set-group" to FilesystemOperation.SET_GROUP,
+        "set-owner" to FilesystemOperation.SET_OWNER,
+        "set-posix-permissions" to FilesystemOperation.SET_POSIX_PERMISSIONS,
+        "set-posix-file-flags" to FilesystemOperation.SET_POSIX_FILE_FLAGS,
+        "set-timestamps" to FilesystemOperation.SET_TIMESTAMPS,
+        "size" to FilesystemOperation.SIZE,
+        "stat" to FilesystemOperation.STAT,
+        "sync-tree" to FilesystemOperation.SYNC_TREE,
+        "symlink" to FilesystemOperation.SYMLINK,
+        "sync-directory" to FilesystemOperation.SYNC_DIRECTORY,
+        "truncate" to FilesystemOperation.TRUNCATE,
+        "tryLock" to FilesystemOperation.TRY_LOCK,
+        "unlock" to FilesystemOperation.UNLOCK,
+        "validate-no-symlinks" to FilesystemOperation.VALIDATE_NO_SYMLINKS,
+        "walk" to FilesystemOperation.WALK,
+        "windows-handle" to FilesystemOperation.WINDOWS_HANDLE,
+        "write-all-bytes" to FilesystemOperation.WRITE_ALL_BYTES,
+        "UnmapViewOfFile" to FilesystemOperation.UNMAP_VIEW_OF_FILE,
+    )
+
+private val DEFAULT_OPERATION_DETAIL_BY_KIND: Map<FilesystemOperation, String> =
+    buildMap {
+        LEGACY_OPERATION_KIND_BY_LABEL.forEach { (label, kind) ->
+            putIfAbsent(kind, label)
+        }
+    }
+
+internal val FilesystemOperation.defaultOperationDetail: String
+    get() = DEFAULT_OPERATION_DETAIL_BY_KIND[this] ?: name.lowercase().replace('_', '-')
+
+internal data class OperationTag(
+    val kind: FilesystemOperation,
+    val detail: String = kind.defaultOperationDetail,
+)
+
+internal fun FilesystemOperation.tag(detail: String = defaultOperationDetail): OperationTag =
+    OperationTag(this, detail)
+
+internal fun FilesystemOperation.Companion.fromLegacyLabel(label: String?): FilesystemOperation =
+    if (label == null) {
+        FilesystemOperation.UNKNOWN
+    } else {
+        LEGACY_OPERATION_KIND_BY_LABEL[label] ?: FilesystemOperation.UNKNOWN
+    }
 
 /**
  * Global backend capability guarantees.
@@ -2045,6 +2065,28 @@ open class FilesystemException(
     val isNameResolutionLike: Boolean
         get() = code.isNameResolutionLike
 
+    internal constructor(
+        message: String,
+        path: Path? = null,
+        targetPath: Path? = null,
+        code: FilesystemErrorCode = FilesystemErrorCode.IO,
+        operation: OperationTag,
+        platformError: FilesystemPlatformError? = null,
+        cause: Throwable? = null,
+    ) : this(
+        message = message,
+        path = path,
+        targetPath = targetPath,
+        code = code,
+        operationKind = operation.kind,
+        operationDetail = operation.detail,
+        platformError = platformError,
+        cause = cause,
+    )
+
+    @Deprecated(
+        message = "Compatibility shim only. Use the OperationTag constructor or explicit operationKind/operationDetail.",
+    )
     constructor(
         message: String,
         path: Path? = null,
@@ -3058,7 +3100,12 @@ interface FilesystemProvider {
     fun openAnchoredRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
+    ): RootHandle =
+        requireAnchoredRootHandle(
+            openRoot(path, resolutionPolicy),
+            path,
+            FilesystemOperation.OPEN_DIRECTORY.tag("open-anchored-root"),
+        )
 
     @Throws(FilesystemException::class)
     fun openDirectory(
@@ -3070,7 +3117,12 @@ interface FilesystemProvider {
     fun openAnchoredDirectory(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
+    ): DirectoryHandle =
+        requireAnchoredDirectoryHandle(
+            openDirectory(path, symlinkPolicy),
+            path,
+            FilesystemOperation.OPEN_DIRECTORY.tag("open-anchored-directory"),
+        )
 
     @Throws(FilesystemException::class)
     fun openDirectory(
@@ -3418,7 +3470,12 @@ interface FilesystemProvider {
         creationAttributes: CreationAttributes,
     ) {
         if (createParentDirectories) {
-            ensureParentDirectoriesForLookupPath(path, creationAttributes, symlinkPolicy, operation = "write-all-bytes")
+            ensureParentDirectoriesForLookupPath(
+                path,
+                creationAttributes,
+                symlinkPolicy,
+                operation = FilesystemOperation.WRITE_ALL_BYTES.tag(),
+            )
         }
         openWriteOnly(
             path = path,
@@ -4265,7 +4322,12 @@ object Filesystem {
     fun openAnchoredRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): RootHandle = requireAnchoredRootHandle(openRoot(path, resolutionPolicy), path, "open-anchored-root")
+    ): RootHandle =
+        requireAnchoredRootHandle(
+            openRoot(path, resolutionPolicy),
+            path,
+            FilesystemOperation.OPEN_DIRECTORY.tag("open-anchored-root"),
+        )
 
     @Throws(FilesystemException::class)
     fun openDirectory(
@@ -4277,7 +4339,7 @@ object Filesystem {
             validateNoSymlinksInPath(
                 path = path,
                 missingPathPolicy = MissingPathPolicy.NONE,
-                operation = "open-directory",
+                operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
             )
             PlatformFilesystem.openDirectoryRejectingSymlinksInPathOrNull(
                 effectivePath,
@@ -4291,7 +4353,12 @@ object Filesystem {
     fun openAnchoredDirectory(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): DirectoryHandle = requireAnchoredDirectoryHandle(openDirectory(path, symlinkPolicy), path, "open-anchored-directory")
+    ): DirectoryHandle =
+        requireAnchoredDirectoryHandle(
+            openDirectory(path, symlinkPolicy),
+            path,
+            FilesystemOperation.OPEN_DIRECTORY.tag("open-anchored-directory"),
+        )
 
     @Throws(FilesystemException::class)
     fun openDirectory(
@@ -4527,7 +4594,7 @@ object Filesystem {
             validateNoSymlinksInPath(
                 path = path,
                 missingPathPolicy = if (create) MissingPathPolicy.LEAF_ONLY else MissingPathPolicy.NONE,
-                operation = "open-atomic-append",
+                operation = FilesystemOperation.OPEN_ATOMIC_APPEND.tag(),
             )
             PlatformFilesystem.openAtomicAppendRejectingSymlinksInPathOrNull(
                 effectivePath,
@@ -4595,7 +4662,7 @@ object Filesystem {
                     } else {
                         MissingPathPolicy.NONE
                     },
-                operation = "open",
+                operation = FilesystemOperation.OPEN.tag(),
             )
             PlatformFilesystem.openRejectingSymlinksInPathOrNull(
                 effectivePath,
@@ -4642,7 +4709,12 @@ object Filesystem {
         creationAttributes: CreationAttributes = CreationAttributes.NONE,
     ) {
         if (createParentDirectories) {
-            ensureParentDirectoriesForLookupPath(path, creationAttributes, symlinkPolicy, operation = "write-all-bytes")
+            ensureParentDirectoriesForLookupPath(
+                path,
+                creationAttributes,
+                symlinkPolicy,
+                operation = FilesystemOperation.WRITE_ALL_BYTES.tag(),
+            )
         }
         openWriteOnly(
             path = path,
@@ -4887,7 +4959,7 @@ object Filesystem {
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
     ): FileMetadata {
-        val effectivePath = preparedPathForPathApi(path, symlinkPolicy, operation = "stat")
+        val effectivePath = preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.STAT.tag())
         val metadata = PlatformFilesystem.stat(effectivePath, symlinkPolicy.followsFinalComponent)
         return if (metadata.path == path) metadata else metadata.copy(path = path)
     }
@@ -4926,8 +4998,8 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): Boolean =
         PlatformFilesystem.sameFile(
-            preparedPathForPathApi(first, symlinkPolicy, operation = "same-file"),
-            preparedPathForPathApi(second, symlinkPolicy, operation = "same-file"),
+            preparedPathForPathApi(first, symlinkPolicy, operation = FilesystemOperation.SAME_FILE.tag()),
+            preparedPathForPathApi(second, symlinkPolicy, operation = FilesystemOperation.SAME_FILE.tag()),
             symlinkPolicy.followsFinalComponent,
         )
 
@@ -4984,7 +5056,7 @@ object Filesystem {
             return
         }
         PlatformFilesystem.setTimestamps(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-timestamps"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_TIMESTAMPS.tag()),
             update,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5006,7 +5078,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setPosixPermissions(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-posix-permissions"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_POSIX_PERMISSIONS.tag()),
             permissions,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5028,7 +5100,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setDosAttributes(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-dos-attributes"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_DOS_ATTRIBUTES.tag()),
             attributes,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5086,7 +5158,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setOwner(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-owner"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_OWNER.tag()),
             owner,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5106,7 +5178,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setGroup(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-group"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_GROUP.tag()),
             group,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5125,7 +5197,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): FileAcl =
         PlatformFilesystem.readAcl(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "get-acl"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.GET_ACL.tag()),
             symlinkPolicy.followsFinalComponent,
         )
 
@@ -5142,7 +5214,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setAcl(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-acl"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_ACL.tag()),
             acl,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5161,7 +5233,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): List<ExtendedAttributeName> =
         PlatformFilesystem.listExtendedAttributes(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "list-extended-attributes"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.LIST_EXTENDED_ATTRIBUTES.tag()),
             symlinkPolicy.followsFinalComponent,
         )
 
@@ -5178,7 +5250,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): ByteArray? =
         PlatformFilesystem.readExtendedAttribute(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "read-extended-attribute"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.READ_EXTENDED_ATTRIBUTE.tag()),
             name,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5199,7 +5271,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.writeExtendedAttribute(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-extended-attribute"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_EXTENDED_ATTRIBUTE.tag()),
             name,
             value,
             mode,
@@ -5224,7 +5296,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.removeExtendedAttribute(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "remove-extended-attribute"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE.tag()),
             name,
             ignoreMissing,
             symlinkPolicy.followsFinalComponent,
@@ -5245,7 +5317,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ): WindowsSecurityDescriptor =
         PlatformFilesystem.readWindowsSecurityDescriptor(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "read-windows-security-descriptor"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.READ_WINDOWS_SECURITY_DESCRIPTOR.tag()),
             symlinkPolicy.followsFinalComponent,
         )
 
@@ -5262,7 +5334,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setWindowsSecurityDescriptor(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-windows-security-descriptor"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_WINDOWS_SECURITY_DESCRIPTOR.tag()),
             descriptor,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5282,7 +5354,7 @@ object Filesystem {
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.Follow,
     ) {
         PlatformFilesystem.setPosixFileFlags(
-            preparedPathForPathApi(path, symlinkPolicy, operation = "set-posix-file-flags"),
+            preparedPathForPathApi(path, symlinkPolicy, operation = FilesystemOperation.SET_POSIX_FILE_FLAGS.tag()),
             flags,
             symlinkPolicy.followsFinalComponent,
         )
@@ -5302,7 +5374,7 @@ object Filesystem {
         symlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ) {
         PlatformFilesystem.createDirectory(
-            preparedPathForEntryApi(path, symlinkPolicy, "mkdir", MissingPathPolicy.LEAF_ONLY),
+            preparedPathForEntryApi(path, symlinkPolicy, FilesystemOperation.MKDIR.tag(), MissingPathPolicy.LEAF_ONLY),
             creationAttributes,
         )
     }
@@ -5457,7 +5529,12 @@ object Filesystem {
         linkSymlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ) {
         PlatformFilesystem.createSymbolicLink(
-            preparedPathForEntryApi(link, linkSymlinkPolicy, "create-symbolic-link", MissingPathPolicy.LEAF_ONLY),
+            preparedPathForEntryApi(
+                link,
+                linkSymlinkPolicy,
+                FilesystemOperation.SYMLINK.tag("create-symbolic-link"),
+                MissingPathPolicy.LEAF_ONLY,
+            ),
             target,
             targetIsDirectory,
         )
@@ -5469,7 +5546,7 @@ object Filesystem {
         symlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ): LinkInfo =
         PlatformFilesystem.readLinkInfo(
-            preparedPathForEntryApi(path, symlinkPolicy, "read-link"),
+            preparedPathForEntryApi(path, symlinkPolicy, FilesystemOperation.READLINK.tag("read-link")),
         )
 
     @Throws(FilesystemException::class)
@@ -5486,8 +5563,17 @@ object Filesystem {
         existingSymlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ) {
         PlatformFilesystem.createHardLink(
-            preparedPathForEntryApi(link, linkSymlinkPolicy, "create-hard-link", MissingPathPolicy.LEAF_ONLY),
-            preparedPathForEntryApi(existing, existingSymlinkPolicy, "create-hard-link"),
+            preparedPathForEntryApi(
+                link,
+                linkSymlinkPolicy,
+                FilesystemOperation.HARDLINK.tag("create-hard-link"),
+                MissingPathPolicy.LEAF_ONLY,
+            ),
+            preparedPathForEntryApi(
+                existing,
+                existingSymlinkPolicy,
+                FilesystemOperation.HARDLINK.tag("create-hard-link"),
+            ),
         )
     }
 
@@ -5511,7 +5597,7 @@ object Filesystem {
                 } else {
                     MissingPathPolicy.NONE
                 },
-            operation = "validate-no-symlinks",
+            operation = FilesystemOperation.VALIDATE_NO_SYMLINKS.tag(),
         )
     }
 
@@ -5525,8 +5611,14 @@ object Filesystem {
         targetSymlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ) {
         PlatformFilesystem.move(
-            source = preparedPathForEntryApi(source, sourceSymlinkPolicy, "move"),
-            target = preparedPathForEntryApi(target, targetSymlinkPolicy, "move", MissingPathPolicy.LEAF_ONLY),
+            source = preparedPathForEntryApi(source, sourceSymlinkPolicy, FilesystemOperation.RENAME.tag("move")),
+            target =
+                preparedPathForEntryApi(
+                    target,
+                    targetSymlinkPolicy,
+                    FilesystemOperation.RENAME.tag("move"),
+                    MissingPathPolicy.LEAF_ONLY,
+                ),
             replaceExisting = replaceExisting,
             atomic = atomic,
         )
@@ -5537,7 +5629,9 @@ object Filesystem {
         path: Path,
         symlinkPolicy: EntryPathSymlinkPolicy = EntryPathSymlinkPolicy.NoFollowFinal,
     ) {
-        PlatformFilesystem.syncDirectory(preparedPathForEntryApi(path, symlinkPolicy, "sync-directory"))
+        PlatformFilesystem.syncDirectory(
+            preparedPathForEntryApi(path, symlinkPolicy, FilesystemOperation.SYNC_DIRECTORY.tag()),
+        )
     }
 
     /**
@@ -6576,7 +6670,8 @@ fun DirectoryHandle.requireAnchored(operation: String = "require-anchored-direct
         "Directory handle for $path is not anchored; semantics=$semantics",
         path = path,
         code = FilesystemErrorCode.UNSUPPORTED,
-        operation = operation,
+        operationKind = FilesystemOperation.OPEN_DIRECTORY,
+        operationDetail = operation,
     )
 }
 
@@ -6786,7 +6881,7 @@ internal fun preserveAtomicReplaceTempMetadata(
 internal fun <T : DirectoryHandle> requireAnchoredDirectoryHandle(
     handle: T,
     path: Path,
-    operation: String,
+    operation: OperationTag,
 ): T {
     if (handle.semantics.isAnchored) {
         return handle
@@ -6813,7 +6908,7 @@ internal fun <T : DirectoryHandle> requireAnchoredDirectoryHandle(
 internal fun <T : RootHandle> requireAnchoredRootHandle(
     handle: T,
     path: Path,
-    operation: String,
+    operation: OperationTag,
 ): T {
     if (handle.semantics.isAnchored) {
         return handle
@@ -6954,7 +7049,7 @@ private class DirectoryRootHandle(
         }
 
     override fun createDirectory(path: RelativePath) {
-        requireRootHandleLeafPath(path, directory.path, operation = "mkdir")
+        requireRootHandleLeafPath(path, directory.path, operation = FilesystemOperation.MKDIR.tag())
         withResolvedParentDirectory(directory, path, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
             parent.createDirectory(leaf)
         }
@@ -6968,7 +7063,7 @@ private class DirectoryRootHandle(
         path: RelativePath,
         ignoreMissing: Boolean,
     ) {
-        requireRootHandleLeafPath(path, directory.path, operation = "delete")
+        requireRootHandleLeafPath(path, directory.path, operation = FilesystemOperation.DELETE.tag())
         if (ignoreMissing && !exists(path, resolutionPolicy = ROOT_HANDLE_MUTATION_RESOLUTION_POLICY)) {
             return
         }
@@ -6984,9 +7079,9 @@ private class DirectoryRootHandle(
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
-        requireRootHandleLeafPath(source, directory.path, operation = "move")
-        requireRootHandleLeafPath(target, targetRoot.path, operation = "move")
-        val targetDirectory = requireDirectoryBackedRootHandle(targetRoot, operation = "move")
+        requireRootHandleLeafPath(source, directory.path, operation = FilesystemOperation.RENAME.tag("move"))
+        requireRootHandleLeafPath(target, targetRoot.path, operation = FilesystemOperation.RENAME.tag("move"))
+        val targetDirectory = requireDirectoryBackedRootHandle(targetRoot, operation = FilesystemOperation.RENAME.tag("move"))
         withResolvedParentDirectory(directory, source, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { sourceParent, sourceLeaf ->
             withResolvedParentDirectory(targetDirectory, target, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { targetParent, targetLeaf ->
                 sourceParent.move(
@@ -7005,9 +7100,9 @@ private class DirectoryRootHandle(
         existingRoot: RootHandle,
         existing: RelativePath,
     ) {
-        requireRootHandleLeafPath(link, directory.path, operation = "link")
-        requireRootHandleLeafPath(existing, existingRoot.path, operation = "link")
-        val existingDirectory = requireDirectoryBackedRootHandle(existingRoot, operation = "link")
+        requireRootHandleLeafPath(link, directory.path, operation = FilesystemOperation.HARDLINK.tag("link"))
+        requireRootHandleLeafPath(existing, existingRoot.path, operation = FilesystemOperation.HARDLINK.tag("link"))
+        val existingDirectory = requireDirectoryBackedRootHandle(existingRoot, operation = FilesystemOperation.HARDLINK.tag("link"))
         withResolvedParentDirectory(directory, link, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { linkParent, linkLeaf ->
             withResolvedParentDirectory(existingDirectory, existing, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { existingParent, existingLeaf ->
                 linkParent.createHardLink(
@@ -7024,14 +7119,14 @@ private class DirectoryRootHandle(
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
-        requireRootHandleLeafPath(link, directory.path, operation = "symlink")
+        requireRootHandleLeafPath(link, directory.path, operation = FilesystemOperation.SYMLINK.tag())
         withResolvedParentDirectory(directory, link, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
             parent.createSymbolicLink(leaf, target, targetIsDirectory)
         }
     }
 
     override fun readLink(path: RelativePath): Path {
-        requireRootHandleLeafPath(path, directory.path, operation = "readlink")
+        requireRootHandleLeafPath(path, directory.path, operation = FilesystemOperation.READLINK.tag())
         return withResolvedParentDirectory(directory, path, ROOT_HANDLE_MUTATION_RESOLUTION_POLICY) { parent, leaf ->
             parent.readLink(leaf)
         }
@@ -7049,7 +7144,7 @@ private val ROOT_HANDLE_MUTATION_RESOLUTION_POLICY: ResolutionPolicy = Resolutio
 private fun requireRootHandleLeafPath(
     path: RelativePath,
     rootPath: Path,
-    operation: String,
+    operation: OperationTag,
 ) {
     if (!path.isEmpty) {
         return
@@ -7064,7 +7159,7 @@ private fun requireRootHandleLeafPath(
 
 private fun requireDirectoryBackedRootHandle(
     root: RootHandle,
-    operation: String,
+    operation: OperationTag,
 ): DirectoryHandle =
     when (root) {
         is DirectoryRootHandle -> root.directory
@@ -7098,7 +7193,7 @@ private fun createRootHandleDirectories(
                         "Path already exists and is not a directory: $childPath",
                         path = childPath,
                         code = FilesystemErrorCode.ALREADY_EXISTS,
-                        operation = "mkdirs",
+                        operation = FilesystemOperation.MKDIR.tag("mkdirs"),
                     )
                 else -> current.createDirectory(name)
             }
@@ -7127,7 +7222,7 @@ private fun rootHandleDirectoryOpenError(path: Path): FilesystemException =
         "Path is a directory: $path",
         path = path,
         code = FilesystemErrorCode.IS_DIRECTORY,
-        operation = "open",
+        operation = FilesystemOperation.OPEN.tag(),
     )
 
 private inline fun <T> withResolvedParentDirectory(
@@ -7201,7 +7296,8 @@ fun RootHandle.requireAnchored(operation: String = "require-anchored-root"): Roo
         "Root handle for $path is not anchored; semantics=$semantics",
         path = path,
         code = FilesystemErrorCode.UNSUPPORTED,
-        operation = operation,
+        operationKind = FilesystemOperation.OPEN_DIRECTORY,
+        operationDetail = operation,
     )
 }
 
@@ -7366,7 +7462,7 @@ internal fun atomicReplaceImpl(
                 } else {
                     MissingPathPolicy.LEAF_ONLY
                 },
-            operation = "atomic-replace",
+            operation = FilesystemOperation.ATOMIC_REPLACE.tag(),
             stat = stat,
         )
     }
@@ -7621,6 +7717,15 @@ private enum class TreeTransferMode(
     COPY("copy-tree"),
     SYNC("sync-tree"),
     REPLACE("replace-tree"),
+    ;
+
+    val operationTag: OperationTag
+        get() =
+            when (this) {
+                COPY -> FilesystemOperation.COPY_TREE.tag(operation)
+                SYNC -> FilesystemOperation.SYNC_TREE.tag(operation)
+                REPLACE -> FilesystemOperation.REPLACE_TREE.tag(operation)
+            }
 }
 
 private fun treeTransfer(
@@ -7635,7 +7740,7 @@ private fun treeTransfer(
     }
 
     if (effectiveOptions.rejectSourceSymlinksInPath) {
-        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = mode.operation)
+        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = mode.operationTag)
     }
     if (effectiveOptions.rejectTargetSymlinksInPath) {
         validateNoSymlinksInPath(
@@ -7646,7 +7751,7 @@ private fun treeTransfer(
                 } else {
                     MissingPathPolicy.LEAF_ONLY
                 },
-            operation = mode.operation,
+            operation = mode.operationTag,
         )
     }
 
@@ -8158,7 +8263,7 @@ private fun countEntriesForDelete(
     path: Path,
     traversal: TraversalOptions,
 ): Long {
-    val targetPath = preparedPathForPathApi(path, traversal.symlinkPolicy, operation = "delete")
+    val targetPath = preparedPathForPathApi(path, traversal.symlinkPolicy, operation = FilesystemOperation.DELETE.tag())
     val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
     if (!targetMetadataNoFollow.exists) {
         return 0L
@@ -8403,7 +8508,7 @@ private fun copyPathResult(
         "bufferSize must be > 0, got ${options.bufferSize}"
     }
     if (options.rejectSourceSymlinksInPath) {
-        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = "copy")
+        validateNoSymlinksInPath(source, MissingPathPolicy.NONE, operation = FilesystemOperation.COPY.tag())
     }
     if (options.rejectTargetSymlinksInPath) {
         validateNoSymlinksInPath(
@@ -8414,7 +8519,7 @@ private fun copyPathResult(
                 } else {
                     MissingPathPolicy.LEAF_ONLY
                 },
-            operation = "copy",
+            operation = FilesystemOperation.COPY.tag(),
         )
     }
     if (
@@ -8710,7 +8815,7 @@ fun ReadableFileHandle.readExactlyAt(
     byteCount: Int = destination.size - destinationOffset,
 ): Int {
     val read = readUpToAt(offset, destination, destinationOffset, byteCount)
-    requireExactRead(path, "read-exact", offset, byteCount, read)
+    requireExactRead(path, FilesystemOperation.READ_EXACT.tag(), offset, byteCount, read)
     return read
 }
 
@@ -8926,7 +9031,7 @@ internal fun copyExtentRange(
     while (remaining > 0L) {
         val requested = minOf(buffer.size.toLong(), remaining).toInt()
         val read = source.readAt(currentOffset, buffer, 0, requested)
-        requireExactRead(source.path, "copy-sparse", currentOffset, requested, read)
+        requireExactRead(source.path, FilesystemOperation.COPY.tag("copy-sparse"), currentOffset, requested, read)
         destination.writeFullyAt(currentOffset, buffer, 0, read)
         currentOffset += read.toLong()
         remaining -= read.toLong()
@@ -8989,7 +9094,7 @@ fun ReadableMemoryMappedRegion.readExactlyAt(
     byteCount: Int = destination.size - destinationOffset,
 ): Int {
     val read = readUpToAt(offset, destination, destinationOffset, byteCount)
-    requireExactRead(path, "read-exact", offset, byteCount, read)
+    requireExactRead(path, FilesystemOperation.READ_EXACT.tag(), offset, byteCount, read)
     return read
 }
 
@@ -9229,7 +9334,7 @@ internal enum class MissingPathPolicy {
 internal fun validateNoSymlinksInPath(
     path: Path,
     missingPathPolicy: MissingPathPolicy,
-    operation: String,
+    operation: OperationTag,
     stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
 ) {
     val normalized = normalizeNofollowPath(path)
@@ -9274,7 +9379,7 @@ internal fun validateNoSymlinksInPath(
 internal fun preparedPathForPathApi(
     path: Path,
     symlinkPolicy: LookupSymlinkPolicy,
-    operation: String,
+    operation: OperationTag,
     stat: (Path) -> FileMetadata = ::statNoFollowForPathPolicyValidation,
 ): Path {
     if (symlinkPolicy.rejectsAnyInPath) {
@@ -9286,7 +9391,7 @@ internal fun preparedPathForPathApi(
 internal fun preparedPathForEntryApi(
     path: Path,
     symlinkPolicy: EntryPathSymlinkPolicy,
-    operation: String,
+    operation: OperationTag,
     missingPathPolicy: MissingPathPolicy = MissingPathPolicy.NONE,
     stat: (Path, Boolean) -> FileMetadata = Filesystem::stat,
 ): Path {
@@ -9298,7 +9403,7 @@ internal fun preparedPathForEntryApi(
 
 internal fun validateNoSymlinksInResolvedPrefix(
     path: Path,
-    operation: String,
+    operation: OperationTag,
     stat: (Path) -> FileMetadata = ::statNoFollowForPathPolicyValidation,
 ) {
     val normalized = normalizeNofollowPath(path)
@@ -9640,7 +9745,7 @@ internal fun checkedRangeEnd(
 
 internal fun requireExactRead(
     path: Path,
-    operation: String,
+    operation: OperationTag,
     offset: Long,
     expected: Int,
     actual: Int,
@@ -10158,7 +10263,7 @@ private fun createDirectoriesImpl(
     symlinkPolicy: EntryPathSymlinkPolicy,
 ) {
     val preparedPath =
-        preparedPathForEntryApi(path, symlinkPolicy, "mkdirs", MissingPathPolicy.TAIL_ALLOWED)
+        preparedPathForEntryApi(path, symlinkPolicy, FilesystemOperation.MKDIR.tag("mkdirs"), MissingPathPolicy.TAIL_ALLOWED)
     pathWithParents(preparedPath)
         .forEach { current ->
             val currentPolicy =
@@ -10185,7 +10290,7 @@ private fun ensureParentDirectoriesForLookupPath(
     path: Path,
     creationAttributes: CreationAttributes,
     symlinkPolicy: LookupSymlinkPolicy,
-    operation: String,
+    operation: OperationTag,
 ) {
     if (symlinkPolicy.rejectsAnyInPath) {
         validateNoSymlinksInPath(
@@ -10224,7 +10329,7 @@ private fun listEachImpl(
     options: ListOptions,
     visitor: (Path) -> Unit,
 ) {
-    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "list")
+    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.LIST.tag())
     val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
     when {
         !metadata.exists ->
@@ -10250,7 +10355,7 @@ private fun listEntriesEachImpl(
     options: ListOptions,
     visitor: (DirectoryEntry) -> Unit,
 ) {
-    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "list")
+    val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.LIST.tag())
     val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
     when {
         !metadata.exists ->
@@ -10286,7 +10391,7 @@ private fun deleteImpl(
                 followSymlinks = options.symlinkPolicy.followsFinalComponent,
                 rejectAnyInPath = options.symlinkPolicy.rejectsAnyInPath,
             ),
-            operation = "delete",
+            operation = FilesystemOperation.DELETE.tag(),
         )
     val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
     if (!targetMetadataNoFollow.exists) {
@@ -10581,7 +10686,7 @@ private fun walkEntriesSequenceImpl(
     options: TraversalOptions,
 ): Sequence<WalkEntry> =
     sequence {
-        val rootPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = "walk")
+        val rootPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.WALK.tag())
         val root = Filesystem.stat(rootPath, followSymlinks = options.followSymlinks)
         if (!root.exists) {
             return@sequence

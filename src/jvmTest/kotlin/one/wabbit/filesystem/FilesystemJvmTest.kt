@@ -288,14 +288,16 @@ class FilesystemJvmTest {
                 path = Path("/tmp/source"),
                 targetPath = Path("/tmp/target"),
                 code = FilesystemErrorCode.IO,
-                operationKind = FilesystemOperation.COPY_FAST,
-                operationDetail = "copy-fast",
+                operation = OperationTag(FilesystemOperation.COPY_FAST, "copy-fast"),
             )
 
         assertEquals(FilesystemOperation.COPY_FAST, typed.operationKind)
         assertEquals("copy-fast", typed.operationDetail)
         @Suppress("DEPRECATION")
         assertEquals("copy-fast", typed.operation)
+
+        assertEquals("copy-fast", FilesystemOperation.COPY_FAST.defaultOperationDetail)
+        assertEquals(FilesystemOperation.COPY_FAST, FilesystemOperation.fromLegacyLabel("copy-fast"))
 
         @Suppress("DEPRECATION")
         val legacy =

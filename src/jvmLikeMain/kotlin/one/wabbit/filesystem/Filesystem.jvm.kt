@@ -117,7 +117,7 @@ fun OpenFileHandle.borrowFileChannel(): FileChannel =
             "Open handle is not backed by a FileChannel: $path",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
-            operation = "file-channel",
+            operation = FilesystemOperation.FILE_CHANNEL.tag(),
         )
 
 fun OpenFileHandle.duplicateFileChannel(): FileChannel =
@@ -125,7 +125,7 @@ fun OpenFileHandle.duplicateFileChannel(): FileChannel =
         "JVM FileChannel duplication is not exposed by the standard runtime API for $path",
         path = path,
         code = FilesystemErrorCode.UNSUPPORTED,
-        operation = "file-channel",
+        operation = FilesystemOperation.FILE_CHANNEL.tag(),
     )
 
 internal class JvmFilesystemDelegate(
@@ -151,21 +151,21 @@ internal class JvmFilesystemDelegate(
                     "Path does not exist: $path",
                     path = path,
                     code = FilesystemErrorCode.NOT_FOUND,
-                    operation = "open-directory",
+                    operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
                 )
             !followSymlinks && metadata.isSymbolicLink ->
                 throw FilesystemException(
                     "Path is a symbolic link and followSymlinks=false: $path",
                     path = path,
                     code = FilesystemErrorCode.INVALID_ARGUMENT,
-                    operation = "open-directory",
+                    operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
                 )
             !metadata.isDirectory ->
                 throw FilesystemException(
                     "Path is not a directory: $path",
                     path = path,
                     code = FilesystemErrorCode.NOT_DIRECTORY,
-                    operation = "open-directory",
+                    operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
                 )
         }
 
@@ -179,7 +179,7 @@ internal class JvmFilesystemDelegate(
                     null
                 }
             } catch (e: Exception) {
-                throw jvmFilesystemException("open-directory", path, e)
+                throw jvmFilesystemException(FilesystemOperation.OPEN_DIRECTORY, path, e)
             }
 
         val listingStreamOpener =
@@ -203,7 +203,7 @@ internal class JvmFilesystemDelegate(
         path: Path,
         options: OpenOptions,
     ): FileHandle {
-        val operation = "open"
+        val operation = FilesystemOperation.OPEN
         try {
             val creationFileAttributes = jvmCreationFileAttributes(path, options.creationAttributes, operation)
             val openOptions: Set<OpenOption> =
@@ -249,7 +249,7 @@ internal class JvmFilesystemDelegate(
         followSymlinks: Boolean,
         creationAttributes: CreationAttributes,
     ): AtomicAppendingFileHandle {
-        val operation = "open-atomic-append"
+        val operation = FilesystemOperation.OPEN_ATOMIC_APPEND
         try {
             val creationFileAttributes = jvmCreationFileAttributes(path, creationAttributes, operation)
             val openOptions: Set<OpenOption> =
@@ -301,7 +301,7 @@ internal class JvmFilesystemDelegate(
             if (isMissingStatException(e)) {
                 return FileMetadata.missing(path)
             }
-            throw jvmFilesystemException("stat", path, e)
+            throw jvmFilesystemException(FilesystemOperation.STAT, path, e)
         }
     }
 
@@ -313,7 +313,7 @@ internal class JvmFilesystemDelegate(
         if (update.isEmpty) {
             return
         }
-        jvmFilesystem(path, "set-timestamps") {
+        jvmFilesystem(path, FilesystemOperation.SET_TIMESTAMPS) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -323,7 +323,7 @@ internal class JvmFilesystemDelegate(
                     "Timestamp updates are not supported for $path",
                     path = path,
                     code = FilesystemErrorCode.UNSUPPORTED,
-                    operation = "set-timestamps",
+                    operation = FilesystemOperation.SET_TIMESTAMPS.tag(),
                 )
             view.setTimes(
                 update.modifiedAt?.toFileTime(),
@@ -338,7 +338,7 @@ internal class JvmFilesystemDelegate(
         permissions: PosixPermissions,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-posix-permissions") {
+        jvmFilesystem(path, FilesystemOperation.SET_POSIX_PERMISSIONS) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -348,7 +348,7 @@ internal class JvmFilesystemDelegate(
                     "POSIX permissions are not supported for $path",
                     path = path,
                     code = FilesystemErrorCode.UNSUPPORTED,
-                    operation = "set-posix-permissions",
+                    operation = FilesystemOperation.SET_POSIX_PERMISSIONS.tag(),
                 )
             view.setPermissions(jvmPosixPermissions(permissions.modeBits))
         }
@@ -359,7 +359,7 @@ internal class JvmFilesystemDelegate(
         attributes: DosFileAttributes,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-dos-attributes") {
+        jvmFilesystem(path, FilesystemOperation.SET_DOS_ATTRIBUTES) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -369,7 +369,7 @@ internal class JvmFilesystemDelegate(
                     "DOS attributes are not supported for $path",
                     path = path,
                     code = FilesystemErrorCode.UNSUPPORTED,
-                    operation = "set-dos-attributes",
+                    operation = FilesystemOperation.SET_DOS_ATTRIBUTES.tag(),
                 )
             view.setReadOnly(attributes.readOnly)
             view.setHidden(attributes.hidden)
@@ -383,7 +383,7 @@ internal class JvmFilesystemDelegate(
         owner: FileOwner,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-owner", FilesystemOperation.SET_OWNER) {
+        jvmFilesystem(path, FilesystemOperation.SET_OWNER, operationDetail = "set-owner") {
             val nioPath = nioPathOf(path)
             val linkOptions = linkOptions(followSymlinks)
             when (val id = owner.id) {
@@ -433,7 +433,7 @@ internal class JvmFilesystemDelegate(
         group: FileGroup,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-group", FilesystemOperation.SET_GROUP) {
+        jvmFilesystem(path, FilesystemOperation.SET_GROUP, operationDetail = "set-group") {
             val nioPath = nioPathOf(path)
             val linkOptions = linkOptions(followSymlinks)
             when (val id = group.id) {
@@ -482,7 +482,7 @@ internal class JvmFilesystemDelegate(
         path: Path,
         followSymlinks: Boolean,
     ): FileAcl =
-        jvmFilesystem(path, "get-acl", FilesystemOperation.GET_ACL) {
+        jvmFilesystem(path, FilesystemOperation.GET_ACL, operationDetail = "get-acl") {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -503,7 +503,7 @@ internal class JvmFilesystemDelegate(
         acl: FileAcl,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-acl", FilesystemOperation.SET_ACL) {
+        jvmFilesystem(path, FilesystemOperation.SET_ACL, operationDetail = "set-acl") {
             val nioPath = nioPathOf(path)
             val lookup = nioPath.fileSystem.userPrincipalLookupService
             val view =
@@ -526,7 +526,11 @@ internal class JvmFilesystemDelegate(
         path: Path,
         followSymlinks: Boolean,
     ): List<ExtendedAttributeName> =
-        jvmFilesystem(path, "list-extended-attributes", FilesystemOperation.LIST_EXTENDED_ATTRIBUTES) {
+        jvmFilesystem(
+            path,
+            FilesystemOperation.LIST_EXTENDED_ATTRIBUTES,
+            operationDetail = "list-extended-attributes",
+        ) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -547,7 +551,11 @@ internal class JvmFilesystemDelegate(
         name: ExtendedAttributeName,
         followSymlinks: Boolean,
     ): ByteArray? =
-        jvmFilesystem(path, "read-extended-attribute", FilesystemOperation.READ_EXTENDED_ATTRIBUTE) {
+        jvmFilesystem(
+            path,
+            FilesystemOperation.READ_EXTENDED_ATTRIBUTE,
+            operationDetail = "read-extended-attribute",
+        ) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -580,7 +588,11 @@ internal class JvmFilesystemDelegate(
         mode: ExtendedAttributeWriteMode,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "set-extended-attribute", FilesystemOperation.SET_EXTENDED_ATTRIBUTE) {
+        jvmFilesystem(
+            path,
+            FilesystemOperation.SET_EXTENDED_ATTRIBUTE,
+            operationDetail = "set-extended-attribute",
+        ) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -630,7 +642,11 @@ internal class JvmFilesystemDelegate(
         ignoreMissing: Boolean,
         followSymlinks: Boolean,
     ) {
-        jvmFilesystem(path, "remove-extended-attribute", FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE) {
+        jvmFilesystem(
+            path,
+            FilesystemOperation.REMOVE_EXTENDED_ATTRIBUTE,
+            operationDetail = "remove-extended-attribute",
+        ) {
             val view =
                 Files.getFileAttributeView(
                     nioPathOf(path),
@@ -700,7 +716,7 @@ internal class JvmFilesystemDelegate(
                 if (isMissingStatException(e)) {
                     return false
                 }
-                throw jvmFilesystemException("same-file", first, e, targetPath = second)
+                throw jvmFilesystemException(FilesystemOperation.SAME_FILE, first, e, targetPath = second)
             }
         }
 
@@ -723,7 +739,7 @@ internal class JvmFilesystemDelegate(
             if (isMissingStatException(e)) {
                 return false
             }
-            throw jvmFilesystemException("same-file", first, e, targetPath = second)
+            throw jvmFilesystemException(FilesystemOperation.SAME_FILE, first, e, targetPath = second)
         }
     }
 
@@ -731,8 +747,8 @@ internal class JvmFilesystemDelegate(
         path: Path,
         creationAttributes: CreationAttributes,
     ) {
-        val attributes = jvmCreationFileAttributes(path, creationAttributes, "mkdir")
-        jvmFilesystem(path, "mkdir") {
+        val attributes = jvmCreationFileAttributes(path, creationAttributes, FilesystemOperation.MKDIR)
+        jvmFilesystem(path, FilesystemOperation.MKDIR) {
             Files.createDirectory(nioPathOf(path), *attributes)
         }
     }
@@ -741,7 +757,7 @@ internal class JvmFilesystemDelegate(
         path: Path,
         emit: (Path) -> Unit,
     ) =
-        jvmFilesystem(path, "list") {
+        jvmFilesystem(path, FilesystemOperation.LIST) {
             val directory = nioPathOf(path)
             val stream = Files.list(directory)
             try {
@@ -757,8 +773,8 @@ internal class JvmFilesystemDelegate(
         suffix: String,
         creationAttributes: CreationAttributes,
     ): Path =
-        jvmFilesystem(directory, "create-temp") {
-            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp")
+        jvmFilesystem(directory, FilesystemOperation.CREATE_TEMP_FILE) {
+            val attributes = jvmCreationFileAttributes(directory, creationAttributes, FilesystemOperation.CREATE_TEMP_FILE)
             Path(Files.createTempFile(nioPathOf(directory), prefix, suffix, *attributes).toString())
         }
 
@@ -768,8 +784,8 @@ internal class JvmFilesystemDelegate(
         suffix: String,
         creationAttributes: CreationAttributes,
     ): AtomicReplaceTempFile =
-        jvmFilesystem(directory, "create-temp") {
-            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp")
+        jvmFilesystem(directory, FilesystemOperation.CREATE_TEMP_FILE) {
+            val attributes = jvmCreationFileAttributes(directory, creationAttributes, FilesystemOperation.CREATE_TEMP_FILE)
             repeat(128) {
                 val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
                 try {
@@ -804,7 +820,7 @@ internal class JvmFilesystemDelegate(
                 "Failed to create a unique temp file in $directory after repeated attempts",
                 path = directory,
                 code = FilesystemErrorCode.IO,
-                operation = "create-temp",
+                operation = FilesystemOperation.CREATE_TEMP_FILE.tag(),
             )
         }
 
@@ -814,8 +830,13 @@ internal class JvmFilesystemDelegate(
         suffix: String,
         creationAttributes: CreationAttributes,
     ): Path =
-        jvmFilesystem(directory, "create-temp-directory") {
-            val attributes = jvmCreationFileAttributes(directory, creationAttributes, "create-temp-directory")
+        jvmFilesystem(directory, FilesystemOperation.CREATE_TEMP_DIRECTORY) {
+            val attributes =
+                jvmCreationFileAttributes(
+                    directory,
+                    creationAttributes,
+                    FilesystemOperation.CREATE_TEMP_DIRECTORY,
+                )
             repeat(128) {
                 val candidate = childOf(directory, "$prefix${jvmRandomHexToken()}$suffix")
                 try {
@@ -828,7 +849,7 @@ internal class JvmFilesystemDelegate(
                 "Failed to create a unique temp directory in $directory after repeated attempts",
                 path = directory,
                 code = FilesystemErrorCode.IO,
-                operation = "create-temp-directory",
+                operation = FilesystemOperation.CREATE_TEMP_DIRECTORY.tag(),
             )
         }
 
@@ -837,13 +858,13 @@ internal class JvmFilesystemDelegate(
         target: Path,
         targetIsDirectory: Boolean?,
     ) {
-        jvmFilesystem(link, "symlink") {
+        jvmFilesystem(link, FilesystemOperation.SYMLINK) {
             Files.createSymbolicLink(nioPathOf(link), nioPathOf(target))
         }
     }
 
     fun readLinkInfo(path: Path): LinkInfo =
-        jvmFilesystem(path, "readlink") {
+        jvmFilesystem(path, FilesystemOperation.READLINK) {
             val target = Path(Files.readSymbolicLink(nioPathOf(path)).toString())
             val followedMetadata = runCatching { stat(path, followSymlinks = true) }.getOrNull()
             LinkInfo(
@@ -866,7 +887,7 @@ internal class JvmFilesystemDelegate(
         } catch (e: FilesystemException) {
             throw e
         } catch (e: Exception) {
-            throw jvmFilesystemException("hardlink", existing, e, targetPath = link)
+            throw jvmFilesystemException(FilesystemOperation.HARDLINK, existing, e, targetPath = link)
         }
     }
 
@@ -879,7 +900,7 @@ internal class JvmFilesystemDelegate(
                 "Link kind ${info.kind} is unsupported on this backend: $link",
                 path = link,
                 code = FilesystemErrorCode.UNSUPPORTED,
-                operation = "symlink",
+                operation = FilesystemOperation.SYMLINK.tag(),
             )
         }
         createSymbolicLink(link, info.target, info.targetIsDirectoryHint)
@@ -912,7 +933,7 @@ internal class JvmFilesystemDelegate(
                 if (isMissingStatException(e)) {
                     return MetadataPreservationProfile.NONE
                 }
-                throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
+                throw jvmFilesystemException(FilesystemOperation.COPY_METADATA, source, e, targetPath = target)
             }
         if (!attributes.isRegularFile && !attributes.isDirectory) {
             return MetadataPreservationProfile.NONE
@@ -1050,7 +1071,7 @@ internal class JvmFilesystemDelegate(
                 }
             }
         } catch (e: Exception) {
-            throw jvmFilesystemException("copy-metadata", source, e, targetPath = target)
+            throw jvmFilesystemException(FilesystemOperation.COPY_METADATA, source, e, targetPath = target)
         }
         return applied
     }
@@ -1089,7 +1110,7 @@ internal class JvmFilesystemDelegate(
         replaceExisting: Boolean,
         atomic: Boolean,
     ) {
-        val operation = if (atomic) "rename-atomic" else "rename"
+        val operation = if (atomic) FilesystemOperation.RENAME_ATOMIC else FilesystemOperation.RENAME
         try {
             val options: List<CopyOption> =
                 buildList {
@@ -1111,7 +1132,7 @@ internal class JvmFilesystemDelegate(
                 "Directory sync is not supported on this JVM host for $path",
                 path = path,
                 code = FilesystemErrorCode.UNSUPPORTED,
-                operation = "sync-directory",
+                operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
             )
         }
 
@@ -1122,18 +1143,18 @@ internal class JvmFilesystemDelegate(
                     "Path does not exist: $path",
                     path = path,
                     code = FilesystemErrorCode.NOT_FOUND,
-                    operation = "sync-directory",
+                    operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
                 )
             !metadata.isDirectory ->
                 throw FilesystemException(
                     "Path is not a directory: $path",
                     path = path,
                     code = FilesystemErrorCode.NOT_DIRECTORY,
-                    operation = "sync-directory",
+                    operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
                 )
         }
 
-        jvmFilesystem(path, "sync-directory") {
+        jvmFilesystem(path, FilesystemOperation.SYNC_DIRECTORY) {
             FileChannel.open(nioPathOf(path), StandardOpenOption.READ).use { channel ->
                 channel.force(true)
             }
@@ -1144,7 +1165,7 @@ internal class JvmFilesystemDelegate(
         path: Path,
         ignoreMissing: Boolean,
     ) {
-        jvmFilesystem(path, "delete") {
+        jvmFilesystem(path, FilesystemOperation.DELETE) {
             if (ignoreMissing) {
                 Files.deleteIfExists(nioPathOf(path))
             } else {
@@ -1203,13 +1224,13 @@ internal class JvmDirectoryHandle(
             }
             openedMetadata?.let { return it }
         }
-        ensurePathFallbackStillMatches("stat")
+        ensurePathFallbackStillMatches(FilesystemOperation.STAT)
         return delegate.stat(path, anchorFollowSymlinks)
     }
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
         checkOpen()
-        ensurePathFallbackStillMatches("list")
+        ensurePathFallbackStillMatches(FilesystemOperation.LIST)
         val secure = secureStream
         if (secure != null) {
             try {
@@ -1243,7 +1264,7 @@ internal class JvmDirectoryHandle(
                 }
                 return
             } catch (e: Exception) {
-                throw unsupportedJvmAnchoredDirectoryOperation(path, "list", e)
+                throw unsupportedJvmAnchoredDirectoryOperation(path, FilesystemOperation.LIST, e)
             }
         }
 
@@ -1265,13 +1286,13 @@ internal class JvmDirectoryHandle(
                 stream.forEach { }
             }
         } catch (e: Exception) {
-            throw jvmFilesystemException("list", path, e)
+            throw jvmFilesystemException(FilesystemOperation.LIST, path, e)
         }
     }
 
     override fun listEach(visitor: (EntryName) -> Unit) {
         checkOpen()
-        ensurePathFallbackStillMatches("list")
+        ensurePathFallbackStillMatches(FilesystemOperation.LIST)
         try {
             val stream = listingStreamOpener()
             try {
@@ -1286,9 +1307,9 @@ internal class JvmDirectoryHandle(
             }
         } catch (e: Exception) {
             if (secureStream != null) {
-                throw unsupportedJvmAnchoredDirectoryOperation(path, "list", e)
+                throw unsupportedJvmAnchoredDirectoryOperation(path, FilesystemOperation.LIST, e)
             }
-            throw jvmFilesystemException("list", path, e)
+            throw jvmFilesystemException(FilesystemOperation.LIST, path, e)
         }
     }
 
@@ -1297,7 +1318,7 @@ internal class JvmDirectoryHandle(
         symlinkPolicy: LookupSymlinkPolicy,
     ): FileMetadata {
         checkOpen()
-        ensurePathFallbackStillMatches("stat")
+        ensurePathFallbackStillMatches(FilesystemOperation.STAT)
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
@@ -1314,7 +1335,7 @@ internal class JvmDirectoryHandle(
                         .toFileMetadata(childPath, followSymlinks = symlinkPolicy.followsFinalComponent)
                         .withJvmMetadataDetails(childPath, symlinkPolicy.followsFinalComponent)
                 }
-                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "stat")
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.STAT)
             } catch (e: Exception) {
                 if (isMissingStatException(e)) {
                     return FileMetadata.missing(childPath)
@@ -1322,7 +1343,7 @@ internal class JvmDirectoryHandle(
                 if (e is FilesystemException) {
                     throw e
                 }
-                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "stat", e)
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.STAT, e)
             }
         }
         return delegate.stat(childPath, symlinkPolicy.followsFinalComponent)
@@ -1343,7 +1364,7 @@ internal class JvmDirectoryHandle(
                     "DirectoryHandle.open does not support ${request.intent::class.simpleName}: ${directoryEntryPath(path, name)}",
                     path = directoryEntryPath(path, name),
                     code = FilesystemErrorCode.UNSUPPORTED,
-                    operation = "open",
+                    operation = FilesystemOperation.OPEN.tag(),
                 )
         return openRelative(name, options)
     }
@@ -1383,7 +1404,7 @@ internal class JvmDirectoryHandle(
         symlinkPolicy: LookupSymlinkPolicy,
     ): DirectoryHandle {
         checkOpen()
-        ensurePathFallbackStillMatches("open-directory")
+        ensurePathFallbackStillMatches(FilesystemOperation.OPEN_DIRECTORY)
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
@@ -1404,12 +1425,12 @@ internal class JvmDirectoryHandle(
 
     override fun createDirectory(name: EntryName) {
         checkOpen()
-        ensurePathFallbackStillMatches("mkdir")
+        ensurePathFallbackStillMatches(FilesystemOperation.MKDIR)
         val childPath = directoryEntryPath(path, name)
         if (secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(childPath, "mkdir")
+            throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.MKDIR)
         }
-        jvmFilesystem(childPath, "mkdir") {
+        jvmFilesystem(childPath, FilesystemOperation.MKDIR) {
             Files.createDirectory(nioPathOf(childPath))
         }
     }
@@ -1432,7 +1453,7 @@ internal class JvmDirectoryHandle(
                         "Path does not exist: $childPath",
                         path = childPath,
                         code = FilesystemErrorCode.NOT_FOUND,
-                        operation = "delete",
+                        operation = FilesystemOperation.DELETE.tag(),
                     )
                 }
                 if (metadata.isDirectory) {
@@ -1448,11 +1469,11 @@ internal class JvmDirectoryHandle(
                 if (e is FilesystemException) {
                     throw e
                 }
-                throw jvmFilesystemException("delete", childPath, e)
+                throw jvmFilesystemException(FilesystemOperation.DELETE, childPath, e)
             }
         }
 
-        ensurePathFallbackStillMatches("delete")
+        ensurePathFallbackStillMatches(FilesystemOperation.DELETE)
         delegate.deleteLeaf(childPath, ignoreMissing)
     }
 
@@ -1465,10 +1486,10 @@ internal class JvmDirectoryHandle(
     ) {
         checkOpen()
         val sourcePath = directoryEntryPath(path, name)
-        val targetHandle = requireJvmDirectoryHandle(targetDirectory, sourcePath, "rename")
+        val targetHandle = requireJvmDirectoryHandle(targetDirectory, sourcePath, FilesystemOperation.RENAME)
         targetHandle.checkOpen()
         val targetPath = directoryEntryPath(targetHandle.path, targetName)
-        val operation = if (atomic) "rename-atomic" else "rename"
+        val operation = if (atomic) FilesystemOperation.RENAME_ATOMIC else FilesystemOperation.RENAME
 
         val secure = secureStream
         val targetSecure = targetHandle.secureStream
@@ -1504,14 +1525,17 @@ internal class JvmDirectoryHandle(
         checkOpen()
         val linkPath = directoryEntryPath(path, name)
         if (secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, "hardlink")
+            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, FilesystemOperation.HARDLINK)
         }
-        val existingHandle = requireJvmDirectoryHandle(existingDirectory, linkPath, "hardlink")
+        val existingHandle = requireJvmDirectoryHandle(existingDirectory, linkPath, FilesystemOperation.HARDLINK)
         if (existingHandle.secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(directoryEntryPath(existingHandle.path, existingName), "hardlink")
+            throw unsupportedJvmAnchoredDirectoryOperation(
+                directoryEntryPath(existingHandle.path, existingName),
+                FilesystemOperation.HARDLINK,
+            )
         }
-        ensurePathFallbackStillMatches("hardlink")
-        existingHandle.ensurePathFallbackStillMatches("hardlink")
+        ensurePathFallbackStillMatches(FilesystemOperation.HARDLINK)
+        existingHandle.ensurePathFallbackStillMatches(FilesystemOperation.HARDLINK)
         delegate.createHardLink(linkPath, directoryEntryPath(existingHandle.path, existingName))
     }
 
@@ -1523,9 +1547,9 @@ internal class JvmDirectoryHandle(
         checkOpen()
         val linkPath = directoryEntryPath(path, name)
         if (secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, "symlink")
+            throw unsupportedJvmAnchoredDirectoryOperation(linkPath, FilesystemOperation.SYMLINK)
         }
-        ensurePathFallbackStillMatches("symlink")
+        ensurePathFallbackStillMatches(FilesystemOperation.SYMLINK)
         delegate.createSymbolicLink(linkPath, target, targetIsDirectory)
     }
 
@@ -1533,17 +1557,17 @@ internal class JvmDirectoryHandle(
         checkOpen()
         val childPath = directoryEntryPath(path, name)
         if (secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(childPath, "readlink")
+            throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.READLINK)
         }
-        ensurePathFallbackStillMatches("readlink")
+        ensurePathFallbackStillMatches(FilesystemOperation.READLINK)
         return delegate.readLink(childPath)
     }
 
     override fun sync() {
         checkOpen()
-        ensurePathFallbackStillMatches("fsync-directory")
+        ensurePathFallbackStillMatches(FilesystemOperation.FSYNC_DIRECTORY)
         if (secureStream != null) {
-            throw unsupportedJvmAnchoredDirectoryOperation(path, "fsync-directory")
+            throw unsupportedJvmAnchoredDirectoryOperation(path, FilesystemOperation.FSYNC_DIRECTORY)
         }
         delegate.syncDirectory(path)
     }
@@ -1559,7 +1583,7 @@ internal class JvmDirectoryHandle(
         options: OpenOptions,
     ): FileHandle {
         checkOpen()
-        ensurePathFallbackStillMatches("open")
+        ensurePathFallbackStillMatches(FilesystemOperation.OPEN)
         val childPath = directoryEntryPath(path, name)
         val secure = secureStream
         if (secure != null) {
@@ -1573,12 +1597,12 @@ internal class JvmDirectoryHandle(
                     return JvmFileHandle(childPath, channel)
                 }
                 channel.close()
-                throw unsupportedJvmAnchoredDirectoryOperation(childPath, "open")
+                throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.OPEN)
             } catch (e: Exception) {
                 if (e is FilesystemException) {
                     throw e
                 }
-                throw classifyJvmOpenException(childPath, options, e, "open")
+                throw classifyJvmOpenException(childPath, options, e, FilesystemOperation.OPEN)
             }
         }
         return delegate.open(childPath, options)
@@ -1588,7 +1612,7 @@ internal class JvmDirectoryHandle(
         lifecycle.checkOpen(path, "Directory handle")
     }
 
-    private fun ensurePathFallbackStillMatches(operation: String) {
+    private fun ensurePathFallbackStillMatches(operation: FilesystemOperation) {
         if (secureStream != null) {
             return
         }
@@ -1601,7 +1625,7 @@ internal class JvmDirectoryHandle(
                 "Directory handle for $path is stale; path fallback refused to operate on a different directory",
                 path = path,
                 code = FilesystemErrorCode.IO,
-                operation = operation,
+                operation = operation.tag(),
             )
         }
     }
@@ -1624,7 +1648,7 @@ private class JvmFileHandle(
         requireSlice(destination.size, destinationOffset, byteCount)
         if (byteCount == 0) return 0
 
-        return jvmFilesystem(path, "pread") {
+        return jvmFilesystem(path, FilesystemOperation.PREAD) {
             val buffer = ByteBuffer.wrap(destination, destinationOffset, byteCount)
             val read = channel.read(buffer, offset)
             if (read < 0) 0 else read
@@ -1642,7 +1666,7 @@ private class JvmFileHandle(
         requireSlice(source.size, sourceOffset, byteCount)
         if (byteCount == 0) return 0
 
-        return jvmFilesystem(path, "pwrite") {
+        return jvmFilesystem(path, FilesystemOperation.PWRITE) {
             val buffer = ByteBuffer.wrap(source, sourceOffset, byteCount)
             channel.write(buffer, offset)
         }
@@ -1650,13 +1674,13 @@ private class JvmFileHandle(
 
     override fun size(): Long {
         checkOpen()
-        return jvmFilesystem(path, "size") { channel.size() }
+        return jvmFilesystem(path, FilesystemOperation.SIZE) { channel.size() }
     }
 
     override fun truncate(size: Long) {
         checkOpen()
         requireOffset(size)
-        jvmFilesystem(path, "truncate") {
+        jvmFilesystem(path, FilesystemOperation.TRUNCATE) {
             val current = channel.size()
             if (size <= current) {
                 channel.truncate(size)
@@ -1669,7 +1693,7 @@ private class JvmFileHandle(
 
     override fun sync(mode: SyncMode) {
         checkOpen()
-        jvmFilesystem(path, if (mode == SyncMode.DATA) "fdatasync" else "fsync") {
+        jvmFilesystem(path, if (mode == SyncMode.DATA) FilesystemOperation.FDATASYNC else FilesystemOperation.FSYNC) {
             channel.force(mode == SyncMode.FULL)
         }
     }
@@ -1677,7 +1701,7 @@ private class JvmFileHandle(
     override fun preallocate(size: Long): PreallocationResult {
         checkOpen()
         requireOffset(size)
-        return jvmFilesystem(path, "preallocate") {
+        return jvmFilesystem(path, FilesystemOperation.POSIX_FALLOCATE, operationDetail = "preallocate") {
             val current = channel.size()
             if (size <= current) {
                 return@jvmFilesystem PreallocationResult.UNCHANGED
@@ -1713,7 +1737,7 @@ private class JvmFileHandle(
             } catch (_: OverlappingFileLockException) {
                 null
             } catch (e: Exception) {
-                throw jvmFilesystemException("tryLock", path, e)
+                throw jvmFilesystemException(FilesystemOperation.TRY_LOCK, path, e)
             } ?: return null
         return JvmFileRangeLock(path, kind, offset, length, lock, lifecycle)
     }
@@ -1735,11 +1759,11 @@ private class JvmFileHandle(
                     "Overlapping advisory lock already held in this JVM for $path",
                     path = path,
                     code = FilesystemErrorCode.WOULD_BLOCK,
-                    operation = "lock",
+                    operation = FilesystemOperation.LOCK.tag(),
                     cause = e,
                 )
             } catch (e: Exception) {
-                throw jvmFilesystemException("lock", path, e)
+                throw jvmFilesystemException(FilesystemOperation.LOCK, path, e)
             }
         return JvmFileRangeLock(path, kind, offset, length, lock, lifecycle)
     }
@@ -1761,7 +1785,7 @@ private class JvmFileHandle(
 
     override fun close() {
         closeHandleFailClosed(lifecycle) {
-            jvmFilesystem(path, "close") {
+            jvmFilesystem(path, FilesystemOperation.CLOSE) {
                 closeAction(channel)
             }
         }
@@ -1775,7 +1799,7 @@ private class JvmFileHandle(
         checkOpen()
         emptyFileMappingOrNull(this, offset, length, mode)?.let { return it }
         prepareFileMapping(this, offset, length, mode)
-        return jvmFilesystem(path, "mmap") {
+        return jvmFilesystem(path, FilesystemOperation.MEMORY_MAP) {
             buildJvmMemoryMappedRegion(path, channel, offset, length, mode)
         }
     }
@@ -1793,7 +1817,7 @@ private class JvmAtomicAppendingFileHandle(
 ) : AtomicAppendingFileHandle {
     override fun size(): Long {
         checkOpen()
-        return jvmFilesystem(path, "size") { channel.size() }
+        return jvmFilesystem(path, FilesystemOperation.SIZE) { channel.size() }
     }
 
     override fun append(
@@ -1805,7 +1829,7 @@ private class JvmAtomicAppendingFileHandle(
         requireSlice(source.size, sourceOffset, byteCount)
         if (byteCount == 0) return 0
 
-        return jvmFilesystem(path, "append") {
+        return jvmFilesystem(path, FilesystemOperation.APPEND) {
             val buffer = ByteBuffer.wrap(source, sourceOffset, byteCount)
             channel.write(buffer)
         }
@@ -1813,7 +1837,7 @@ private class JvmAtomicAppendingFileHandle(
 
     override fun sync(mode: SyncMode) {
         checkOpen()
-        jvmFilesystem(path, if (mode == SyncMode.DATA) "fdatasync" else "fsync") {
+        jvmFilesystem(path, if (mode == SyncMode.DATA) FilesystemOperation.FDATASYNC else FilesystemOperation.FSYNC) {
             channel.force(mode == SyncMode.FULL)
         }
     }
@@ -1840,7 +1864,7 @@ private class JvmAtomicReplaceTempFile(
                 "Atomic replace temp file no longer exists at $path",
                 path = path,
                 code = FilesystemErrorCode.IO,
-                operation = "atomic-replace-temp-verify",
+                operation = FilesystemOperation.ATOMIC_REPLACE_TEMP_VERIFY.tag(),
             )
         }
         if (initialIdentity != null && current.fileIdentity != initialIdentity) {
@@ -1848,7 +1872,7 @@ private class JvmAtomicReplaceTempFile(
                 "Atomic replace temp path no longer refers to the opened file: $path",
                 path = path,
                 code = FilesystemErrorCode.IO,
-                operation = "atomic-replace-temp-verify",
+                operation = FilesystemOperation.ATOMIC_REPLACE_TEMP_VERIFY.tag(),
             )
         }
     }
@@ -1869,7 +1893,7 @@ private class JvmFileRangeLock(
             released = true
             return
         }
-        jvmFilesystem(path, "unlock") {
+        jvmFilesystem(path, FilesystemOperation.UNLOCK) {
             if (lock.isValid) {
                 lock.release()
             }
@@ -2190,7 +2214,7 @@ private class JvmCompositeMemoryMappedRegion(
                 "Mapped slice does not expose a direct ByteBuffer for $path",
                 path = path,
                 code = FilesystemErrorCode.UNSUPPORTED,
-                operation = "mmap-direct-view",
+                operation = FilesystemOperation.MEMORY_MAP_DIRECT_VIEW.tag(),
             )
         return directSegment.region.byteBuffer(offset - directSegment.regionOffset, length)
     }
@@ -2345,7 +2369,7 @@ fun ReadableMemoryMappedWindow.asByteBuffer(): ByteBuffer =
                 "Mapped window does not expose a direct ByteBuffer for $path",
                 path = path,
                 code = FilesystemErrorCode.UNSUPPORTED,
-                operation = "mmap-direct-view",
+                operation = FilesystemOperation.MEMORY_MAP_DIRECT_VIEW.tag(),
             )
         }
 
@@ -2438,7 +2462,7 @@ private fun jvmSegmentAt(
         ?: throw FilesystemException(
             "offset $offset is past the end of segmented mapped region",
             code = FilesystemErrorCode.INVALID_ARGUMENT,
-            operation = "mmap",
+            operation = FilesystemOperation.MEMORY_MAP.tag(),
         )
 }
 
@@ -2671,7 +2695,7 @@ private fun validateOpenedJvmHandle(
     path: Path,
     options: OpenOptions,
     channel: FileChannel,
-    operation: String,
+    operation: FilesystemOperation,
 ): FileHandle {
     validateJvmOpenMetadata(path, options.followSymlinks, operation, close = channel::close)
     return JvmFileHandle(path, channel)
@@ -2726,7 +2750,7 @@ private fun validatedJvmAtomicAppendChannel(
         "JVM cannot verify whether imported FileChannel append semantics for $path are truly provider-enforced; pass unsafe = true only for a trusted append-configured channel.",
         path = path,
         code = FilesystemErrorCode.UNSUPPORTED,
-        operation = "file-channel",
+        operation = FilesystemOperation.FILE_CHANNEL.tag(),
     )
 }
 
@@ -2746,7 +2770,7 @@ private fun jvmFastCopyFileToOpenHandle(
     val targetChannel = jvmFileChannelOf(targetHandle) ?: return null
     var copied = 0L
     return try {
-        jvmFilesystem(source, "copy-fast", operationKind = FilesystemOperation.COPY_FAST) {
+        jvmFilesystem(source, FilesystemOperation.COPY_FAST) {
             while (true) {
                 val remaining = sourceChannel.size() - copied
                 if (remaining <= 0L) {
@@ -2763,11 +2787,10 @@ private fun jvmFastCopyFileToOpenHandle(
         }
     } catch (e: Exception) {
         throw jvmFilesystemException(
-            "copy-fast",
+            FilesystemOperation.COPY_FAST,
             source,
             e,
             targetPath = target,
-            operationKind = FilesystemOperation.COPY_FAST,
         )
     }
 }
@@ -2806,7 +2829,7 @@ private fun jvmOpenOptions(options: OpenOptions): Set<OpenOption> =
 private inline fun validateJvmOpenMetadata(
     path: Path,
     followSymlinks: Boolean,
-    operation: String,
+    operation: FilesystemOperation,
     close: () -> Unit,
 ) {
     val metadata = tryReadJvmOpenMetadata(path)
@@ -2817,7 +2840,7 @@ private inline fun validateJvmOpenMetadata(
                 "Path is a symbolic link and followSymlinks=false: $path",
                 path = path,
                 code = FilesystemErrorCode.INVALID_ARGUMENT,
-                operation = operation,
+                operation = operation.tag(),
             )
         }
         if (metadata.isDirectory) {
@@ -2826,7 +2849,7 @@ private inline fun validateJvmOpenMetadata(
                 "Path is a directory: $path",
                 path = path,
                 code = FilesystemErrorCode.IS_DIRECTORY,
-                operation = operation,
+                operation = operation.tag(),
             )
         }
     }
@@ -2836,7 +2859,7 @@ private fun classifyJvmOpenException(
     path: Path,
     options: OpenOptions,
     cause: Exception,
-    operation: String,
+    operation: FilesystemOperation,
 ): FilesystemException {
     val metadata = tryReadJvmOpenMetadata(path)
     if (metadata != null) {
@@ -2845,7 +2868,7 @@ private fun classifyJvmOpenException(
                 "Path is a symbolic link and followSymlinks=false: $path",
                 path = path,
                 code = FilesystemErrorCode.INVALID_ARGUMENT,
-                operation = operation,
+                operation = operation.tag(),
                 cause = cause,
             )
         }
@@ -2854,7 +2877,7 @@ private fun classifyJvmOpenException(
                 "Path is a directory: $path",
                 path = path,
                 code = FilesystemErrorCode.IS_DIRECTORY,
-                operation = operation,
+                operation = operation.tag(),
                 cause = cause,
             )
         }
@@ -2874,7 +2897,7 @@ private fun classifyJvmDirectoryOpenFailure(
                 "Path is a symbolic link and followSymlinks=false: $path",
                 path = path,
                 code = FilesystemErrorCode.INVALID_ARGUMENT,
-                operation = "open-directory",
+                operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
                 cause = cause,
             )
         }
@@ -2883,38 +2906,38 @@ private fun classifyJvmDirectoryOpenFailure(
                 "Path is not a directory: $path",
                 path = path,
                 code = FilesystemErrorCode.NOT_DIRECTORY,
-                operation = "open-directory",
+                operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
                 cause = cause,
             )
         }
     }
-    return jvmFilesystemException("open-directory", path, cause)
+    return jvmFilesystemException(FilesystemOperation.OPEN_DIRECTORY, path, cause)
 }
 
 private fun unsupportedJvmAnchoredDirectoryOperation(
     path: Path,
-    operation: String,
+    operation: FilesystemOperation,
     cause: Exception? = null,
 ): FilesystemException =
     FilesystemException(
         "Anchored directory handle operation is unsupported on this JVM provider: $operation for $path",
         path = path,
         code = FilesystemErrorCode.UNSUPPORTED,
-        operation = operation,
+        operation = operation.tag(),
         cause = cause,
     )
 
 private fun requireJvmDirectoryHandle(
     handle: DirectoryHandle,
     path: Path,
-    operation: String,
+    operation: FilesystemOperation,
 ): JvmDirectoryHandle =
     handle as? JvmDirectoryHandle
         ?: throw FilesystemException(
             "Directory handle is not backed by this JVM filesystem implementation: ${handle.path}",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
-            operation = operation,
+            operation = operation.tag(),
         )
 
 private fun tryReadJvmOpenMetadata(path: Path): FileMetadata? =
@@ -2956,7 +2979,8 @@ private fun jvmModeBitsFromPosixPermissions(permissions: Set<PosixFilePermission
 private fun jvmCreationFileAttributes(
     path: Path,
     creationAttributes: CreationAttributes,
-    operation: String,
+    operation: FilesystemOperation,
+    operationDetail: String = operation.defaultOperationDetail,
 ): Array<FileAttribute<*>> {
     if (creationAttributes.isEmpty) {
         return emptyArray()
@@ -2966,7 +2990,7 @@ private fun jvmCreationFileAttributes(
             "Windows security descriptors are not supported on this JVM backend for $path",
             path = path,
             code = FilesystemErrorCode.UNSUPPORTED,
-            operation = operation,
+            operation = operation.tag(operationDetail),
         )
     }
     val posixPermissions = creationAttributes.posixPermissions ?: return emptyArray()
@@ -3214,8 +3238,7 @@ private fun jvmAclType(type: FileAclEntryType): AclEntryType =
 
 private inline fun <T> jvmFilesystem(
     path: Path,
-    operation: String,
-    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
+    operation: OperationTag,
     block: () -> T,
 ): T =
     try {
@@ -3223,15 +3246,21 @@ private inline fun <T> jvmFilesystem(
     } catch (e: FilesystemException) {
         throw e
     } catch (e: Exception) {
-        throw jvmFilesystemException(operation, path, e, operationKind = operationKind)
+        throw jvmFilesystemException(operation, path, e)
     }
 
+private inline fun <T> jvmFilesystem(
+    path: Path,
+    operationKind: FilesystemOperation,
+    operationDetail: String = operationKind.defaultOperationDetail,
+    block: () -> T,
+): T = jvmFilesystem(path, OperationTag(operationKind, operationDetail), block)
+
 private fun jvmFilesystemException(
-    operation: String,
+    operation: OperationTag,
     path: Path,
     cause: Exception,
     targetPath: Path? = null,
-    operationKind: FilesystemOperation = FilesystemOperation.fromLegacyLabel(operation),
 ): FilesystemException {
     val code = jvmFilesystemErrorCode(cause, path = path, targetPath = targetPath)
 
@@ -3243,16 +3272,29 @@ private fun jvmFilesystemException(
             path.toString()
         }
     return FilesystemException(
-        "$operation failed for $subject: $detail",
+        "${operation.detail} failed for $subject: $detail",
         path = path,
         targetPath = targetPath,
         code = code,
-        operationKind = operationKind,
-        operationDetail = operation,
+        operation = operation,
         platformError = FilesystemPlatformError.JvmExceptionType(cause.javaClass.name),
         cause = cause,
     )
 }
+
+private fun jvmFilesystemException(
+    operationKind: FilesystemOperation,
+    path: Path,
+    cause: Exception,
+    targetPath: Path? = null,
+    operationDetail: String = operationKind.defaultOperationDetail,
+): FilesystemException =
+    jvmFilesystemException(
+        operation = OperationTag(operationKind, operationDetail),
+        path = path,
+        cause = cause,
+        targetPath = targetPath,
+    )
 
 internal fun jvmFilesystemErrorCode(
     cause: Exception,
@@ -3273,20 +3315,20 @@ internal fun jvmFilesystemErrorCode(
         is IllegalArgumentException -> FilesystemErrorCode.INVALID_ARGUMENT
         is UnsupportedOperationException -> FilesystemErrorCode.UNSUPPORTED
         is ClosedChannelException -> FilesystemErrorCode.IO
-        is JvmPathException -> bestEffortFilesystemCodeFromPathException(cause)
+        is JvmPathException -> compatibilityFilesystemCodeFromPathException(cause)
         is IOException -> FilesystemErrorCode.IO
         else -> FilesystemErrorCode.UNKNOWN
     }
 
-private fun bestEffortFilesystemCodeFromPathException(cause: JvmPathException): FilesystemErrorCode =
-    bestEffortPathExceptionReasonCode(cause) ?: FilesystemErrorCode.IO
+private fun compatibilityFilesystemCodeFromPathException(cause: JvmPathException): FilesystemErrorCode =
+    compatibilityPathExceptionReasonCode(cause) ?: FilesystemErrorCode.IO
 
 private fun isMissingStatException(cause: Exception): Boolean =
     when (cause) {
         is NoSuchFileException,
         is NotDirectoryException,
             -> true
-        is JvmPathException -> bestEffortPathExceptionReasonCode(cause) == FilesystemErrorCode.NOT_DIRECTORY
+        is JvmPathException -> compatibilityPathExceptionReasonCode(cause) == FilesystemErrorCode.NOT_DIRECTORY
         else -> false
     }
 
@@ -3299,14 +3341,15 @@ private fun atomicMoveErrorCode(
         true -> FilesystemErrorCode.CROSS_DEVICE
         false -> FilesystemErrorCode.UNSUPPORTED
         null ->
-            if (bestEffortCrossDeviceAtomicMoveReason(cause.reason)) {
+            if (compatibilityCrossDeviceAtomicMoveReason(cause.reason)) {
                 FilesystemErrorCode.CROSS_DEVICE
             } else {
                 FilesystemErrorCode.UNSUPPORTED
             }
     }
 
-private fun bestEffortPathExceptionReasonCode(cause: JvmPathException): FilesystemErrorCode? =
+// Last-ditch fallback for generic provider exceptions when subtype information is unavailable.
+private fun compatibilityPathExceptionReasonCode(cause: JvmPathException): FilesystemErrorCode? =
     when {
         cause.reason?.contains("not a directory", ignoreCase = true) == true ->
             FilesystemErrorCode.NOT_DIRECTORY
@@ -3348,7 +3391,7 @@ private fun tryJvmFileStoreKey(path: java.nio.file.Path): JvmFileStoreKey? {
     return null
 }
 
-private fun bestEffortCrossDeviceAtomicMoveReason(reason: String?): Boolean {
+private fun compatibilityCrossDeviceAtomicMoveReason(reason: String?): Boolean {
     val normalized = reason?.trim()?.lowercase() ?: return false
     return "cross-device" in normalized ||
         "cross device" in normalized ||
