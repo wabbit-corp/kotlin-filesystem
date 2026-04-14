@@ -418,7 +418,7 @@ data class PosixRawDirectoryEntry(
         )
 }
 
-interface PosixRawDirectoryHandle : DirectoryHandle {
+interface PosixRawDirectoryHandle {
     val rawPath: PosixRawPath
 
     val utf8PathOrNull: String?
@@ -426,6 +426,9 @@ interface PosixRawDirectoryHandle : DirectoryHandle {
 
     val displayPath: String
         get() = rawPath.toString()
+
+    @Throws(FilesystemException::class)
+    fun close()
 
     fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit)
 
@@ -1925,11 +1928,15 @@ internal class PosixDirectoryHandle(
         get() = DirectoryHandleSemantics.ANCHORED
 
     override fun listEntriesEach(visitor: (DirectoryEntry) -> Unit) {
-        listRawEntriesEach { visitor(it.toDisplayDirectoryEntry()) }
+        listRawEntriesEach { entry ->
+            entry.toUtf8DirectoryEntryOrNull()?.let(visitor)
+        }
     }
 
     override fun listEach(visitor: (EntryName) -> Unit) {
-        listRawEntriesEach { visitor(it.toDisplayDirectoryEntry().name) }
+        listRawEntriesEach { entry ->
+            entry.toUtf8DirectoryEntryOrNull()?.let { visitor(it.name) }
+        }
     }
 
     override fun listRawEntriesEach(visitor: (PosixRawDirectoryEntry) -> Unit) {
