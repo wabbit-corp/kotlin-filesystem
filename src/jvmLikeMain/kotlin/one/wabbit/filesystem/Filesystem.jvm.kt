@@ -146,13 +146,6 @@ internal class JvmFilesystemDelegate(
     ): DirectoryHandle {
         val metadata = stat(path, followSymlinks)
         when {
-            !metadata.exists ->
-                throw FilesystemException(
-                    "Path does not exist: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = FilesystemOperation.OPEN_DIRECTORY.tag(),
-                )
             !followSymlinks && metadata.isSymbolicLink ->
                 throw FilesystemException(
                     "Path is a symbolic link and followSymlinks=false: $path",
@@ -299,7 +292,12 @@ internal class JvmFilesystemDelegate(
                 .withJvmMetadataDetails(path, followSymlinks)
         } catch (e: Exception) {
             if (isMissingStatException(e)) {
-                return FileMetadata.missing(path)
+                throw FilesystemException(
+                    "Path does not exist: $path",
+                    path = path,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = FilesystemOperation.STAT.tag(),
+                )
             }
             throw jvmFilesystemException(FilesystemOperation.STAT, path, e)
         }
@@ -720,11 +718,24 @@ internal class JvmFilesystemDelegate(
             }
         }
 
-        val firstMetadata = stat(first, followSymlinks = false)
-        val secondMetadata = stat(second, followSymlinks = false)
-        if (!firstMetadata.exists || !secondMetadata.exists) {
-            return false
-        }
+        val firstMetadata =
+            try {
+                stat(first, followSymlinks = false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
+        val secondMetadata =
+            try {
+                stat(second, followSymlinks = false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
 
         val firstIdentity = firstMetadata.fileIdentity
         val secondIdentity = secondMetadata.fileIdentity
@@ -871,7 +882,7 @@ internal class JvmFilesystemDelegate(
                 kind = LinkKind.SYMBOLIC_LINK,
                 target = target,
                 isRelative = !nioPathOf(target).isAbsolute,
-                targetIsDirectoryHint = followedMetadata?.takeIf(FileMetadata::exists)?.isDirectory,
+                targetIsDirectoryHint = followedMetadata?.isDirectory,
             )
         }
 
@@ -1137,21 +1148,13 @@ internal class JvmFilesystemDelegate(
         }
 
         val metadata = stat(path, followSymlinks = true)
-        when {
-            !metadata.exists ->
-                throw FilesystemException(
-                    "Path does not exist: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
-                )
-            !metadata.isDirectory ->
-                throw FilesystemException(
-                    "Path is not a directory: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_DIRECTORY,
-                    operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
-                )
+        if (!metadata.isDirectory) {
+            throw FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = FilesystemOperation.SYNC_DIRECTORY.tag(),
+            )
         }
 
         jvmFilesystem(path, FilesystemOperation.SYNC_DIRECTORY) {
@@ -1338,7 +1341,12 @@ internal class JvmDirectoryHandle(
                 throw unsupportedJvmAnchoredDirectoryOperation(childPath, FilesystemOperation.STAT)
             } catch (e: Exception) {
                 if (isMissingStatException(e)) {
-                    return FileMetadata.missing(childPath)
+                    throw FilesystemException(
+                        "Path does not exist: $childPath",
+                        path = childPath,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = FilesystemOperation.STAT.tag(),
+                    )
                 }
                 if (e is FilesystemException) {
                     throw e
@@ -1444,18 +1452,23 @@ internal class JvmDirectoryHandle(
         val secure = secureStream
         if (secure != null) {
             try {
-                val metadata = stat(name, SymlinkPolicy.NoFollowFinal)
-                if (!metadata.exists) {
-                    if (ignoreMissing) {
-                        return
+                val metadata =
+                    try {
+                        stat(name, SymlinkPolicy.NoFollowFinal)
+                    } catch (e: FilesystemException) {
+                        if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                            if (ignoreMissing) {
+                                return
+                            }
+                            throw FilesystemException(
+                                "Path does not exist: $childPath",
+                                path = childPath,
+                                code = FilesystemErrorCode.NOT_FOUND,
+                                operation = FilesystemOperation.DELETE.tag(),
+                            )
+                        }
+                        throw e
                     }
-                    throw FilesystemException(
-                        "Path does not exist: $childPath",
-                        path = childPath,
-                        code = FilesystemErrorCode.NOT_FOUND,
-                        operation = FilesystemOperation.DELETE.tag(),
-                    )
-                }
                 if (metadata.isDirectory) {
                     secure.deleteDirectory(nioRelativeDirectoryEntry(name))
                 } else {
@@ -1616,11 +1629,20 @@ internal class JvmDirectoryHandle(
         if (secureStream != null) {
             return
         }
-        val current = delegate.stat(path, anchorFollowSymlinks)
-        val identityChanged = anchorIdentity != null && current.fileIdentity != anchorIdentity
+        val current =
+            try {
+                delegate.stat(path, anchorFollowSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw e
+                }
+            }
+        val identityChanged = current != null && anchorIdentity != null && current.fileIdentity != anchorIdentity
         val realPathChanged =
             anchorRealPath != null && tryJvmRealPath(path, anchorFollowSymlinks) != anchorRealPath
-        if (!current.exists || !current.isDirectory || identityChanged || realPathChanged) {
+        if (current == null || !current.isDirectory || identityChanged || realPathChanged) {
             throw FilesystemException(
                 "Directory handle for $path is stale; path fallback refused to operate on a different directory",
                 path = path,
@@ -1859,7 +1881,7 @@ private class JvmAtomicReplaceTempFile(
 ) : AtomicReplaceTempFile, FileHandle by delegate {
     override fun verifyPathStillMatches() {
         val current = tryReadJvmOpenMetadata(path)
-        if (current == null || !current.exists) {
+        if (current == null) {
             throw FilesystemException(
                 "Atomic replace temp file no longer exists at $path",
                 path = path,

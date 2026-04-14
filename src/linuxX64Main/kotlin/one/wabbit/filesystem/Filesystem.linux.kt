@@ -854,15 +854,20 @@ private class LinuxUnnamedAtomicReplaceTempFile(
 
     override fun verifyPathStillMatches() {
         val currentPath = materializedPath ?: return
-        val current = PlatformFilesystem.stat(currentPath, followSymlinks = false)
-        if (!current.exists) {
-            throw FilesystemException(
-                "Atomic replace temp file no longer exists at $currentPath",
-                path = currentPath,
-                code = FilesystemErrorCode.IO,
-                operation = "atomic-replace-temp-verify",
-            )
-        }
+        val current =
+            try {
+                PlatformFilesystem.stat(currentPath, followSymlinks = false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    throw FilesystemException(
+                        "Atomic replace temp file no longer exists at $currentPath",
+                        path = currentPath,
+                        code = FilesystemErrorCode.IO,
+                        operation = "atomic-replace-temp-verify",
+                    )
+                }
+                throw e
+            }
         if (initialIdentity != null && current.fileIdentity != initialIdentity) {
             throw FilesystemException(
                 "Atomic replace temp path no longer refers to the opened file: $currentPath",

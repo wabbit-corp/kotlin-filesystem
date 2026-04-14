@@ -514,11 +514,24 @@ internal actual object PlatformFilesystem {
         second: Path,
         followSymlinks: Boolean,
     ): Boolean {
-        val firstMetadata = stat(first, followSymlinks)
-        val secondMetadata = stat(second, followSymlinks)
-        if (!firstMetadata.exists || !secondMetadata.exists) {
-            return false
-        }
+        val firstMetadata =
+            try {
+                stat(first, followSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
+        val secondMetadata =
+            try {
+                stat(second, followSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
         val firstIdentity = firstMetadata.fileIdentity ?: return false
         val secondIdentity = secondMetadata.fileIdentity ?: return false
         return firstIdentity == secondIdentity
@@ -869,13 +882,6 @@ internal actual object PlatformFilesystem {
     actual fun readLinkInfo(path: Path): LinkInfo {
         val metadata = stat(path, followSymlinks = false)
         when {
-            !metadata.exists ->
-                throw FilesystemException(
-                    "Path does not exist: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = "readlink",
-                )
             !metadata.isSymbolicLink ->
                 throw FilesystemException(
                     "Path is not a symbolic link: $path",
@@ -1093,7 +1099,12 @@ internal fun windowsStat(
     if (entryAttributes == INVALID_FILE_ATTRIBUTES) {
         val error = lastErrorProvider()
         if (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt()) {
-            return FileMetadata.missing(path)
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = FilesystemOperation.STAT.tag(),
+            )
         }
         throw windowsException("stat", path, error)
     }
@@ -1106,7 +1117,12 @@ internal fun windowsStat(
                 if (hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) &&
                     (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt())
                 ) {
-                    return FileMetadata.missing(path)
+                    throw FilesystemException(
+                        "Path does not exist: $path",
+                        path = path,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = FilesystemOperation.STAT.tag(),
+                    )
                 }
                 throw windowsException("stat", path, error)
             }
@@ -1129,7 +1145,12 @@ internal fun windowsStat(
             hasAttribute(entryAttributes, FILE_ATTRIBUTE_REPARSE_POINT) &&
             (error == ERROR_FILE_NOT_FOUND.toUInt() || error == ERROR_PATH_NOT_FOUND.toUInt())
         ) {
-            return FileMetadata.missing(path)
+            throw FilesystemException(
+                "Path does not exist: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = FilesystemOperation.STAT.tag(),
+            )
         }
         throw windowsException("stat", path, error)
     }
@@ -1448,8 +1469,17 @@ private class WindowsDirectoryHandle(
     }
 
     private fun ensurePathFallbackStillMatches(operation: String) {
-        val current = windowsStat(path, anchorFollowSymlinks)
-        if (!current.exists || !current.isDirectory || (anchorIdentity != null && current.fileIdentity != anchorIdentity)) {
+        val current =
+            try {
+                windowsStat(path, anchorFollowSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw e
+                }
+            }
+        if (current == null || !current.isDirectory || (anchorIdentity != null && current.fileIdentity != anchorIdentity)) {
             throw FilesystemException(
                 "Directory handle for $path is stale; verified path fallback refused to operate on a different directory",
                 path = path,
@@ -1913,15 +1943,20 @@ private class WindowsAtomicReplaceTempFile(
     private val initialIdentity: FileIdentity?,
 ) : AtomicReplaceTempFile, FileHandle by delegate {
     override fun verifyPathStillMatches() {
-        val current = PlatformFilesystem.stat(path, followSymlinks = false)
-        if (!current.exists) {
-            throw FilesystemException(
-                "Atomic replace temp file no longer exists at $path",
-                path = path,
-                code = FilesystemErrorCode.IO,
-                operation = "atomic-replace-temp-verify",
-            )
-        }
+        val current =
+            try {
+                PlatformFilesystem.stat(path, followSymlinks = false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    throw FilesystemException(
+                        "Atomic replace temp file no longer exists at $path",
+                        path = path,
+                        code = FilesystemErrorCode.IO,
+                        operation = "atomic-replace-temp-verify",
+                    )
+                }
+                throw e
+            }
         if (initialIdentity != null && current.fileIdentity != initialIdentity) {
             throw FilesystemException(
                 "Atomic replace temp path no longer refers to the opened file: $path",
@@ -2797,15 +2832,7 @@ private fun openWindowsMetadataHandle(
     operation: String,
 ): platform.windows.HANDLE {
     val pathString = windowsPath(path)
-    val metadata = windowsStat(path, followSymlinks)
-    if (!metadata.exists) {
-        throw FilesystemException(
-            "Path does not exist: $path",
-            path = path,
-            code = FilesystemErrorCode.NOT_FOUND,
-            operation = operation,
-        )
-    }
+    windowsStat(path, followSymlinks)
 
     val openFlags =
         FILE_FLAG_BACKUP_SEMANTICS.toLong() or
@@ -2924,8 +2951,16 @@ private fun readWindowsCopySourceHandleInfo(
         return readWindowsHandleInfo(typedSourceHandle, source)
     }
 
-    val sourceMetadata = windowsStat(source, followSourceSymlinks)
-    if (!sourceMetadata.exists || (!sourceMetadata.isRegularFile && !sourceMetadata.isDirectory)) {
+    val sourceMetadata =
+        try {
+            windowsStat(source, followSourceSymlinks)
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                return null
+            }
+            throw e
+        }
+    if (!sourceMetadata.isRegularFile && !sourceMetadata.isDirectory) {
         return null
     }
 
@@ -3774,16 +3809,21 @@ internal fun inferWindowsSymbolicLinkDirectoryTarget(
     targetIsDirectory?.let { return it }
 
     val inferredTargetPath = resolveWindowsSymlinkInferenceTarget(link, target)
-    val metadata = statProvider(inferredTargetPath, true)
-    if (!metadata.exists) {
-        throw FilesystemException(
-            "Cannot infer symbolic-link target type for missing target $target resolved from $link; specify targetIsDirectory explicitly",
-            path = inferredTargetPath,
-            targetPath = link,
-            code = FilesystemErrorCode.INVALID_ARGUMENT,
-            operation = "symlink",
-        )
-    }
+    val metadata =
+        try {
+            statProvider(inferredTargetPath, true)
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                throw FilesystemException(
+                    "Cannot infer symbolic-link target type for missing target $target resolved from $link; specify targetIsDirectory explicitly",
+                    path = inferredTargetPath,
+                    targetPath = link,
+                    code = FilesystemErrorCode.INVALID_ARGUMENT,
+                    operation = "symlink",
+                )
+            }
+            throw e
+        }
     return metadata.isDirectory
 }
 
@@ -4076,7 +4116,6 @@ private fun classifyWindowsDirectoryOpenFailure(
             .getOrNull()
             ?: return null
     return when {
-        !metadata.exists -> null
         !followSymlinks && metadata.isSymbolicLink ->
             FilesystemException(
                 "Path is a symbolic link and followSymlinks=false: $path",
@@ -4104,7 +4143,7 @@ private fun classifyWindowsOpenFailure(
     val metadata =
         runCatching { windowsStat(path, followSymlinks = false) }
             .getOrNull()
-    if (metadata != null && metadata.exists) {
+    if (metadata != null) {
         if (shouldRejectWindowsNoFollowFinalReparse(options.followSymlinks, metadata.windowsReparseTag?.toUInt())) {
             return windowsNoFollowFinalLinkException(path, operation)
         }

@@ -799,7 +799,10 @@ class FilesystemWindowsNativeTest {
             assertEquals(missingTarget, info.target)
             assertTrue(info.isRelative)
             assertEquals(false, info.targetIsDirectoryHint)
-            assertFalse(Filesystem.stat(copiedLink, followSymlinks = true).exists)
+            val missing = assertFailsWith<FilesystemException> {
+                Filesystem.stat(copiedLink, followSymlinks = true)
+            }
+            assertEquals(FilesystemErrorCode.NOT_FOUND, missing.code)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -856,7 +859,6 @@ class FilesystemWindowsNativeTest {
 
             val metadata = Filesystem.stat(Path("${regionDir.toString()}/"), followSymlinks = true)
 
-            assertTrue(metadata.exists)
             assertTrue(metadata.isDirectory)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -873,7 +875,6 @@ class FilesystemWindowsNativeTest {
             val dottedPath = Path("${tempDir.toString()}\\missing\\..\\region")
             val metadata = Filesystem.stat(dottedPath, followSymlinks = true)
 
-            assertTrue(metadata.exists)
             assertTrue(metadata.isDirectory)
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)

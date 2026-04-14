@@ -1367,7 +1367,7 @@ class FilesystemPosixTest {
 
             assertTrue(Filesystem.stat(targetDir).isDirectory)
             assertTrue(Filesystem.stat(targetFile).isRegularFile)
-            assertTrue(!Filesystem.stat(link, followSymlinks = false).exists)
+            assertEquals(StatResult.Missing(link), Filesystem.statResult(link, followSymlinks = false))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
         }
@@ -1460,7 +1460,10 @@ class FilesystemPosixTest {
 
             assertTrue(Filesystem.exists(link))
             assertTrue(Filesystem.stat(link, followSymlinks = false).isSymbolicLink)
-            assertEquals(EntryType.MISSING, Filesystem.stat(link, followSymlinks = true).type)
+            val missing = assertFailsWith<FilesystemException> {
+                Filesystem.stat(link, followSymlinks = true)
+            }
+            assertEquals(FilesystemErrorCode.NOT_FOUND, missing.code)
             assertEquals(StatResult.Missing(link), Filesystem.statResult(link, followSymlinks = true))
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)

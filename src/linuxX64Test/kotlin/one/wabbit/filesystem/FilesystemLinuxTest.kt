@@ -19,7 +19,6 @@ class FilesystemLinuxTest {
 
             val metadata = Filesystem.stat(file)
             assertEquals(CapabilityGuarantee.BEST_EFFORT, Filesystem.capabilities().creationTimestamp)
-            assertTrue(metadata.exists)
             val modifiedAt = assertNotNull(metadata.modifiedAt)
             assertNotNull(metadata.accessedAt)
             metadata.createdAt?.let { createdAt ->

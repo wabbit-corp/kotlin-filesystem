@@ -379,7 +379,6 @@ class FilesystemJvmTest {
             assertEquals("v2-updated", Files.readString(tempDir.resolve("DIM0").resolve("region").resolve("r.1.-2.mca")))
 
             val metadata = Filesystem.stat(target)
-            assertTrue(metadata.exists)
             assertTrue(metadata.isRegularFile)
             assertEquals("v2-updated".length.toLong(), metadata.size)
         } finally {
@@ -938,7 +937,6 @@ class FilesystemJvmTest {
                 listOf(Path("world"), Path("region"), Path("nested"), Path("r.4.4.mca")),
                 walked.map { it.name },
             )
-            assertTrue(walked.all { it.metadata.exists })
             assertEquals(
                 walked.map { it.path },
                 Filesystem.walkEntriesSequence(root).map { it.path }.toList(),
@@ -960,11 +958,10 @@ class FilesystemJvmTest {
             Files.writeString(file, "root-file")
             val child = Path(file.resolve("child").toString())
 
-            val metadata = Filesystem.stat(child)
+            val error = assertFailsWith<FilesystemException> { Filesystem.stat(child) }
             val result = Filesystem.statResult(child)
 
-            assertFalse(metadata.exists)
-            assertEquals(EntryType.MISSING, metadata.type)
+            assertEquals(FilesystemErrorCode.NOT_FOUND, error.code)
             assertEquals(StatResult.Missing(child), result)
             assertFalse(Filesystem.exists(child))
         } finally {
@@ -1995,7 +1992,10 @@ class FilesystemJvmTest {
             assertEquals(missingTarget, info.target)
             assertTrue(info.isRelative)
             assertNull(info.targetIsDirectoryHint)
-            assertFalse(Filesystem.stat(Path(copiedLink.toString()), followSymlinks = true).exists)
+            val missing = assertFailsWith<FilesystemException> {
+                Filesystem.stat(Path(copiedLink.toString()), followSymlinks = true)
+            }
+            assertEquals(FilesystemErrorCode.NOT_FOUND, missing.code)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -2788,7 +2788,10 @@ class FilesystemJvmTest {
             assertTrue(Filesystem.exists(linkPath, followSymlinks = false))
             assertFalse(Filesystem.exists(linkPath, followSymlinks = true))
             assertTrue(Filesystem.stat(linkPath, followSymlinks = false).isSymbolicLink)
-            assertEquals(EntryType.MISSING, Filesystem.stat(linkPath, followSymlinks = true).type)
+            val missing = assertFailsWith<FilesystemException> {
+                Filesystem.stat(linkPath, followSymlinks = true)
+            }
+            assertEquals(FilesystemErrorCode.NOT_FOUND, missing.code)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -4547,7 +4550,13 @@ class FilesystemJvmTest {
                 when (path) {
                     Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
                     target -> FileMetadata(path, EntryType.FILE)
-                    else -> FileMetadata.missing(path)
+                    else ->
+                        throw FilesystemException(
+                            "Path does not exist: $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = FilesystemOperation.STAT.tag(),
+                        )
                 }
             },
             createDirectories = { calls += "mkdir:$it" },
@@ -4725,7 +4734,7 @@ class FilesystemJvmTest {
     fun atomicReplaceReportsRequestedButUnappliedMetadataWhenExistingTargetIsNotRegularFile() {
         data class Case(
             val name: String,
-            val metadata: FileMetadata,
+            val metadata: FileMetadata?,
         )
 
         val target = Path("/target/region/r.0.5.mca")
@@ -4734,7 +4743,7 @@ class FilesystemJvmTest {
                 MetadataPreservationProfile.TIMESTAMPS
         val cases =
             listOf(
-                Case(name = "missing", metadata = FileMetadata.missing(target)),
+                Case(name = "missing", metadata = null),
                 Case(name = "symlink", metadata = FileMetadata(target, EntryType.SYMLINK)),
                 Case(name = "directory", metadata = FileMetadata(target, EntryType.DIRECTORY)),
             )
@@ -4773,8 +4782,21 @@ class FilesystemJvmTest {
                 stat = { path, _ ->
                     when (path) {
                         Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
-                        target -> case.metadata
-                        else -> FileMetadata.missing(path)
+                        target ->
+                            case.metadata
+                                ?: throw FilesystemException(
+                                    "Path does not exist: $path",
+                                    path = path,
+                                    code = FilesystemErrorCode.NOT_FOUND,
+                                    operation = FilesystemOperation.STAT.tag(),
+                                )
+                        else ->
+                            throw FilesystemException(
+                                "Path does not exist: $path",
+                                path = path,
+                                code = FilesystemErrorCode.NOT_FOUND,
+                                operation = FilesystemOperation.STAT.tag(),
+                            )
                     }
                 },
                 createDirectories = { error("createDirectories should not run for ${case.name}") },
@@ -4832,9 +4854,13 @@ class FilesystemJvmTest {
             stat = { path, _ ->
                 when (path.toString()) {
                     "/existing" -> FileMetadata(path, EntryType.DIRECTORY)
-                    "/existing/new-parent" -> FileMetadata.missing(path)
-                    "/existing/new-parent/region" -> FileMetadata.missing(path)
-                    else -> FileMetadata.missing(path)
+                    else ->
+                        throw FilesystemException(
+                            "Path does not exist: $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = FilesystemOperation.STAT.tag(),
+                        )
                 }
             },
             createDirectories = {},
@@ -4882,9 +4908,13 @@ class FilesystemJvmTest {
             stat = { path, _ ->
                 when (path.toString()) {
                     "." -> FileMetadata(path, EntryType.DIRECTORY)
-                    "foo" -> FileMetadata.missing(path)
-                    "foo/bar" -> FileMetadata.missing(path)
-                    else -> FileMetadata.missing(path)
+                    else ->
+                        throw FilesystemException(
+                            "Path does not exist: $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = FilesystemOperation.STAT.tag(),
+                        )
                 }
             },
             createDirectories = {},
@@ -5324,7 +5354,13 @@ class FilesystemJvmTest {
                 when (path) {
                     Path("/target/region") -> FileMetadata(path, EntryType.DIRECTORY)
                     target -> FileMetadata(path, EntryType.FILE)
-                    else -> FileMetadata.missing(path)
+                    else ->
+                        throw FilesystemException(
+                            "Path does not exist: $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = FilesystemOperation.STAT.tag(),
+                        )
                 }
             },
             createDirectories = { calls += "mkdir:${it}" },
@@ -5571,7 +5607,12 @@ class FilesystemJvmTest {
                     },
                     stat = { path, followSymlinks ->
                         statCalls += "$path:$followSymlinks"
-                        FileMetadata.missing(path)
+                        throw FilesystemException(
+                            "Path does not exist: $path",
+                            path = path,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = FilesystemOperation.STAT.tag(),
+                        )
                     },
                     createDirectories = { createDirectoriesCalled = true },
                     createTempFile = { _, _, _ -> error("createTempFile should not run for invalid temp fragments") },
@@ -5628,7 +5669,13 @@ class FilesystemJvmTest {
                                     path = path,
                                     type = EntryType.SYMLINK,
                                 )
-                            else -> FileMetadata.missing(path)
+                            else ->
+                                throw FilesystemException(
+                                    "Path does not exist: $path",
+                                    path = path,
+                                    code = FilesystemErrorCode.NOT_FOUND,
+                                    operation = FilesystemOperation.STAT.tag(),
+                                )
                         }
                     },
                     createDirectories = { createDirectoriesCalled = true },
@@ -5925,9 +5972,20 @@ class FilesystemJvmTest {
                                     if (phase == "METADATA") {
                                         FileMetadata(path, EntryType.FILE)
                                     } else {
-                                        FileMetadata.missing(path)
+                                        throw FilesystemException(
+                                            "Path does not exist: $path",
+                                            path = path,
+                                            code = FilesystemErrorCode.NOT_FOUND,
+                                            operation = FilesystemOperation.STAT.tag(),
+                                        )
                                     }
-                                else -> FileMetadata.missing(path)
+                                else ->
+                                    throw FilesystemException(
+                                        "Path does not exist: $path",
+                                        path = path,
+                                        code = FilesystemErrorCode.NOT_FOUND,
+                                        operation = FilesystemOperation.STAT.tag(),
+                                    )
                             }
                         },
                         createDirectories = { error("createDirectories should not run for phase $phase") },

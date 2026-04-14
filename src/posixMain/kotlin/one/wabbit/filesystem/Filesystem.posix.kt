@@ -257,9 +257,6 @@ data class PosixRawFileMetadata(
     val displayPath: String
         get() = rawPath.toString()
 
-    val exists: Boolean
-        get() = type != EntryType.MISSING
-
     val isRegularFile: Boolean
         get() = type == EntryType.FILE
 
@@ -314,13 +311,6 @@ data class PosixRawFileMetadata(
             windowsReparseTag = windowsReparseTag,
         )
 
-    companion object {
-        fun missing(rawPath: PosixRawPath): PosixRawFileMetadata =
-            PosixRawFileMetadata(
-                rawPath = rawPath,
-                type = EntryType.MISSING,
-            )
-    }
 }
 
 sealed interface PosixRawStatResult {
@@ -340,12 +330,6 @@ sealed interface PosixRawStatResult {
 data class PosixRawFound(
     val metadata: PosixRawFileMetadata,
 ) : PosixRawStatResult {
-    init {
-        require(metadata.exists) {
-            "PosixRawFound requires existing metadata for ${metadata.displayPath}"
-        }
-    }
-
     override val rawPath: PosixRawPath
         get() = metadata.rawPath
 }
@@ -354,12 +338,7 @@ data class PosixRawMissing(
     override val rawPath: PosixRawPath,
 ) : PosixRawStatResult
 
-fun PosixRawFileMetadata.toStatResult(): PosixRawStatResult =
-    if (exists) {
-        PosixRawFound(this)
-    } else {
-        PosixRawMissing(rawPath)
-    }
+fun PosixRawFileMetadata.toStatResult(): PosixRawStatResult = PosixRawFound(this)
 
 data class PosixRawDirectoryEntry(
     val rawName: PosixRawName,
@@ -461,7 +440,16 @@ interface PosixRawDirectoryHandle {
     fun statResult(
         name: PosixRawName,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): PosixRawStatResult = stat(name, symlinkPolicy).toStatResult()
+    ): PosixRawStatResult =
+        try {
+            stat(name, symlinkPolicy).toStatResult()
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                PosixRawMissing(rawPath.resolve(name))
+            } else {
+                throw e
+            }
+        }
 
     fun exists(
         name: PosixRawName,
@@ -693,20 +681,58 @@ fun FilesystemProvider.statPosixRaw(
     return platformStatPosixRaw(path, followSymlinks)
 }
 
+fun FilesystemProvider.statPosixRawOrNull(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawFileMetadata? =
+    try {
+        statPosixRaw(path, followSymlinks)
+    } catch (e: FilesystemException) {
+        if (e.code == FilesystemErrorCode.NOT_FOUND) {
+            null
+        } else {
+            throw e
+        }
+    }
+
+fun FilesystemProvider.statPosixRawResult(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawStatResult = statPosixRawOrNull(path, followSymlinks)?.toStatResult() ?: PosixRawMissing(path)
+
 fun Filesystem.statPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean = true,
 ): PosixRawFileMetadata = platformStatPosixRaw(path, followSymlinks)
 
+fun Filesystem.statPosixRawOrNull(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawFileMetadata? =
+    try {
+        statPosixRaw(path, followSymlinks)
+    } catch (e: FilesystemException) {
+        if (e.code == FilesystemErrorCode.NOT_FOUND) {
+            null
+        } else {
+            throw e
+        }
+    }
+
+fun Filesystem.statPosixRawResult(
+    path: PosixRawPath,
+    followSymlinks: Boolean = true,
+): PosixRawStatResult = statPosixRawOrNull(path, followSymlinks)?.toStatResult() ?: PosixRawMissing(path)
+
 fun FilesystemProvider.existsPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean = true,
-): Boolean = statPosixRaw(path, followSymlinks).exists
+): Boolean = statPosixRawOrNull(path, followSymlinks) != null
 
 fun Filesystem.existsPosixRaw(
     path: PosixRawPath,
     followSymlinks: Boolean = true,
-): Boolean = statPosixRaw(path, followSymlinks).exists
+): Boolean = statPosixRawOrNull(path, followSymlinks) != null
 
 fun FilesystemProvider.openPosixRawReadOnly(
     path: PosixRawPath,
@@ -1178,7 +1204,12 @@ internal class PosixFilesystemDelegate(
             if (rc != 0) {
                 val err = errno
                 if (err == ENOENT || err == ENOTDIR) {
-                    return@memScoped FileMetadata.missing(path)
+                    throw FilesystemException(
+                        "Path does not exist: $path",
+                        path = path,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = FilesystemOperation.STAT.tag(),
+                    )
                 }
                 throw errnoException("stat", path, err)
             }
@@ -1209,7 +1240,12 @@ internal class PosixFilesystemDelegate(
             if (rc != 0) {
                 val err = errno
                 if (err == ENOENT || err == ENOTDIR) {
-                    return@memScoped PosixRawFileMetadata.missing(syscallPath)
+                    throw FilesystemException(
+                        "Path does not exist: $displayPath",
+                        path = displayPath,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = FilesystemOperation.STAT.tag("stat-posix-raw"),
+                    )
                 }
                 throw errnoException("stat", displayPath, err)
             }
@@ -1222,11 +1258,24 @@ internal class PosixFilesystemDelegate(
         second: Path,
         followSymlinks: Boolean,
     ): Boolean {
-        val firstMetadata = stat(first, followSymlinks)
-        val secondMetadata = stat(second, followSymlinks)
-        if (!firstMetadata.exists || !secondMetadata.exists) {
-            return false
-        }
+        val firstMetadata =
+            try {
+                stat(first, followSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
+        val secondMetadata =
+            try {
+                stat(second, followSymlinks)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return false
+                }
+                throw e
+            }
         val firstIdentity = firstMetadata.fileIdentity ?: return false
         val secondIdentity = secondMetadata.fileIdentity ?: return false
         return firstIdentity == secondIdentity
@@ -1249,14 +1298,6 @@ internal class PosixFilesystemDelegate(
             )
         }
         val current = stat(path, followSymlinks)
-        if (!current.exists) {
-            throw FilesystemException(
-                "Path does not exist: $path",
-                path = path,
-                code = FilesystemErrorCode.NOT_FOUND,
-                operation = "set-timestamps",
-            )
-        }
         val effective =
             FileTimestampUpdate(
                 modifiedAt = update.modifiedAt ?: current.modifiedAt,
@@ -1494,7 +1535,7 @@ internal class PosixFilesystemDelegate(
             kind = LinkKind.SYMBOLIC_LINK,
             target = target,
             isRelative = !target.toString().startsWith("/"),
-            targetIsDirectoryHint = followedMetadata?.takeIf(FileMetadata::exists)?.isDirectory,
+            targetIsDirectoryHint = followedMetadata?.isDirectory,
         )
     }
 
@@ -1822,21 +1863,13 @@ internal class PosixFilesystemDelegate(
 
     fun syncDirectory(path: Path) {
         val metadata = stat(path, followSymlinks = true)
-        when {
-            !metadata.exists ->
-                throw FilesystemException(
-                    "Path does not exist: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = "sync-directory",
-                )
-            !metadata.isDirectory ->
-                throw FilesystemException(
-                    "Path is not a directory: $path",
-                    path = path,
-                    code = FilesystemErrorCode.NOT_DIRECTORY,
-                    operation = "sync-directory",
-                )
+        if (!metadata.isDirectory) {
+            throw FilesystemException(
+                "Path is not a directory: $path",
+                path = path,
+                code = FilesystemErrorCode.NOT_DIRECTORY,
+                operation = "sync-directory",
+            )
         }
 
         val fd =
@@ -1998,7 +2031,12 @@ internal class PosixDirectoryHandle(
             if (rc != 0) {
                 val err = errno
                 if (err == ENOENT || err == ENOTDIR) {
-                    return@memScoped PosixRawFileMetadata.missing(rawPath.resolve(name))
+                    throw FilesystemException(
+                        "Path does not exist: $childPath",
+                        path = childPath,
+                        code = FilesystemErrorCode.NOT_FOUND,
+                        operation = FilesystemOperation.STAT.tag(),
+                    )
                 }
                 throw errnoException("stat", childPath, err)
             }
@@ -2767,15 +2805,20 @@ private class PosixAtomicReplaceTempFile(
         get() = delegate.fd
 
     override fun verifyPathStillMatches() {
-        val current = PlatformFilesystem.stat(path, followSymlinks = false)
-        if (!current.exists) {
-            throw FilesystemException(
-                "Atomic replace temp file no longer exists at $path",
-                path = path,
-                code = FilesystemErrorCode.IO,
-                operation = "atomic-replace-temp-verify",
-            )
-        }
+        val current =
+            try {
+                PlatformFilesystem.stat(path, followSymlinks = false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    throw FilesystemException(
+                        "Atomic replace temp file no longer exists at $path",
+                        path = path,
+                        code = FilesystemErrorCode.IO,
+                        operation = "atomic-replace-temp-verify",
+                    )
+                }
+                throw e
+            }
         if (initialIdentity != null && current.fileIdentity != initialIdentity) {
             throw FilesystemException(
                 "Atomic replace temp path no longer refers to the opened file: $path",

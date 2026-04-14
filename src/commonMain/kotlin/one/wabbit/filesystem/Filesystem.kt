@@ -20,7 +20,6 @@ enum class EntryType {
     BLOCK_DEVICE,
     CHARACTER_DEVICE,
     OTHER,
-    MISSING,
 
     ;
 
@@ -34,7 +33,7 @@ enum class EntryType {
     internal val requiresExplicitSpecialFilePolicy: Boolean
         get() =
             when (this) {
-                FILE, DIRECTORY, SYMLINK, MISSING -> false
+                FILE, DIRECTORY, SYMLINK -> false
                 FIFO, SOCKET, BLOCK_DEVICE, CHARACTER_DEVICE, OTHER -> true
             }
 }
@@ -647,9 +646,6 @@ data class FileMetadata(
     val windowsReparseMetadata: WindowsReparseMetadata? = null,
     val windowsReparseTag: Long? = null,
 ) {
-    val exists: Boolean
-        get() = type != EntryType.MISSING
-
     val isRegularFile: Boolean
         get() = type == EntryType.FILE
 
@@ -682,10 +678,6 @@ data class FileMetadata(
                 accessedAt = accessedAt,
                 changedAt = changedAt,
             )
-
-    companion object {
-        fun missing(path: Path): FileMetadata = FileMetadata(path = path, type = EntryType.MISSING)
-    }
 }
 
 sealed interface StatResult {
@@ -704,12 +696,6 @@ sealed interface StatResult {
     data class Found(
         val metadata: FileMetadata,
     ) : StatResult {
-        init {
-            require(metadata.exists) {
-                "StatResult.Found requires existing metadata for ${metadata.path}"
-            }
-        }
-
         override val path: Path
             get() = metadata.path
     }
@@ -719,12 +705,7 @@ sealed interface StatResult {
     ) : StatResult
 }
 
-fun FileMetadata.toStatResult(): StatResult =
-    if (exists) {
-        StatResult.Found(this)
-    } else {
-        StatResult.Missing(path)
-    }
+fun FileMetadata.toStatResult(): StatResult = StatResult.Found(this)
 
 data class PosixPermissions(
     val modeBits: Int,
@@ -2466,7 +2447,16 @@ interface DirectoryHandle {
     fun statResult(
         name: EntryName,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): StatResult = stat(name, symlinkPolicy).toStatResult()
+    ): StatResult =
+        try {
+            stat(name, symlinkPolicy).toStatResult()
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                StatResult.Missing(directoryEntryPath(path, name))
+            } else {
+                throw e
+            }
+        }
 
     @Throws(FilesystemException::class)
     fun exists(
@@ -2669,7 +2659,16 @@ interface RootHandle {
     fun statResult(
         path: RelativePath,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): StatResult = stat(path, resolutionPolicy).toStatResult()
+    ): StatResult =
+        try {
+            stat(path, resolutionPolicy).toStatResult()
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                StatResult.Missing(rootChildPath(this, path))
+            } else {
+                throw e
+            }
+        }
 
     @Throws(FilesystemException::class)
     fun exists(
@@ -2923,8 +2922,9 @@ private fun unsupportedProviderMetadataOperation(
  * exports them as throwing Objective-C/Swift methods instead of surfacing uncaught exceptions.
  *
  * Missing-path behavior is operation-specific:
- * - [stat] returns [FileMetadata] with [EntryType.MISSING]
+ * - [stat] throws [FilesystemException] with [FilesystemErrorCode.NOT_FOUND]
  * - [statResult] returns [StatResult.Missing]
+ * - [statOrNull] returns `null`
  * - [exists] returns `false`
  *
  * Unsupported features, permission failures, directory/type mismatches, and other runtime I/O
@@ -3543,13 +3543,36 @@ interface FilesystemProvider {
     fun statResult(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): StatResult = stat(path, symlinkPolicy).toStatResult()
+    ): StatResult =
+        statOrNull(path, symlinkPolicy)?.toStatResult()
+            ?: StatResult.Missing(path)
+
+    @Throws(FilesystemException::class)
+    fun statOrNull(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
+    ): FileMetadata? =
+        try {
+            stat(path, symlinkPolicy)
+        } catch (failure: FilesystemException) {
+            if (failure.code == FilesystemErrorCode.NOT_FOUND) {
+                null
+            } else {
+                throw failure
+            }
+        }
 
     @Throws(FilesystemException::class)
     fun stat(
         path: Path,
         followSymlinks: Boolean,
     ): FileMetadata
+
+    @Throws(FilesystemException::class)
+    fun statOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileMetadata? = statOrNull(path, lookupSymlinkPolicy(followSymlinks))
 
     @Throws(FilesystemException::class)
     fun sameFile(
@@ -4111,8 +4134,9 @@ typealias FileSystem = FilesystemProvider
  * exports them as throwing Objective-C/Swift methods instead of surfacing uncaught exceptions.
  *
  * Missing-path behavior is operation-specific:
- * - [stat] returns [FileMetadata] with [EntryType.MISSING]
+ * - [stat] throws [FilesystemException] with [FilesystemErrorCode.NOT_FOUND]
  * - [statResult] returns [StatResult.Missing]
+ * - [statOrNull] returns `null`
  * - [exists] returns `false`
  *
  * Unsupported features, permission failures, directory/type mismatches, and other runtime I/O
@@ -4828,9 +4852,8 @@ object Filesystem {
     /**
      * Returns metadata for [path].
      *
-     * Missing paths are reported as [FileMetadata] with [EntryType.MISSING] instead of throwing.
-     * Unsupported operations, permission failures, type mismatches, and other runtime I/O errors
-     * still throw [FilesystemException].
+     * Missing paths throw [FilesystemException] with [FilesystemErrorCode.NOT_FOUND]. Unsupported
+     * operations, permission failures, type mismatches, and other runtime I/O errors also throw.
      */
     @Throws(FilesystemException::class)
     fun stat(
@@ -4848,6 +4871,27 @@ object Filesystem {
         followSymlinks: Boolean,
     ): FileMetadata = stat(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
 
+    @Throws(FilesystemException::class)
+    fun statOrNull(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
+    ): FileMetadata? =
+        try {
+            stat(path, symlinkPolicy)
+        } catch (failure: FilesystemException) {
+            if (failure.code == FilesystemErrorCode.NOT_FOUND) {
+                null
+            } else {
+                throw failure
+            }
+        }
+
+    @Throws(FilesystemException::class)
+    fun statOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileMetadata? = statOrNull(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
     /**
      * Returns [StatResult.Found] or [StatResult.Missing] without collapsing real filesystem
      * errors into "missing".
@@ -4856,7 +4900,9 @@ object Filesystem {
     fun statResult(
         path: Path,
         symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
-    ): StatResult = stat(path, symlinkPolicy).toStatResult()
+    ): StatResult =
+        statOrNull(path, symlinkPolicy)?.toStatResult()
+            ?: StatResult.Missing(path)
 
     @Throws(FilesystemException::class)
     fun statResult(
@@ -4909,8 +4955,8 @@ object Filesystem {
     /**
      * Returns a weak metadata-based change hint for [path].
      *
-     * Missing paths return a stamp with [EntryType.MISSING]. Unsupported operations and other
-     * runtime errors still throw [FilesystemException].
+     * Missing paths throw [FilesystemException] with [FilesystemErrorCode.NOT_FOUND]. Unsupported
+     * operations and other runtime errors still throw [FilesystemException].
      */
     @Throws(FilesystemException::class)
     fun stamp(
@@ -4919,10 +4965,22 @@ object Filesystem {
     ): FileStamp = stat(path, symlinkPolicy).toStamp()
 
     @Throws(FilesystemException::class)
+    fun stampOrNull(
+        path: Path,
+        symlinkPolicy: LookupSymlinkPolicy = LookupSymlinkPolicy.NoFollowFinal,
+    ): FileStamp? = statOrNull(path, symlinkPolicy)?.toStamp()
+
+    @Throws(FilesystemException::class)
     fun stamp(
         path: Path,
         followSymlinks: Boolean,
     ): FileStamp = stamp(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
+
+    @Throws(FilesystemException::class)
+    fun stampOrNull(
+        path: Path,
+        followSymlinks: Boolean,
+    ): FileStamp? = stampOrNull(path, symlinkPolicy = lookupSymlinkPolicy(followSymlinks))
 
     @Throws(FilesystemException::class)
     fun setTimestamps(
@@ -7053,6 +7111,17 @@ private fun createRootHandleDirectories(
     }
 }
 
+private fun rootChildPath(
+    root: RootHandle,
+    relative: RelativePath,
+): Path {
+    var current = root.path
+    relative.segments.forEach { segment ->
+        current = childOf(current, segment)
+    }
+    return current
+}
+
 private fun rootHandleMetadata(
     directory: DirectoryHandle,
     stat: (Path, LookupSymlinkPolicy) -> FileMetadata,
@@ -7311,9 +7380,21 @@ internal fun atomicReplaceImpl(
             stat = stat,
         )
     }
+    val statOrNull = { path: Path, followSymlinks: Boolean ->
+        try {
+            stat(path, followSymlinks)
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                null
+            } else {
+                throw e
+            }
+        }
+    }
     val createdDirectories =
         if (options.createParentDirectories) {
-            pathWithParents(parent).filter { candidate -> !isRootPath(candidate) && !stat(candidate, true).exists }
+            pathWithParents(parent)
+                .filter { candidate -> !isRootPath(candidate) && statOrNull(candidate, true) == null }
         } else {
             emptyList()
         }
@@ -7328,10 +7409,10 @@ internal fun atomicReplaceImpl(
     }
     val existingTargetMetadata =
         if (metadataPreservation.isNotEmpty) {
-            stat(target, false)
+            statOrNull(target, false)
         } else {
-            FileMetadata.missing(target)
-    }
+            null
+        }
     val tempFile = createTempFile(parent, tempPrefix, options.tempSuffix, options.tempCreationAttributes)
     var metadataResult =
         if (metadataPreservation.isNotEmpty) {
@@ -7350,7 +7431,7 @@ internal fun atomicReplaceImpl(
             try {
                 writer(tempFile)
                 tempFile.verifyPathStillMatches()
-                if (metadataPreservation.isNotEmpty && existingTargetMetadata.isRegularFile) {
+                if (metadataPreservation.isNotEmpty && existingTargetMetadata?.isRegularFile == true) {
                     metadataResult =
                         preserveAtomicReplaceTempMetadata(
                             source = target,
@@ -7547,11 +7628,11 @@ private fun requireSupportedCopySourceEntry(
 private fun requireSupportedCopyTargetEntry(
     source: Path,
     target: Path,
-    metadata: FileMetadata,
+    metadata: FileMetadata?,
     operation: String,
     specialFilePolicy: SpecialFilePolicy,
 ) {
-    if (metadata.exists && metadata.type.requiresExplicitSpecialFilePolicy && !specialFilePolicy.allowsStreaming) {
+    if (metadata != null && metadata.type.requiresExplicitSpecialFilePolicy && !specialFilePolicy.allowsStreaming) {
         throw FilesystemException(
             "$operation does not support writing through special filesystem entries unless CopyOptions.specialFilePolicy or TreeTransferOptions.specialFilePolicy is set to SpecialFilePolicy.STREAM_IF_EXPLICIT: $source -> $target",
             path = source,
@@ -7606,8 +7687,8 @@ private fun treeTransfer(
         )
     }
 
-    val sourceMetadataNoFollow = Filesystem.stat(source, followSymlinks = false)
-    if (!sourceMetadataNoFollow.exists) {
+    val sourceMetadataNoFollow = Filesystem.statOrNull(source, followSymlinks = false)
+    if (sourceMetadataNoFollow == null) {
         throw FilesystemException(
             "Source path does not exist: $source",
             path = source,
@@ -7621,17 +7702,15 @@ private fun treeTransfer(
         if (copiesSourceLinkItself) {
             sourceMetadataNoFollow
         } else {
-            Filesystem.stat(source, followSymlinks = effectiveOptions.followSourceSymlinks)
+            Filesystem.statOrNull(source, followSymlinks = effectiveOptions.followSourceSymlinks)
+                ?: throw FilesystemException(
+                    "Source path does not exist under the selected symlink policy: $source",
+                    path = source,
+                    targetPath = target,
+                    code = FilesystemErrorCode.NOT_FOUND,
+                    operation = mode.operation,
+                )
         }
-    if (!sourceMetadataEffective.exists) {
-        throw FilesystemException(
-            "Source path does not exist under the selected symlink policy: $source",
-            path = source,
-            targetPath = target,
-            code = FilesystemErrorCode.NOT_FOUND,
-            operation = mode.operation,
-        )
-    }
     if (!copiesSourceLinkItself) {
         requireSupportedCopySourceEntry(
             source = source,
@@ -7754,16 +7833,16 @@ private fun treeTransferLeaf(
             specialFilePolicy = options.specialFilePolicy,
         )
     }
-    val targetMetadataNoFollow = Filesystem.stat(target, followSymlinks = false)
+    val targetMetadataNoFollow = Filesystem.statOrNull(target, followSymlinks = false)
     val targetMetadataEffective =
         if (options.followTargetSymlinks) {
-            Filesystem.stat(target, followSymlinks = true)
+            Filesystem.statOrNull(target, followSymlinks = true)
         } else {
             targetMetadataNoFollow
         }
 
     if (
-        targetMetadataEffective.exists &&
+        targetMetadataEffective != null &&
         copyWouldTargetSameFile(
             source = source,
             target = target,
@@ -7781,7 +7860,7 @@ private fun treeTransferLeaf(
             operation = mode.operation,
         )
     }
-    if (targetMetadataEffective.exists && !options.replaceExisting) {
+    if (targetMetadataEffective != null && !options.replaceExisting) {
         throw FilesystemException(
             "Target already exists: $target",
             path = target,
@@ -7793,16 +7872,16 @@ private fun treeTransferLeaf(
     var result = TreeTransferResult()
     var copyOptions = treeTransferCopyOptions(options)
     if (
-        targetMetadataEffective.exists &&
+        targetMetadataEffective != null &&
         (
-            targetMetadataNoFollow.isDirectory ||
+            targetMetadataNoFollow?.isDirectory == true ||
                 (!sourceCopiesLinkItself && targetMetadataEffective.type != EntryType.FILE)
         )
     ) {
         result += deleteTreeTransferEntry(target, options)
         result += TreeTransferResult(entriesReplaced = 1L)
         copyOptions = copyOptions.copy(replaceExisting = false)
-    } else if (targetMetadataEffective.exists) {
+    } else if (targetMetadataEffective != null) {
         result += TreeTransferResult(entriesReplaced = 1L)
     }
 
@@ -7879,16 +7958,16 @@ private fun treeTransferDirectory(
             continue
         }
 
-        val targetMetadataNoFollow = Filesystem.stat(frame.target, followSymlinks = false)
+        val targetMetadataNoFollow = Filesystem.statOrNull(frame.target, followSymlinks = false)
         val targetMetadataEffective =
             if (options.followTargetSymlinks) {
-                Filesystem.stat(frame.target, followSymlinks = true)
+                Filesystem.statOrNull(frame.target, followSymlinks = true)
             } else {
                 targetMetadataNoFollow
             }
 
         if (
-            targetMetadataEffective.exists &&
+            targetMetadataEffective != null &&
             copyWouldTargetSameFile(
                 source = frame.source,
                 target = frame.target,
@@ -7908,15 +7987,15 @@ private fun treeTransferDirectory(
         }
 
         when {
-            targetMetadataEffective.exists && targetMetadataEffective.isDirectory -> Unit
-            targetMetadataEffective.exists && !options.replaceExisting ->
+            targetMetadataEffective?.isDirectory == true -> Unit
+            targetMetadataEffective != null && !options.replaceExisting ->
                 throw FilesystemException(
                     "Target already exists: ${frame.target}",
                     path = frame.target,
                     code = FilesystemErrorCode.ALREADY_EXISTS,
                     operation = mode.operation,
                 )
-            targetMetadataEffective.exists -> {
+            targetMetadataEffective != null -> {
                 result += deleteTreeTransferEntry(frame.target, options)
                 result += TreeTransferResult(directoriesCreated = 1L, entriesReplaced = 1L)
                 Filesystem.createDirectory(frame.target)
@@ -7950,8 +8029,8 @@ private fun treeTransferDirectory(
             val childTarget = childOf(frame.target, childName)
             plannedTargetChildren.add(childName, childTarget)
 
-            val sourceChildMetadataNoFollow = Filesystem.stat(sourceChild, followSymlinks = false)
-            if (!sourceChildMetadataNoFollow.exists) {
+            val sourceChildMetadataNoFollow = Filesystem.statOrNull(sourceChild, followSymlinks = false)
+            if (sourceChildMetadataNoFollow == null) {
                 throw FilesystemException(
                     "Source entry disappeared during ${mode.operation}: $sourceChild",
                     path = sourceChild,
@@ -7965,17 +8044,15 @@ private fun treeTransferDirectory(
                 if (sourceChildCopiesLinkItself) {
                     sourceChildMetadataNoFollow
                 } else {
-                    Filesystem.stat(sourceChild, followSymlinks = options.followSourceSymlinks)
+                    Filesystem.statOrNull(sourceChild, followSymlinks = options.followSourceSymlinks)
+                        ?: throw FilesystemException(
+                            "Source entry disappeared under the selected symlink policy: $sourceChild",
+                            path = sourceChild,
+                            targetPath = childTarget,
+                            code = FilesystemErrorCode.NOT_FOUND,
+                            operation = mode.operation,
+                        )
                 }
-            if (!sourceChildMetadataEffective.exists) {
-                throw FilesystemException(
-                    "Source entry disappeared under the selected symlink policy: $sourceChild",
-                    path = sourceChild,
-                    targetPath = childTarget,
-                    code = FilesystemErrorCode.NOT_FOUND,
-                    operation = mode.operation,
-                )
-            }
 
             when {
                 sourceChildCopiesLinkItself ->
@@ -8116,13 +8193,13 @@ private fun countEntriesForDelete(
     traversal: TraversalOptions,
 ): Long {
     val targetPath = preparedPathForPathApi(path, traversal.symlinkPolicy, operation = FilesystemOperation.DELETE.tag())
-    val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
-    if (!targetMetadataNoFollow.exists) {
+    val targetMetadataNoFollow = Filesystem.statOrNull(targetPath, followSymlinks = false)
+    if (targetMetadataNoFollow == null) {
         return 0L
     }
     val targetMetadataFollowed =
         if (traversal.followSymlinks) {
-            Filesystem.stat(targetPath, followSymlinks = true)
+            Filesystem.statOrNull(targetPath, followSymlinks = true) ?: return 0L
         } else {
             targetMetadataNoFollow
         }
@@ -8141,15 +8218,15 @@ private fun countEntriesForDelete(
     pending.addLast(targetPath)
     while (pending.isNotEmpty()) {
         val current = pending.removeLast()
-        val currentMetadataNoFollow = Filesystem.stat(current, followSymlinks = false)
-        if (!currentMetadataNoFollow.exists) {
+        val currentMetadataNoFollow = Filesystem.statOrNull(current, followSymlinks = false)
+        if (currentMetadataNoFollow == null) {
             continue
         }
         count += 1L
 
         val currentMetadataFollowed =
             if (traversal.followSymlinks) {
-                Filesystem.stat(current, followSymlinks = true)
+                Filesystem.statOrNull(current, followSymlinks = true) ?: continue
             } else {
                 currentMetadataNoFollow
             }
@@ -8232,8 +8309,17 @@ private fun treeTransferWouldOverlapResolvedTargetAncestors(
     val sourceIdentity = sourceMetadata.fileIdentity
     var current: Path? = if (followTargetLeafSymlinks) target else parentOf(target)
     while (current != null) {
-        val currentMetadata = stat(current, true)
-        if (currentMetadata.exists && currentMetadata.isDirectory) {
+        val currentMetadata =
+            try {
+                stat(current, true)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw e
+                }
+            }
+        if (currentMetadata?.isDirectory == true) {
             val currentIdentity = currentMetadata.fileIdentity
             if (sourceIdentity != null && currentIdentity != null) {
                 if (sourceIdentity == currentIdentity) {
@@ -8393,11 +8479,27 @@ private fun copyPathResult(
         )
     }
     val metadataPreservation = options.effectiveMetadataPreservation
-    val sourceMetadataNoFollow = Filesystem.stat(source, followSymlinks = false)
+    val sourceMetadataNoFollow =
+        Filesystem.statOrNull(source, followSymlinks = false)
+            ?: throw FilesystemException(
+                "Source path does not exist: $source",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = "copy",
+            )
     if (options.copySourceLinkItself && sourceMetadataNoFollow.isSymbolicLink) {
         return copySymbolicLinkResult(source, target, options)
     }
-    val sourceMetadataEffective = Filesystem.stat(source, followSymlinks = options.followSourceSymlinks)
+    val sourceMetadataEffective =
+        Filesystem.statOrNull(source, followSymlinks = options.followSourceSymlinks)
+            ?: throw FilesystemException(
+                "Source path does not exist under the selected symlink policy: $source",
+                path = source,
+                targetPath = target,
+                code = FilesystemErrorCode.NOT_FOUND,
+                operation = "copy",
+            )
     requireSupportedCopySourceEntry(
         source = source,
         target = target,
@@ -8405,11 +8507,12 @@ private fun copyPathResult(
         operation = "copy",
         specialFilePolicy = options.specialFilePolicy,
     )
+    val targetMetadataNoFollow = Filesystem.statOrNull(target, followSymlinks = false)
     val targetMetadataEffective =
-        if (Filesystem.stat(target, followSymlinks = false).exists) {
-            Filesystem.stat(target, followSymlinks = options.followTargetSymlinks)
+        if (targetMetadataNoFollow != null && options.followTargetSymlinks) {
+            Filesystem.statOrNull(target, followSymlinks = true)
         } else {
-            FileMetadata.missing(target)
+            targetMetadataNoFollow
         }
     requireSupportedCopyTargetEntry(
         source = source,
@@ -8496,11 +8599,24 @@ private fun copyWouldTargetSameFile(
         return sameFile(source, target, followSourceSymlinks)
     }
 
-    val sourceMetadata = stat(source, followSourceSymlinks)
-    val targetMetadata = stat(target, followTargetSymlinks)
-    if (!sourceMetadata.exists || !targetMetadata.exists) {
-        return false
-    }
+    val sourceMetadata =
+        try {
+            stat(source, followSourceSymlinks)
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                return false
+            }
+            throw e
+        }
+    val targetMetadata =
+        try {
+            stat(target, followTargetSymlinks)
+        } catch (e: FilesystemException) {
+            if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                return false
+            }
+            throw e
+        }
 
     val sourceIdentity = sourceMetadata.fileIdentity ?: return false
     val targetIdentity = targetMetadata.fileIdentity ?: return false
@@ -8512,8 +8628,8 @@ private fun copySymbolicLinkResult(
     target: Path,
     options: CopyOptions,
 ): CopyResult {
-    val existingTarget = Filesystem.stat(target, followSymlinks = false)
-    if (existingTarget.exists) {
+    val existingTarget = Filesystem.statOrNull(target, followSymlinks = false)
+    if (existingTarget != null) {
         if (!options.replaceExisting) {
             throw FilesystemException(
                 "Target already exists: $target",
@@ -9151,9 +9267,18 @@ internal fun validateNoSymlinksInPath(
     val lastIndex = components.lastIndex
 
     components.forEachIndexed { index, current ->
-        val metadata = stat(current, false)
+        val metadata =
+            try {
+                stat(current, false)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw e
+                }
+            }
         val isLeaf = index == lastIndex
-        if (!metadata.exists) {
+        if (metadata == null) {
             when {
                 missingPathPolicy == MissingPathPolicy.TAIL_ALLOWED -> return
                 missingPathPolicy == MissingPathPolicy.LEAF_ONLY && isLeaf -> return
@@ -9220,10 +9345,16 @@ internal fun validateNoSymlinksInResolvedPrefix(
     val lastIndex = components.lastIndex
 
     components.forEachIndexed { index, current ->
-        val metadata = stat(current)
-        if (!metadata.exists) {
-            return
-        }
+        val metadata =
+            try {
+                stat(current)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    return
+                } else {
+                    throw e
+                }
+            }
         if (metadata.isSymbolicLink) {
             throw FilesystemException(
                 "Path contains symbolic link component: $current",
@@ -10082,10 +10213,10 @@ private fun createDirectoriesImpl(
                 } else {
                     LookupSymlinkPolicy.Follow
                 }
-            val metadata = Filesystem.stat(current, symlinkPolicy = currentPolicy)
+            val metadata = Filesystem.statOrNull(current, symlinkPolicy = currentPolicy)
             when {
-                metadata.isDirectory -> Unit
-                metadata.exists ->
+                metadata?.isDirectory == true -> Unit
+                metadata != null ->
                     throw FilesystemException(
                         "Path already exists and is not a directory: $current",
                         path = current,
@@ -10123,10 +10254,19 @@ private fun ensureParentDirectoriesForLookupPath(
         return
     }
     pathWithParents(parent).forEach { current ->
-        val metadata = stat(current, LookupSymlinkPolicy.Follow)
+        val metadata =
+            try {
+                stat(current, LookupSymlinkPolicy.Follow)
+            } catch (e: FilesystemException) {
+                if (e.code == FilesystemErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw e
+                }
+            }
         when {
-            metadata.isDirectory -> Unit
-            metadata.exists ->
+            metadata?.isDirectory == true -> Unit
+            metadata != null ->
                 throw FilesystemException(
                     "Path already exists and is not a directory: $current",
                     path = current,
@@ -10144,9 +10284,9 @@ private fun listEachImpl(
     visitor: (Path) -> Unit,
 ) {
     val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.LIST.tag())
-    val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
+    val metadata = Filesystem.statOrNull(listingPath, followSymlinks = options.followSymlinks)
     when {
-        !metadata.exists ->
+        metadata == null ->
             throw FilesystemException(
                 "Path does not exist: $path",
                 path = path,
@@ -10170,9 +10310,9 @@ private fun listEntriesEachImpl(
     visitor: (DirectoryEntry) -> Unit,
 ) {
     val listingPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.LIST.tag())
-    val metadata = Filesystem.stat(listingPath, followSymlinks = options.followSymlinks)
+    val metadata = Filesystem.statOrNull(listingPath, followSymlinks = options.followSymlinks)
     when {
-        !metadata.exists ->
+        metadata == null ->
             throw FilesystemException(
                 "Path does not exist: $path",
                 path = path,
@@ -10207,8 +10347,8 @@ private fun deleteImpl(
             ),
             operation = FilesystemOperation.DELETE.tag(),
         )
-    val targetMetadataNoFollow = Filesystem.stat(targetPath, followSymlinks = false)
-    if (!targetMetadataNoFollow.exists) {
+    val targetMetadataNoFollow = Filesystem.statOrNull(targetPath, followSymlinks = false)
+    if (targetMetadataNoFollow == null) {
         if (options.ignoreMissing) {
             return
         }
@@ -10224,8 +10364,8 @@ private fun deleteImpl(
 
         while (pending.isNotEmpty()) {
             val (current, entered) = pending.removeLast()
-            val currentMetadataNoFollow = Filesystem.stat(current, followSymlinks = false)
-            if (!currentMetadataNoFollow.exists) {
+            val currentMetadataNoFollow = Filesystem.statOrNull(current, followSymlinks = false)
+            if (currentMetadataNoFollow == null) {
                 continue
             }
 
@@ -10400,10 +10540,7 @@ private fun walkEntriesSequenceImpl(
 ): Sequence<WalkEntry> =
     sequence {
         val rootPath = preparedPathForPathApi(path, options.symlinkPolicy, operation = FilesystemOperation.WALK.tag())
-        val root = Filesystem.stat(rootPath, followSymlinks = options.followSymlinks)
-        if (!root.exists) {
-            return@sequence
-        }
+        val root = Filesystem.statOrNull(rootPath, followSymlinks = options.followSymlinks) ?: return@sequence
 
         val visitedDirectories =
             if (options.followSymlinks) {
@@ -10416,7 +10553,7 @@ private fun walkEntriesSequenceImpl(
 
         while (pending.isNotEmpty()) {
             val (current, depth) = pending.removeLast()
-            val metadata = Filesystem.stat(current, followSymlinks = options.followSymlinks)
+            val metadata = Filesystem.statOrNull(current, followSymlinks = options.followSymlinks) ?: continue
             yield(WalkEntry(path = current, depth = depth, metadata = metadata))
 
             if (depth >= options.maxDepth) {
