@@ -7309,7 +7309,13 @@ internal fun atomicReplaceImpl(
             emptyList()
         }
     if (options.createParentDirectories) {
-        createDirectories(parent)
+        ensureParentDirectoriesForLookupPath(
+            path = target,
+            creationAttributes = CreationAttributes.NONE,
+            symlinkPolicy = lookupPolicyForEntryPath(entryPathSymlinkPolicy(options.rejectSymlinksInTargetPath)),
+            operation = FilesystemOperation.ATOMIC_REPLACE.tag(),
+            createDirectories = { path, _, _ -> createDirectories(path) },
+        )
     }
     val existingTargetMetadata =
         if (metadataPreservation.isNotEmpty) {
@@ -7671,7 +7677,12 @@ private fun treeTransfer(
     }
 
     if (effectiveOptions.createParentDirectories) {
-        parentOf(target)?.let(Filesystem::createDirectories)
+        ensureParentDirectoriesForLookupPath(
+            path = target,
+            creationAttributes = CreationAttributes.NONE,
+            symlinkPolicy = effectiveOptions.targetSymlinkPolicy,
+            operation = mode.operationTag,
+        )
     }
 
     return when {
@@ -8399,7 +8410,12 @@ private fun copyPathResult(
         specialFilePolicy = options.specialFilePolicy,
     )
     if (options.createParentDirectories) {
-        parentOf(target)?.let(Filesystem::createDirectories)
+        ensureParentDirectoriesForLookupPath(
+            path = target,
+            creationAttributes = CreationAttributes.NONE,
+            symlinkPolicy = options.targetSymlinkPolicy,
+            operation = FilesystemOperation.COPY.tag(),
+        )
     }
 
     return Filesystem.openReadOnly(source, followSymlinks = options.followSourceSymlinks).use { input ->
@@ -10075,6 +10091,7 @@ private fun ensureParentDirectoriesForLookupPath(
     creationAttributes: CreationAttributes,
     symlinkPolicy: LookupSymlinkPolicy,
     operation: OperationTag,
+    createDirectories: (Path, CreationAttributes, EntryPathSymlinkPolicy) -> Unit = Filesystem::createDirectories,
 ) {
     if (symlinkPolicy.rejectsAnyInPath) {
         validateNoSymlinksInPath(
@@ -10085,10 +10102,10 @@ private fun ensureParentDirectoriesForLookupPath(
     }
     val parent = parentOf(path) ?: return
     if (!symlinkPolicy.followsFinalComponent) {
-        Filesystem.createDirectories(
-            path = parent,
-            creationAttributes = creationAttributes,
-            symlinkPolicy = entryPathSymlinkPolicy(symlinkPolicy.rejectsAnyInPath),
+        createDirectories(
+            parent,
+            creationAttributes,
+            entryPathSymlinkPolicy(symlinkPolicy.rejectsAnyInPath),
         )
         return
     }
