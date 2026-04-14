@@ -2795,7 +2795,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun recursiveDeleteWithFollowSymlinksDeletesDanglingRootSymlink() {
+    fun recursiveDeleteDeletesDanglingRootSymlink() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-dangling-root-")
         try {
             val target = tempDir.resolve("missing-target.dat")
@@ -2815,7 +2815,7 @@ class FilesystemJvmTest {
                 DeleteOptions(
                     recursive = true,
                     ignoreMissing = false,
-                    symlinkPolicy = DeleteSymlinkPolicy.Follow,
+                    symlinkPolicy = DeleteSymlinkPolicy.NoFollowFinal,
                 ),
             )
 
@@ -2826,7 +2826,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun recursiveDeleteWithFollowSymlinksDeletesDanglingChildSymlinks() {
+    fun recursiveDeleteDeletesDanglingChildSymlinks() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-dangling-child-")
         try {
             val targetDir = tempDir.resolve("region-target")
@@ -2848,7 +2848,7 @@ class FilesystemJvmTest {
                 DeleteOptions(
                     recursive = true,
                     ignoreMissing = false,
-                    symlinkPolicy = DeleteSymlinkPolicy.Follow,
+                    symlinkPolicy = DeleteSymlinkPolicy.NoFollowFinal,
                 ),
             )
 
@@ -2860,7 +2860,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun recursiveDeleteWithFollowSymlinksRejectsDirectorySymlinkRoots() {
+    fun recursiveDeleteDeletesDirectorySymlinkRoots() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-follow-root-dir-link-")
         try {
             val targetDir = tempDir.resolve("region-target")
@@ -2878,20 +2878,16 @@ class FilesystemJvmTest {
                 return
             }
 
-            val error =
-                assertFailsWith<FilesystemException> {
-                    Filesystem.delete(
-                        Path(link.toString()),
-                        DeleteOptions(
-                            recursive = true,
-                            ignoreMissing = false,
-                            symlinkPolicy = DeleteSymlinkPolicy.Follow,
-                        ),
-                    )
-                }
+            Filesystem.delete(
+                Path(link.toString()),
+                DeleteOptions(
+                    recursive = true,
+                    ignoreMissing = false,
+                    symlinkPolicy = DeleteSymlinkPolicy.NoFollowFinal,
+                ),
+            )
 
-            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertTrue(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(link, LinkOption.NOFOLLOW_LINKS))
             assertTrue(Files.isDirectory(targetDir))
             assertTrue(Files.exists(targetFile))
         } finally {
@@ -2900,7 +2896,7 @@ class FilesystemJvmTest {
     }
 
     @Test
-    fun recursiveDeleteWithFollowSymlinksRejectsDirectorySymlinkChildren() {
+    fun recursiveDeleteDeletesDirectorySymlinkChildren() {
         val tempDir = Files.createTempDirectory("kotlin-filesystem-delete-follow-child-dir-link-")
         try {
             val rootDir = tempDir.resolve("root")
@@ -2922,22 +2918,18 @@ class FilesystemJvmTest {
                 return
             }
 
-            val error =
-                assertFailsWith<FilesystemException> {
-                    Filesystem.delete(
-                        Path(rootDir.toString()),
-                        DeleteOptions(
-                            recursive = true,
-                            ignoreMissing = false,
-                            symlinkPolicy = DeleteSymlinkPolicy.Follow,
-                        ),
-                    )
-                }
+            Filesystem.delete(
+                Path(rootDir.toString()),
+                DeleteOptions(
+                    recursive = true,
+                    ignoreMissing = false,
+                    symlinkPolicy = DeleteSymlinkPolicy.NoFollowFinal,
+                ),
+            )
 
-            assertEquals(FilesystemErrorCode.INVALID_ARGUMENT, error.code)
-            assertTrue(Files.isDirectory(rootDir))
-            assertTrue(Files.exists(siblingFile))
-            assertTrue(Files.exists(childLink, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(rootDir, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(siblingFile, LinkOption.NOFOLLOW_LINKS))
+            assertFalse(Files.exists(childLink, LinkOption.NOFOLLOW_LINKS))
             assertTrue(Files.isDirectory(sharedDir))
             assertTrue(Files.exists(sharedFile))
         } finally {
