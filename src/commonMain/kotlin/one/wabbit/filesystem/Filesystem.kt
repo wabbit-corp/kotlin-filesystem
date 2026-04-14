@@ -2991,7 +2991,7 @@ interface FilesystemProvider {
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
+    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory, ::stat)
 
     @Throws(FilesystemException::class)
     fun openAnchoredRoot(
@@ -3372,6 +3372,9 @@ interface FilesystemProvider {
                 CreationAttributes.NONE,
                 symlinkPolicy,
                 operation = FilesystemOperation.WRITE_ALL_BYTES.tag(),
+                stat = { target, policy -> stat(target, policy) },
+                createDirectory = { target, attributes, policy -> createDirectory(target, attributes, policy) },
+                createDirectories = { target, attributes, policy -> createDirectories(target, attributes, policy) },
             )
         }
         openWriteOnly(
@@ -4191,7 +4194,7 @@ object Filesystem {
     fun openRoot(
         path: Path,
         resolutionPolicy: ResolutionPolicy = ResolutionPolicy.NoFollowFinal,
-    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory)
+    ): RootHandle = openRootHandle(path, resolutionPolicy, ::openDirectory, Filesystem::stat)
 
     @Throws(FilesystemException::class)
     fun openAnchoredRoot(
@@ -6770,6 +6773,7 @@ internal fun <T : RootHandle> requireAnchoredRootHandle(
 
 private class DirectoryRootHandle(
     val directory: DirectoryHandle,
+    private val stat: (Path, LookupSymlinkPolicy) -> FileMetadata,
     private val closeDirectoryOnClose: Boolean = true,
 ) : RootHandle {
     override val path: Path
@@ -6791,7 +6795,7 @@ private class DirectoryRootHandle(
         resolutionPolicy: ResolutionPolicy,
     ): FileMetadata =
         if (path.isEmpty) {
-            directory.rootHandleMetadata()
+            rootHandleMetadata(directory, stat)
         } else {
             withResolvedParentDirectory(directory, path, resolutionPolicy) { parent, leaf ->
                 parent.stat(leaf, resolutionPolicy.leafSymlinkPolicy)
@@ -6873,7 +6877,7 @@ private class DirectoryRootHandle(
         resolutionPolicy: ResolutionPolicy,
     ): RootHandle =
         if (path.isEmpty) {
-            DirectoryRootHandle(directory, closeDirectoryOnClose = false)
+            DirectoryRootHandle(directory, stat, closeDirectoryOnClose = false)
         } else {
             openResolvedRelativeDirectory(
                 directory = directory,
@@ -7047,10 +7051,13 @@ private fun createRootHandleDirectories(
     }
 }
 
-private fun DirectoryHandle.rootHandleMetadata(): FileMetadata =
-    when (this) {
-        is SelfStatDirectoryHandle -> statSelf()
-        else -> Filesystem.stat(path)
+private fun rootHandleMetadata(
+    directory: DirectoryHandle,
+    stat: (Path, LookupSymlinkPolicy) -> FileMetadata,
+): FileMetadata =
+    when (directory) {
+        is SelfStatDirectoryHandle -> directory.statSelf()
+        else -> stat(directory.path, LookupSymlinkPolicy.NoFollowFinal)
     }
 
 private fun rootHandleDirectoryOpenError(path: Path): FilesystemException =
@@ -7137,7 +7144,7 @@ fun RootHandle.requireAnchored(operation: String = "require-anchored-root"): Roo
     )
 }
 
-fun DirectoryHandle.asRoot(): RootHandle = DirectoryRootHandle(this)
+fun DirectoryHandle.asRoot(): RootHandle = DirectoryRootHandle(this, Filesystem::stat)
 
 internal fun atomicReplaceImpl(
     target: Path,
@@ -9831,14 +9838,15 @@ private fun openRootHandle(
     path: Path,
     resolutionPolicy: ResolutionPolicy,
     openDirectory: (Path, Boolean) -> DirectoryHandle,
+    stat: (Path, LookupSymlinkPolicy) -> FileMetadata,
 ): RootHandle {
     val plan = rootOpenPlan(path)
     val baseHandle = openDirectory(plan.basePath, true)
     if (plan.relativePath.isEmpty) {
-        return baseHandle.asRoot()
+        return DirectoryRootHandle(baseHandle, stat)
     }
     return try {
-        DirectoryRootHandle(baseHandle).openDirectory(plan.relativePath, resolutionPolicy)
+        DirectoryRootHandle(baseHandle, stat).openDirectory(plan.relativePath, resolutionPolicy)
     } finally {
         baseHandle.close()
     }
@@ -10091,6 +10099,8 @@ private fun ensureParentDirectoriesForLookupPath(
     creationAttributes: CreationAttributes,
     symlinkPolicy: LookupSymlinkPolicy,
     operation: OperationTag,
+    stat: (Path, LookupSymlinkPolicy) -> FileMetadata = Filesystem::stat,
+    createDirectory: (Path, CreationAttributes, EntryPathSymlinkPolicy) -> Unit = Filesystem::createDirectory,
     createDirectories: (Path, CreationAttributes, EntryPathSymlinkPolicy) -> Unit = Filesystem::createDirectories,
 ) {
     if (symlinkPolicy.rejectsAnyInPath) {
@@ -10110,7 +10120,7 @@ private fun ensureParentDirectoriesForLookupPath(
         return
     }
     pathWithParents(parent).forEach { current ->
-        val metadata = Filesystem.stat(current, symlinkPolicy = LookupSymlinkPolicy.Follow)
+        val metadata = stat(current, LookupSymlinkPolicy.Follow)
         when {
             metadata.isDirectory -> Unit
             metadata.exists ->
@@ -10120,7 +10130,7 @@ private fun ensureParentDirectoriesForLookupPath(
                     code = FilesystemErrorCode.ALREADY_EXISTS,
                     operation = operation,
                 )
-            else -> Filesystem.createDirectory(current, creationAttributes, EntryPathSymlinkPolicy.NoFollowFinal)
+            else -> createDirectory(current, creationAttributes, EntryPathSymlinkPolicy.NoFollowFinal)
         }
     }
 }
