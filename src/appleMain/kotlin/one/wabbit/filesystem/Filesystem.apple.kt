@@ -8,6 +8,14 @@ import one.wabbit.filesystem.apple_timestamps.kotlin_filesystem_apple_utimensat_
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace
 import one.wabbit.filesystem.move_noreplace.kotlin_filesystem_apple_move_noreplace_at
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_blocks
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_device_id
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_flags
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_gid
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_inode
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_nlink
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_permissions
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_stat_uid
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.alloc
@@ -514,27 +522,51 @@ internal fun appleMetadata(
 ): FileMetadata {
     val type = entryTypeOf(stat)
     val logicalSize = logicalMetadataSize(type, stat.st_size)
+    val statFields = appleStatFields(stat)
     return FileMetadata(
         path = path,
         type = type,
         size = logicalSize,
         fileIdentity =
             FileIdentity.fromUtf8(
-                "apple:${stat.st_dev}:${stat.st_ino}",
-                objectId = PosixFileObjectId(deviceId = stat.st_dev.toULong(), inode = stat.st_ino.toULong()),
+                "apple:${statFields.deviceId}:${statFields.inode}",
+                objectId = PosixFileObjectId(deviceId = statFields.deviceId, inode = statFields.inode),
             ),
-        allocation = appleAllocationInfo(stat.st_blocks.toLong(), logicalSize),
+        allocation = appleAllocationInfo(statFields.blocks, logicalSize),
         createdAt = appleCreatedAt(stat),
         modifiedAt = instantOrNull(stat.st_mtimespec.tv_sec, stat.st_mtimespec.tv_nsec),
         accessedAt = instantOrNull(stat.st_atimespec.tv_sec, stat.st_atimespec.tv_nsec),
         changedAt = instantOrNull(stat.st_ctimespec.tv_sec, stat.st_ctimespec.tv_nsec),
-        permissions = PosixPermissions(stat.st_mode.toInt() and 0x0FFF),
-        owner = FileOwner(id = Uid(stat.st_uid.toULong())),
-        group = FileGroup(id = Gid(stat.st_gid.toULong())),
-        linkCount = stat.st_nlink.toLong(),
-        posixFileFlags = PosixFileFlags(stat.st_flags.toULong()),
+        permissions = PosixPermissions(statFields.permissionBits),
+        owner = FileOwner(id = Uid(statFields.ownerId)),
+        group = FileGroup(id = Gid(statFields.groupId)),
+        linkCount = statFields.linkCount,
+        posixFileFlags = PosixFileFlags(statFields.flags),
     )
 }
+
+private data class AppleStatFields(
+    val deviceId: ULong,
+    val inode: ULong,
+    val blocks: Long,
+    val permissionBits: Int,
+    val ownerId: ULong,
+    val groupId: ULong,
+    val linkCount: Long,
+    val flags: ULong,
+)
+
+private fun appleStatFields(stat: PosixStat): AppleStatFields =
+    AppleStatFields(
+        deviceId = kotlin_filesystem_posix_stat_device_id(stat.ptr),
+        inode = kotlin_filesystem_posix_stat_inode(stat.ptr),
+        blocks = kotlin_filesystem_posix_stat_blocks(stat.ptr),
+        permissionBits = kotlin_filesystem_posix_stat_permissions(stat.ptr),
+        ownerId = kotlin_filesystem_posix_stat_uid(stat.ptr),
+        groupId = kotlin_filesystem_posix_stat_gid(stat.ptr),
+        linkCount = kotlin_filesystem_posix_stat_nlink(stat.ptr).toLong(),
+        flags = kotlin_filesystem_posix_stat_flags(stat.ptr),
+    )
 
 internal fun instantOrNull(
     seconds: Long,

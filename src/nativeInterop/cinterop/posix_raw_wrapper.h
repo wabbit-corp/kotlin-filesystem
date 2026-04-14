@@ -167,6 +167,59 @@ static inline int kotlin_filesystem_posix_mkdir(
     return mkdir(path, (mode_t)mode);
 }
 
+static inline uint64_t kotlin_filesystem_posix_stat_device_id(
+    const struct stat *info
+) {
+    return (uint64_t)info->st_dev;
+}
+
+static inline uint64_t kotlin_filesystem_posix_stat_inode(
+    const struct stat *info
+) {
+    return (uint64_t)info->st_ino;
+}
+
+static inline int64_t kotlin_filesystem_posix_stat_blocks(
+    const struct stat *info
+) {
+    return (int64_t)info->st_blocks;
+}
+
+static inline int kotlin_filesystem_posix_stat_permissions(
+    const struct stat *info
+) {
+    return (int)(info->st_mode & 0x0FFF);
+}
+
+static inline uint64_t kotlin_filesystem_posix_stat_uid(
+    const struct stat *info
+) {
+    return (uint64_t)info->st_uid;
+}
+
+static inline uint64_t kotlin_filesystem_posix_stat_gid(
+    const struct stat *info
+) {
+    return (uint64_t)info->st_gid;
+}
+
+static inline uint64_t kotlin_filesystem_posix_stat_nlink(
+    const struct stat *info
+) {
+    return (uint64_t)info->st_nlink;
+}
+
+static inline uint64_t kotlin_filesystem_posix_stat_flags(
+    const struct stat *info
+) {
+#if defined(__APPLE__)
+    return (uint64_t)info->st_flags;
+#else
+    (void)info;
+    return 0;
+#endif
+}
+
 static inline int kotlin_filesystem_posix_fchmod(
     int fd,
     int mode
