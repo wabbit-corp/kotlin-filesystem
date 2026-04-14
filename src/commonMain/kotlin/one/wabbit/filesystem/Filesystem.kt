@@ -3369,7 +3369,7 @@ interface FilesystemProvider {
         if (createParentDirectories) {
             ensureParentDirectoriesForLookupPath(
                 path,
-                creationAttributes,
+                CreationAttributes.NONE,
                 symlinkPolicy,
                 operation = FilesystemOperation.WRITE_ALL_BYTES.tag(),
             )
