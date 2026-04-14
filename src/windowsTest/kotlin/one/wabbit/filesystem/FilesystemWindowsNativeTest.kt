@@ -1028,10 +1028,21 @@ class FilesystemWindowsNativeTest {
                 val window = region.window(offset = 128L, length = 64L)
                 region.close()
 
-                assertFailsWith<IllegalStateException> { region.getByte(0L) }
-                assertFailsWith<IllegalStateException> { window.getByte(0L) }
-                assertFailsWith<IllegalStateException> { region.pointer(0L) }
-                assertFailsWith<IllegalStateException> { window.pointer(0L) }
+                val regionReadError = assertFailsWith<FilesystemException> { region.getByte(0L) }
+                assertEquals(FilesystemErrorCode.IO, regionReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionReadError.operationKind)
+
+                val windowReadError = assertFailsWith<FilesystemException> { window.getByte(0L) }
+                assertEquals(FilesystemErrorCode.IO, windowReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowReadError.operationKind)
+
+                val regionPointerError = assertFailsWith<FilesystemException> { region.pointer(0L) }
+                assertEquals(FilesystemErrorCode.IO, regionPointerError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionPointerError.operationKind)
+
+                val windowPointerError = assertFailsWith<FilesystemException> { window.pointer(0L) }
+                assertEquals(FilesystemErrorCode.IO, windowPointerError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowPointerError.operationKind)
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)

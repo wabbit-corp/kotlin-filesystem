@@ -12,12 +12,16 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.io.files.Path
@@ -44,6 +48,7 @@ import platform.posix._exit
 import platform.posix.close as posixClose
 import platform.posix.dup2
 import platform.posix.errno
+import platform.posix.execv
 import platform.posix.fcntl
 import platform.posix.fork
 import platform.posix.getenv
@@ -53,7 +58,6 @@ import platform.posix.open
 import platform.posix.pipe
 import platform.posix.read
 import platform.posix.symlink
-import platform.posix.system
 import platform.posix.usleep
 import platform.posix.waitpid
 import platform.posix.write
@@ -1566,10 +1570,21 @@ class FilesystemPosixTest {
                 val window = region.window(offset = 128L, length = 64L)
                 region.close()
 
-                assertFailsWith<IllegalStateException> { region.getByte(0L) }
-                assertFailsWith<IllegalStateException> { window.getByte(0L) }
-                assertFailsWith<IllegalStateException> { region.pointer(0L) }
-                assertFailsWith<IllegalStateException> { window.pointer(0L) }
+                val regionReadError = assertFailsWith<FilesystemException> { region.getByte(0L) }
+                assertEquals(FilesystemErrorCode.IO, regionReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionReadError.operationKind)
+
+                val windowReadError = assertFailsWith<FilesystemException> { window.getByte(0L) }
+                assertEquals(FilesystemErrorCode.IO, windowReadError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowReadError.operationKind)
+
+                val regionPointerError = assertFailsWith<FilesystemException> { region.pointer(0L) }
+                assertEquals(FilesystemErrorCode.IO, regionPointerError.code)
+                assertEquals(FilesystemOperation.CLOSED, regionPointerError.operationKind)
+
+                val windowPointerError = assertFailsWith<FilesystemException> { window.pointer(0L) }
+                assertEquals(FilesystemErrorCode.IO, windowPointerError.code)
+                assertEquals(FilesystemOperation.CLOSED, windowPointerError.operationKind)
             }
         } finally {
             Filesystem.delete(tempDir, recursive = true, ignoreMissing = true)
@@ -2087,8 +2102,19 @@ private fun assertFdClosedAcrossExec(
             }
             posixClose(reportPipe[1])
 
-            val status = system("if [ -e /dev/fd/$fd ]; then printf O; else printf C; fi")
-            _exit(if (status == 0) 0 else 1)
+            memScoped {
+                val shellArg = "sh".encodeToByteArray().toCString(this)
+                val commandArg = "-c".encodeToByteArray().toCString(this)
+                val script = "if [ -e /dev/fd/$fd ]; then printf O; else printf C; fi".encodeToByteArray().toCString(this)
+                val argv = allocArray<CPointerVar<ByteVar>>(4)
+                argv[0] = shellArg
+                argv[1] = commandArg
+                argv[2] = script
+                argv[3] = null
+                execv("/bin/sh", argv)
+            }
+            writePipeByte(1, 'E'.code.toByte())
+            _exit(127)
         }
 
         else -> {
@@ -2170,6 +2196,14 @@ private fun waitForChildExit(
         }
     }
 }
+
+private fun ByteArray.toCString(scope: kotlinx.cinterop.MemScope) =
+    scope.allocArray<ByteVar>(size + 1).also { buffer ->
+        for (index in indices) {
+            buffer[index] = this[index]
+        }
+        buffer[size] = 0
+    }
 
 private fun createTempDirectory(prefix: String): Path {
     val base = getenv("TMPDIR")?.toKString()?.ifEmpty { "/tmp" } ?: "/tmp"

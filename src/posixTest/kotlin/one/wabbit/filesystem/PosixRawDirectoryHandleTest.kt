@@ -263,7 +263,16 @@ class PosixRawDirectoryHandleTest {
 }
 
 @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
-private fun usesIllFormedUtf8TestBytes(): Boolean = Platform.osFamily != OsFamily.MACOSX
+private fun usesIllFormedUtf8TestBytes(): Boolean =
+    when (Platform.osFamily) {
+        OsFamily.MACOSX,
+        OsFamily.IOS,
+        OsFamily.TVOS,
+        OsFamily.WATCHOS,
+        -> false
+
+        else -> true
+    }
 
 private fun testRawName(): PosixRawName =
     if (usesIllFormedUtf8TestBytes()) {
