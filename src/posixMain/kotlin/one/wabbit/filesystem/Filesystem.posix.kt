@@ -4,11 +4,13 @@ package one.wabbit.filesystem
 
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_fdcwd
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_at_symlink_nofollow
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_chmod
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fchmod
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_fstatat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_futimens_set
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_linkat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdtemp
+import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdir
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkdirat
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemp
 import one.wabbit.filesystem.posix_raw.kotlin_filesystem_posix_mkstemps
@@ -416,7 +418,7 @@ data class PosixRawDirectoryEntry(
         )
 }
 
-interface PosixRawDirectoryHandle {
+interface PosixRawDirectoryHandle : DirectoryHandle {
     val rawPath: PosixRawPath
 
     val utf8PathOrNull: String?
@@ -517,8 +519,6 @@ interface PosixRawDirectoryHandle {
 
     fun readRawLink(name: PosixRawName): PosixRawPath
 
-    @Throws(FilesystemException::class)
-    fun close()
 }
 
 fun DirectoryHandle.asPosixRawDirectoryHandle(): PosixRawDirectoryHandle? = this as? PosixRawDirectoryHandle
@@ -870,6 +870,8 @@ internal expect fun posixImportedPreallocate(path: Path, fd: Int, size: Long): P
 internal expect fun posixImportedPunchHole(path: Path, fd: Int, offset: Long, length: Long): HolePunchResult
 
 internal expect fun clearPosixErrno()
+
+internal expect fun entryTypeOf(stat: PosixStat): EntryType
 
 internal class PosixFilesystemDelegate(
     private val capabilities: FilesystemCapabilities,
@@ -1276,7 +1278,7 @@ internal class PosixFilesystemDelegate(
                 operation = "set-posix-permissions",
             )
         }
-        if (retryPosixIntCall { chmod(path.toString(), permissions.modeBits.convert()) } != 0) {
+        if (retryPosixIntCall { kotlin_filesystem_posix_chmod(path.toString(), permissions.modeBits) } != 0) {
             throw errnoException("set-posix-permissions", path, errno)
         }
     }
@@ -1359,7 +1361,7 @@ internal class PosixFilesystemDelegate(
         creationAttributes: CreationAttributes,
     ) {
         val creationMode = posixCreationMode(path, creationAttributes, "mkdir", DEFAULT_DIRECTORY_MODE)
-        if (retryPosixIntCall { posixMkdir(path.toString(), creationMode.convert()) } == 0) {
+        if (retryPosixIntCall { kotlin_filesystem_posix_mkdir(path.toString(), creationMode) } == 0) {
             return
         }
         throw errnoException("mkdir", path, errno)
@@ -1456,7 +1458,7 @@ internal class PosixFilesystemDelegate(
             }
             closeError?.let { throw it }
 
-            if (retryPosixIntCall { posixMkdir(candidate.toString(), creationMode.convert()) } == 0) {
+            if (retryPosixIntCall { kotlin_filesystem_posix_mkdir(candidate.toString(), creationMode) } == 0) {
                 return candidate
             }
             if (errno != EEXIST) {
@@ -1592,11 +1594,13 @@ internal class PosixFilesystemDelegate(
 
         var applied = MetadataPreservationProfile.NONE
         if (MetadataPreservationAspect.POSIX_MODE in preservation) {
-            val permissionBits = info.st_mode.toInt() and 0x0FFF
-            if (retryPosixIntCall { chmod(target.toString(), permissionBits.convert()) } != 0) {
+            val permissionBits = metadataFromStat(source, info, followSourceSymlinks).permissions?.modeBits
+            if (permissionBits != null && retryPosixIntCall { kotlin_filesystem_posix_chmod(target.toString(), permissionBits) } != 0) {
                 throw errnoException("copy-metadata", source, targetPath = target)
             }
-            applied += MetadataPreservationAspect.POSIX_MODE
+            if (permissionBits != null) {
+                applied += MetadataPreservationAspect.POSIX_MODE
+            }
         }
         if (MetadataPreservationAspect.OWNER in preservation || MetadataPreservationAspect.GROUP in preservation) {
             applied +=
@@ -1643,11 +1647,13 @@ internal class PosixFilesystemDelegate(
         var applied = MetadataPreservationProfile.NONE
         val copied = withPosixCopySourceStat(source, sourceHandle, followSourceSymlinks) { sourceInfo ->
             if (MetadataPreservationAspect.POSIX_MODE in preservation) {
-                val permissionBits = sourceInfo.st_mode.toInt() and 0x0FFF
-                if (retryPosixIntCall { kotlin_filesystem_posix_fchmod(targetFd, permissionBits) } != 0) {
+                val permissionBits = metadataFromStat(source, sourceInfo, followSourceSymlinks).permissions?.modeBits
+                if (permissionBits != null && retryPosixIntCall { kotlin_filesystem_posix_fchmod(targetFd, permissionBits) } != 0) {
                     throw errnoException("copy-metadata", source, targetPath = target)
                 }
-                applied += MetadataPreservationAspect.POSIX_MODE
+                if (permissionBits != null) {
+                    applied += MetadataPreservationAspect.POSIX_MODE
+                }
             }
             if (MetadataPreservationAspect.OWNER in preservation || MetadataPreservationAspect.GROUP in preservation) {
                 applied +=
@@ -1904,7 +1910,7 @@ internal class PosixDirectoryHandle(
     private val punchHole: (Path, Int, Long, Long) -> HolePunchResult,
     override val rawPath: PosixRawPath = PosixRawPath.utf8(path.toString()),
     private val lifecycle: HandleLifecycleState = HandleLifecycleState(),
-) : DirectoryHandle, SelfStatDirectoryHandle, PosixRawDirectoryHandle {
+) : SelfStatDirectoryHandle, PosixRawDirectoryHandle {
     override fun statSelf(): FileMetadata =
         memScoped {
             checkOpen()
@@ -2330,6 +2336,7 @@ internal class PosixDirectoryHandle(
         }
     }
 
+    @Throws(FilesystemException::class)
     override fun close() {
         closeHandleFailClosed(lifecycle) {
             if (posixClose(fd) != 0) {
@@ -3476,9 +3483,6 @@ private fun posixSegmentForRange(
     }
 }
 
-internal fun entryTypeOf(stat: PosixStat): EntryType =
-    entryTypeOfPosixModeBits(stat.st_mode.toInt())
-
 internal fun resizeOnlyPreallocate(
     path: Path,
     fd: Int,
@@ -4013,7 +4017,7 @@ private fun createPosixTempDirectoryWithoutSuffix(
     }
     val candidate = posixTempTemplateResultPath(template)
     if (requestedPermissions != null) {
-        val chmodResult = retryPosixIntCall { chmod(candidate.toString(), requestedPermissions.modeBits.convert()) }
+        val chmodResult = retryPosixIntCall { kotlin_filesystem_posix_chmod(candidate.toString(), requestedPermissions.modeBits) }
         if (chmodResult != 0) {
             val err = errno
             retryPosixIntCall { remove(candidate.toString()) }
@@ -4086,7 +4090,7 @@ internal fun openedPosixType(
         if (retryPosixIntCall { fstat(fd, info.ptr) } != 0) {
             throw errnoException("fstat-open", path)
         }
-        entryTypeOfPosixModeBits(info.st_mode.toInt())
+        entryTypeOf(info)
     }
 
 private fun filesystemErrorCodeForErrno(errno: Int): FilesystemErrorCode =

@@ -153,6 +153,20 @@ static inline int kotlin_filesystem_posix_mkdtemp(
     return mkdtemp((char *)path) != NULL ? 0 : -1;
 }
 
+static inline int kotlin_filesystem_posix_chmod(
+    const char *path,
+    int mode
+) {
+    return chmod(path, (mode_t)mode);
+}
+
+static inline int kotlin_filesystem_posix_mkdir(
+    const char *path,
+    int mode
+) {
+    return mkdir(path, (mode_t)mode);
+}
+
 static inline int kotlin_filesystem_posix_fchmod(
     int fd,
     int mode
