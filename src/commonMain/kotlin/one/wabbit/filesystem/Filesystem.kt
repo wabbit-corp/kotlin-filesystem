@@ -6879,13 +6879,15 @@ private class DirectoryRootHandle(
         if (path.isEmpty) {
             DirectoryRootHandle(directory, stat, closeDirectoryOnClose = false)
         } else {
-            openResolvedRelativeDirectory(
-                directory = directory,
-                segments = path.segments,
-                intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
-                finalPolicy = resolutionPolicy.leafSymlinkPolicy,
-                label = "path",
-            ).asRoot()
+            val opened =
+                openResolvedRelativeDirectory(
+                    directory = directory,
+                    segments = path.segments,
+                    intermediatePolicy = resolutionPolicy.intermediateDirectorySymlinkPolicy,
+                    finalPolicy = resolutionPolicy.leafSymlinkPolicy,
+                    label = "path",
+                )
+            DirectoryRootHandle(opened, stat)
         }
 
     override fun createDirectory(path: RelativePath) {
@@ -10108,6 +10110,7 @@ private fun ensureParentDirectoriesForLookupPath(
             path = path,
             missingPathPolicy = MissingPathPolicy.TAIL_ALLOWED,
             operation = operation,
+            stat = { target, follow -> stat(target, if (follow) LookupSymlinkPolicy.Follow else LookupSymlinkPolicy.NoFollowFinal) },
         )
     }
     val parent = parentOf(path) ?: return
